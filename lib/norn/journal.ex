@@ -85,81 +85,59 @@ defmodule Norn.Journal do
     File.write(path(dir, id), [JSON.encode_to_iodata!(record), "\n"], [:append, :sync])
   end
 
+  @doc """
+  Fold complete JSONL records in file order, returning {:ok, acc, byte_cursor}.
+  Pass the cursor as the last argument to follow only later records. A partial
+  trailing line is left unread until the writer completes it.
+  """
+  def reduce(dir, id, acc, fun, offset \\ 0) when is_function(fun, 2) do
+    if valid?(id),
+      do: Norn.Journal.Reader.reduce(path(dir, id), offset, acc, fun),
+      else: {:error, :not_found}
+  end
+
   def events(dir, id) do
-    with true <- valid?(id),
-         {:ok, %{type: :regular}} <- File.lstat(path(dir, id)),
-         {:ok, bytes} <- File.read(path(dir, id)) do
-      lines = :binary.split(bytes, "\n", [:global]) |> Enum.drop(-1)
-      {:ok, Enum.map(lines, &JSON.decode!/1)}
-    else
-      _ -> {:error, :not_found}
-    end
-  rescue
-    _ -> {:error, :invalid_journal}
+    with {:ok, rows, _} <- reduce(dir, id, [], &[&1 | &2]), do: {:ok, Enum.reverse(rows)}
   end
 
   @doc "Aggregate timings, tool activity, reported usage and interruptions without returning prompts."
   def stats(dir, id) do
-    with {:ok, records} <- events(dir, id) do
-      done = Enum.filter(records, &(&1["type"] == "finished"))
-      counts = Enum.frequencies_by(records, & &1["type"])
-      reports = for %{"type" => "usage", "report" => r} <- records, do: r
+    initial = %{events: %{}, failures: 0, duration_ms: 0, usage: %{}, tools: %{}}
+    with {:ok, result, _} <- reduce(dir, id, initial, &count/2), do: {:ok, result}
+  rescue
+    _ -> {:error, :invalid_journal}
+  end
 
-      totals =
-        Enum.reduce(reports, %{}, fn report, acc ->
-          numeric = for {k, v} <- report, is_number(v), into: %{}, do: {k, v}
-          Map.merge(acc, numeric, fn _, a, b -> a + b end)
-        end)
+  defp count(%{"type" => type} = record, acc) do
+    acc = %{acc | events: Map.update(acc.events, type, 1, &(&1 + 1))}
 
-      {:ok,
-       %{
-         events: counts,
-         failures: Enum.count(done, &(!&1["ok"])),
-         duration_ms: Enum.sum(Enum.map(done, &(&1["duration_ms"] || 0))),
-         usage: totals,
-         tools:
-           records
-           |> Enum.filter(&(&1["type"] == "tool_started"))
-           |> Enum.frequencies_by(& &1["name"])
-       }}
+    case type do
+      "finished" ->
+        %{
+          acc
+          | failures: acc.failures + if(record["ok"], do: 0, else: 1),
+            duration_ms: acc.duration_ms + (record["duration_ms"] || 0)
+        }
+
+      "tool_started" ->
+        %{acc | tools: Map.update(acc.tools, record["name"], 1, &(&1 + 1))}
+
+      "usage" ->
+        numeric = for {k, v} <- record["report"], is_number(v), into: %{}, do: {k, v}
+        %{acc | usage: Map.merge(acc.usage, numeric, fn _, a, b -> a + b end)}
+
+      _ ->
+        acc
     end
   end
 
   # Discard only an incomplete final record left by a process or disk failure.
   def repair(dir, id) do
-    file = path(dir, id)
-
-    with {:ok, bytes} <- File.read(file) do
-      if String.ends_with?(bytes, "\n") do
-        :ok
-      else
-        {offset, _} = List.last(:binary.matches(bytes, "\n"))
-
-        {:ok, result} =
-          File.open(file, [:read, :write, :binary], fn io ->
-            {:ok, _} = :file.position(io, offset + 1)
-            :file.truncate(io)
-          end)
-
-        result
-      end
-    end
+    if valid?(id), do: Norn.Journal.Reader.repair(path(dir, id)), else: {:error, :not_found}
   end
 
   def restore(dir, id) do
-    with {:ok, [%{"type" => "opened", "version" => 1} = header | rest]} <- events(dir, id) do
-      init = %{
-        header: header,
-        history: Enum.reverse(Norn.Checkpoint.messages(header["messages"])),
-        context: nil,
-        queue: Norn.Inbox.new(),
-        jobs: [],
-        usage: Norn.Usage.new(),
-        pending: nil,
-        last: nil
-      }
-
-      restored = Enum.reduce(rest, init, &apply_event/2)
+    with {:ok, %{} = restored, _} <- reduce(dir, id, nil, &apply_event/2) do
       {:ok, Map.update!(restored, :history, &Enum.reverse/1)}
     else
       _ -> {:error, :invalid_journal}
@@ -169,6 +147,22 @@ defmodule Norn.Journal do
   catch
     :invalid -> {:error, :invalid_journal}
   end
+
+  defp apply_event(%{"type" => "opened", "version" => 1} = header, nil) do
+    %{
+      header: header,
+      history: Enum.reverse(Norn.Checkpoint.messages(header["messages"])),
+      context: nil,
+      queue: Norn.Inbox.new(),
+      jobs: [],
+      usage: Norn.Usage.new(),
+      pending: nil,
+      last: nil
+    }
+  end
+
+  defp apply_event(_, nil), do: throw(:invalid)
+  defp apply_event(%{"type" => "opened"}, _), do: throw(:invalid)
 
   defp apply_event(%{"type" => "renamed", "name" => name}, s), do: put_in(s.header["name"], name)
 

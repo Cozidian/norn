@@ -149,7 +149,9 @@ The default Linux runtime directory is `~/.local/share/norn/runtime`, subject to
 - Recovery starts with no tools or workspace. To grant them again, use `./norn session open "$id" --workspace /path/to/project` before attaching. Close an already loaded session first. Closing the last client leaves the session live. The first session determines workspace lifetime. Managed workspaces stay open until their last session exits, including any SDK readers. A workspace first used by a manually managed SDK session stays open until its owner calls `Norn.close_environment/1`. Files remain.
 - Local `ask` and `chat` store independent journals in `history/`. List them with `./norn history` and inspect one with `./norn history ID`. Export a checkpoint using `./norn history export ID /private/path/copy.norn.json`, then use `--resume /private/path/copy.norn.json` with fresh model and tool settings. `--ephemeral` disables local journaling. The service always journals. Team jobs and SDK sessions are in memory unless an SDK caller supplies `store:`.
 - The SDK exposes `Norn.recover(id, store: dir)`, `Norn.branch(id, turn: n)`, `Norn.Journal.events(dir, id)` and `Norn.Journal.stats(dir, id)`. Use one runtime per store. Custom providers must be available when reopening. An explicit model tuple may be supplied again.
-- Full logs remain on disk until removed. Keep private backups, and stop the runtime before removing journals. Recovery reads one session's log into memory.
+- Full logs remain on disk until removed. Keep private backups, and stop the runtime before removing journals. Recovery scans complete records and keeps the restored transcript in memory. Listings and statistics skip building full transcripts.
+
+Use `Norn.Journal.reduce(store, id, acc, fun)` to process complete records in order. The callback takes an event and the current accumulator. Pass the returned byte cursor back as the fifth argument to read new entries from the same file. A partial final line stays unread until complete. `logs --follow` uses the same cursor.
 
 ### Client protocol
 

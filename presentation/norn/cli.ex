@@ -453,12 +453,10 @@ defmodule Norn.CLI do
   end
 
   defp logs(store, id, follow, offset) do
-    with {:ok, events} <- Journal.events(store, id) do
-      for event <- Enum.drop(events, offset), do: print(event)
-
+    with {:ok, _, next} <- Journal.reduce(store, id, :ok, fn event, _ -> print(event) end, offset) do
       if follow do
         Process.sleep(350)
-        logs(store, id, true, length(events))
+        logs(store, id, true, next)
       else
         :ok
       end

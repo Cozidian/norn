@@ -13,29 +13,29 @@ defmodule Norn.Archive do
       path = Path.join(store, id <> ".jsonl")
 
       case File.lstat(path, time: :posix) do
-        {:ok, %{type: :regular, mtime: at}} -> {at, id, path}
+        {:ok, %{type: :regular, mtime: at}} -> {at, id}
         _ -> nil
       end
     end)
     |> Stream.reject(&is_nil/1)
     |> Enum.sort(:desc)
     |> Enum.take(limit)
-    |> Enum.flat_map(fn {_, id, path} -> summary(id, path) end)
+    |> Enum.flat_map(fn {_, id} ->
+      case summary(store, id) do
+        {:ok, row} -> [row]
+        _ -> []
+      end
+    end)
     |> Enum.sort_by(& &1.updated_at, :desc)
   end
 
-  defp summary(id, path) do
-    state =
-      File.stream!(path, :line)
-      |> Enum.reduce(nil, fn line, state ->
-        if String.ends_with?(line, "\n") do
-          event = JSON.decode!(line)
-          row = apply_event(event, state)
-          %{row | updated_at: event["at"] || row.updated_at}
-        else
-          state
-        end
-      end)
+  def summary(store, id) do
+    step = fn event, state ->
+      row = apply_event(event, state)
+      %{row | updated_at: event["at"] || row.updated_at}
+    end
+
+    {:ok, state, _} = Journal.reduce(store, id, nil, step)
 
     status =
       cond do
@@ -49,11 +49,11 @@ defmodule Norn.Archive do
       |> Map.drop([:pending, :paused])
       |> Map.merge(%{id: id, status: status, queued: MapSet.size(state.queued)})
 
-    [row]
+    {:ok, row}
   rescue
     # A single unreadable or incompatible history entry should not prevent
     # opening the rest. Raw journals remain available by ID.
-    _ -> []
+    _ -> {:error, :invalid_journal}
   end
 
   defp apply_event(%{"type" => "opened", "version" => 1} = header, nil) do

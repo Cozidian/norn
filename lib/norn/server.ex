@@ -200,12 +200,12 @@ defmodule Norn.Server do
             Map.take(s, [:id, :name, :active, :approval, :selection, :tools])
 
           _ ->
-            case Journal.restore(store, id) do
+            case Norn.Archive.summary(store, id) do
               {:ok, s} ->
                 %{
                   id: id,
-                  name: s.header["name"],
-                  state: if(s.pending, do: "interrupted", else: "saved")
+                  name: s.name,
+                  state: s.status
                 }
 
               _ ->
