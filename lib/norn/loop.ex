@@ -31,8 +31,15 @@ defmodule Norn.Loop do
         messages = fit(messages, config.limits.context, emit)
         emit.(:model_started)
 
-        with {:ok, text, actions} <- mod.run(messages, specs, opts, emit, invoke) do
-          complete([input | actions], text)
+        case mod.run(messages, specs, opts, emit, invoke) do
+          {:ok, text, actions} when is_list(actions) ->
+            complete([input | Enum.map(actions, &portable_action/1)], text)
+
+          {:error, _} = error ->
+            error
+
+          _ ->
+            {:error, :invalid_response}
         end
 
       :model ->
@@ -55,8 +62,6 @@ defmodule Norn.Loop do
   defp step(_, _, _, _, _, _, 0), do: {:error, :step_limit}
 
   defp step(config, history, current, specs, emit, invoke, remaining) do
-    {provider, opts} = config.model
-
     corrections =
       for item <- emit.(:take_steering),
           do: %{role: :user, content: item.prompt, steering: true}
@@ -65,31 +70,18 @@ defmodule Norn.Loop do
     messages = fit(history ++ current, config.limits.context, emit)
     emit.(:model_started)
 
-    opts =
-      if config.stream &&
-           provider in [
-             Norn.Models.Ollama,
-             Norn.Models.OpenAI,
-             Norn.Models.OpenRouter,
-             Norn.Models.Anthropic,
-             Norn.Models.Gemini
-           ], do: Keyword.put(opts, :on_delta, fn chunk -> emit.({:delta, chunk}) end), else: opts
-
     response =
-      if function_exported?(provider, :chat_stream, 4) do
-        provider.chat_stream(messages, specs, opts, fn chunk -> emit.({:delta, chunk}) end)
-      else
-        provider.chat(messages, specs, opts)
-      end
+      Norn.Providers.chat(config.model, messages, specs, config.stream, fn chunk ->
+        emit.({:delta, chunk})
+      end)
 
     case report(response, emit) do
       {:ok, text} when is_binary(text) ->
         complete(current, text)
 
       {:tools, [_ | _] = calls, replay} when is_list(calls) ->
-        ids = for %{id: id} <- calls, do: id
-
-        if length(calls) <= 16 and Enum.all?(calls, &valid_call?/1) and ids == Enum.uniq(ids) do
+        if valid_calls?(calls) do
+          calls = Enum.map(calls, &Map.take(&1, [:id, :name, :arguments]))
           request = %{role: :assistant, content: "", calls: calls}
           request = if replay, do: Map.put(request, :replay, replay), else: request
           results = Enum.map(calls, invoke)
@@ -118,13 +110,47 @@ defmodule Norn.Loop do
   # Provider-specific signatures and response blocks are needed inside a
   # turn. Keep the durable transcript portable between providers.
   defp complete(messages, text) do
-    if String.trim(text) == "" do
-      {:error, :empty_answer}
-    else
-      history = Enum.map(messages, &Map.drop(&1, [:replay, :image]))
-      {:ok, text, history ++ [%{role: :assistant, content: text}]}
+    cond do
+      not valid_text?(text) ->
+        {:error, :invalid_response}
+
+      String.trim(text) == "" ->
+        {:error, :empty_answer}
+
+      true ->
+        history = Enum.map(messages, &Map.drop(&1, [:replay, :image]))
+        {:ok, text, history ++ [%{role: :assistant, content: text}]}
     end
   end
+
+  defp portable_action(%{role: :assistant, content: "", calls: [_ | _] = calls}) do
+    if valid_calls?(calls) do
+      %{
+        role: :assistant,
+        content: "",
+        calls: Enum.map(calls, &Map.take(&1, [:id, :name, :arguments]))
+      }
+    else
+      throw({:halt_run, :invalid_tool_calls})
+    end
+  end
+
+  defp portable_action(%{role: :tool, content: text, name: name} = m) do
+    if valid_text?(text) and valid_text?(name) and valid_id?(Map.get(m, :call_id)) do
+      msg = Map.take(m, [:role, :name, :content, :call_id])
+      if m[:failed] == true, do: Map.put(msg, :failed, true), else: msg
+    else
+      throw({:halt_run, :invalid_response})
+    end
+  end
+
+  defp portable_action(%{role: role, content: text} = m) when role in [:user, :assistant] do
+    unless valid_text?(text), do: throw({:halt_run, :invalid_response})
+    msg = Map.take(m, [:role, :content])
+    if role == :user and m[:steering] == true, do: Map.put(msg, :steering, true), else: msg
+  end
+
+  defp portable_action(_), do: throw({:halt_run, :invalid_response})
 
   defp report({:ok, text, usage}, emit) do
     emit.({:usage, usage})
@@ -146,9 +172,23 @@ defmodule Norn.Loop do
     result
   end
 
-  defp report(reply, _), do: reply
+  defp report({:error, _} = error, _), do: error
+  defp report(_, _), do: {:error, :invalid_response}
 
-  defp valid_call?(%{name: name, arguments: args}), do: is_binary(name) and is_map(args)
+  defp valid_text?(text), do: is_binary(text) and String.valid?(text)
+  defp valid_id?(nil), do: true
+  defp valid_id?(id), do: valid_text?(id) and id != ""
+
+  defp valid_calls?(calls) do
+    ids = for %{id: id} <- calls, not is_nil(id), do: id
+    length(calls) <= 16 and ids == Enum.uniq(ids) and Enum.all?(calls, &valid_call?/1)
+  end
+
+  defp valid_call?(%{name: name, arguments: args} = call),
+    do:
+      valid_text?(name) and name != "" and valid_id?(Map.get(call, :id)) and
+        Norn.Tool.arguments?(args)
+
   defp valid_call?(_), do: false
 
   defp invoke(config, name, args, emit) do
@@ -157,7 +197,7 @@ defmodule Norn.Loop do
            plan = Norn.Edits.prepare(config, name, args),
            :allow <- emit.({:authorize, name, args, plan}) do
         emit.({:tool_started, name, args})
-        Norn.Edits.execute(plan, config, name, args)
+        Norn.Edits.execute(plan, config, name, args) |> tool_result()
       else
         :deny -> {:error, :denied}
         :superseded -> {:error, :superseded_by_steering}
@@ -168,7 +208,21 @@ defmodule Norn.Loop do
     result
   end
 
+  defp tool_result({:ok, text} = result),
+    do: if(valid_text?(text), do: result, else: {:error, :invalid_tool_result})
+
+  defp tool_result({:error, reason} = result),
+    do:
+      if(is_binary(reason) and not String.valid?(reason),
+        do: {:error, :invalid_tool_result},
+        else: result
+      )
+
+  defp tool_result(_), do: {:error, :invalid_tool_result}
+
   defp execute(config, %{name: name, arguments: args} = call, emit) do
+    unless valid_call?(call), do: throw({:halt_run, :invalid_tool_calls})
+
     msg =
       case invoke(config, name, args, emit) do
         {:ok, text} when is_binary(text) ->

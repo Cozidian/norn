@@ -47,12 +47,7 @@ defmodule Norn do
   def session(opts) do
     opts = Keyword.validate!(opts, @session_keys)
 
-    history =
-      case Keyword.get(opts, :system) do
-        nil -> []
-        text when is_binary(text) -> [%{role: :system, content: text}]
-      end
-
+    history = if opts[:system], do: [%{role: :system, content: opts[:system]}], else: []
     open_session(opts, history)
   end
 
@@ -190,22 +185,7 @@ defmodule Norn do
   @doc false
   def validate_worker(opts) do
     with {:ok, config} <- configuration(Keyword.validate!(opts, @session_keys)) do
-      {provider, _} = config.model
-
-      cond do
-        Norn.Access.interactive?(config) ->
-          {:error, :approval_required}
-
-        !Code.ensure_loaded?(provider) ->
-          {:error, :invalid_provider}
-
-        function_exported?(provider, :chat, 3) or function_exported?(provider, :chat_stream, 4) or
-            function_exported?(provider, :run, 5) ->
-          :ok
-
-        true ->
-          {:error, :invalid_provider}
-      end
+      if Norn.Access.interactive?(config), do: {:error, :approval_required}, else: :ok
     end
   end
 
@@ -224,6 +204,7 @@ defmodule Norn do
     policy = Keyword.get(opts, :policy, %{})
 
     with :ok <- validate_limits(limits, policy),
+         :ok <- validate_text(opts[:system], opts[:name]),
          :ok <- check_owner(opts[:owner]),
          {:ok, model} <- resolve_model(opts[:provider], opts[:model]),
          true <- is_integer(steps) and steps > 0,
@@ -258,6 +239,24 @@ defmodule Norn do
     end
   end
 
+  defp validate_text(system, name) do
+    cond do
+      not is_nil(system) and not (is_binary(system) and String.valid?(system)) ->
+        {:error, :invalid_system_prompt}
+
+      not is_nil(name) and not valid_name?(name) ->
+        {:error, :invalid_session_name}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp valid_name?(name),
+    do:
+      is_binary(name) and String.valid?(name) and String.trim(name) != "" and
+        String.length(name) <= 80 and not Regex.match?(~r/[\p{Cc}\p{Cf}]/u, name)
+
   defp check_owner(nil), do: :ok
 
   defp check_owner(pid) when is_pid(pid) and node(pid) == node(),
@@ -279,13 +278,24 @@ defmodule Norn do
   end
 
   defp valid_limits?(l) do
+    max_ms =
+      System.convert_time_unit(
+        :erlang.system_info(:end_time) - System.monotonic_time(),
+        :native,
+        :millisecond
+      )
+
     Enum.all?([l.tokens, l.context, l.timeout], &(is_nil(&1) or (is_integer(&1) and &1 > 0))) and
+      (is_nil(l.timeout) or l.timeout < max_ms) and
       (is_nil(l.cost) or (is_number(l.cost) and l.cost > 0))
   end
 
   defp resolve_model(nil, nil), do: {:error, :missing_model}
-  defp resolve_model(nil, m) when is_atom(m), do: {:ok, {m, []}}
-  defp resolve_model(nil, {m, args}) when is_atom(m) and is_list(args), do: {:ok, {m, args}}
+  defp resolve_model(nil, m) when is_atom(m), do: Norn.Providers.adapter(m, [])
+
+  defp resolve_model(nil, {m, args}) when is_atom(m) and is_list(args),
+    do: Norn.Providers.adapter(m, args)
+
   defp resolve_model(provider, model), do: Norn.Providers.resolve(provider || "ollama", model)
 
   @doc "Run one prompt and wait for its final answer."
@@ -414,10 +424,9 @@ defmodule Norn do
   def rename(id, name) when is_binary(name) do
     name = String.trim(name)
 
-    if String.valid?(name) and String.length(name) in 1..80 and
-         not Regex.match?(~r/[\p{Cc}\p{Cf}]/u, name),
-       do: call(id, {:rename, name}),
-       else: {:error, :invalid_session_name}
+    if valid_name?(name),
+      do: call(id, {:rename, name}),
+      else: {:error, :invalid_session_name}
   end
 
   @doc "Toggle automatic recall for a persistent, idle session."

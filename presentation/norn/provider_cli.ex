@@ -348,6 +348,27 @@ defmodule Norn.ProviderCLI do
   def error(:ambiguous_match), do: "Several passages match. Include more surrounding text."
   def error(:unknown_skill), do: "Unknown skill. Use /skills to see available names."
   def error(:unknown_tool), do: "Tool unavailable. Check /tools and /permissions."
+
+  def error(:invalid_tool),
+    do: "Check the tool's name, description, argument schema and call callback."
+
+  def error(:invalid_provider),
+    do: "The configured provider needs a chat, streaming or agent callback."
+
+  def error(:invalid_prompt), do: "The prompt must be valid UTF-8 text."
+  def error(:invalid_system_prompt), do: "Instructions must be valid UTF-8 text."
+
+  def error(:invalid_tool_result),
+    do: "The tool did not return valid UTF-8 text. Check its effects before retrying."
+
+  def error(:invalid_response),
+    do: "The provider returned an invalid response. Review completed actions before retrying."
+
+  def error(:invalid_provider_response), do: error(:invalid_response)
+
+  def error(:invalid_tool_calls),
+    do: "The provider returned malformed tool calls. Review previous actions before retrying."
+
   def error(:empty_transcript), do: "Finish a conversation turn before copying dialogue."
   def error(:invalid_turn), do: "Choose a completed turn from /history."
   def error(:context_limit), do: "context_limit · Shorten the prompt or remove files."
@@ -401,6 +422,8 @@ defmodule Norn.ProviderCLI do
                  invalid_session_name ephemeral_history denied preview_unavailable no_change
                  text_not_found ambiguous_match unknown_skill unknown_tool empty_transcript invalid_turn
                  invalid_catalog unsupported_operation pagination_limit codex_not_installed
+                 invalid_tool invalid_provider invalid_prompt invalid_system_prompt invalid_tool_result
+                 invalid_response invalid_provider_response invalid_tool_calls
                  codex_model_unavailable codex_usage_limit codex_turn_failed)a do
     def error(unquote(Atom.to_string(code))), do: error(unquote(code))
   end

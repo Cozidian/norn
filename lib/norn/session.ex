@@ -438,11 +438,14 @@ defmodule Norn.Session do
     do: {:reply, {:error, :busy}, s}
 
   def handle_call({:prompt, text, mode, opts}, from, s) do
-    case Norn.Turn.prepare(s.config, opts) do
-      {:ok, config} ->
-        id = Journal.id()
-        state = start_run(s, config, text, if(mode == :sync, do: from), id)
-        if mode == :sync, do: {:noreply, state}, else: {:reply, {:ok, id}, state}
+    with true <- String.valid?(text),
+         {:ok, config} <- Norn.Turn.prepare(s.config, opts) do
+      id = Journal.id()
+      state = start_run(s, config, text, if(mode == :sync, do: from), id)
+      if mode == :sync, do: {:noreply, state}, else: {:reply, {:ok, id}, state}
+    else
+      false ->
+        {:reply, {:error, :invalid_prompt}, s}
 
       error ->
         {:reply, error, s}
@@ -503,17 +506,7 @@ defmodule Norn.Session do
 
     owner = self()
 
-    emit = fn
-      {:delta, _} = event ->
-        send(owner, {:stream, id, event})
-        :ok
-
-      event ->
-        case GenServer.call(owner, {:event, id, event}, :infinity) do
-          {:error, reason} -> throw({:halt_run, reason})
-          value -> value
-        end
-    end
+    emit = fn event -> emit(owner, id, event) end
 
     history = s.history
 
@@ -549,6 +542,34 @@ defmodule Norn.Session do
     state = Directory.update(%{state | run: Map.merge(run, %{task: task, timer: timer})})
     notify(state, if(tool, do: {:action_started, tool}, else: {:started, text}))
     state
+  end
+
+  # Validate provider data in the run process, before it can affect the
+  # session's journal, observers or the next turn.
+  defp emit(owner, id, {:delta, text} = event) do
+    checked_text(text)
+    send(owner, {:stream, id, event})
+    :ok
+  end
+
+  defp emit(owner, id, event) do
+    event =
+      case event do
+        {:usage, report} -> {:usage, Norn.Usage.report(report)}
+        {:agent_progress, text} -> {:agent_progress, checked_text(text)}
+        other -> other
+      end
+
+    case GenServer.call(owner, {:event, id, event}, :infinity) do
+      {:error, reason} -> throw({:halt_run, reason})
+      value -> value
+    end
+  end
+
+  defp checked_text(text) do
+    if is_binary(text) and String.valid?(text),
+      do: text,
+      else: throw({:halt_run, :invalid_response})
   end
 
   defp publish(s, event) do
@@ -612,6 +633,7 @@ defmodule Norn.Session do
     case result do
       {:ok, answer, delta} -> {:noreply, finish(s, {:ok, answer}, delta)}
       {:error, _} = err -> {:noreply, finish(s, err, Journal.interrupted(s.run))}
+      _ -> {:noreply, finish(s, {:error, :invalid_response}, Journal.interrupted(s.run))}
     end
   end
 

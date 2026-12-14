@@ -20,10 +20,7 @@ defmodule Norn.Providers do
       when is_binary(model) and (is_atom(provider) or is_binary(provider)) do
     case Map.fetch(registry(), to_string(provider)) do
       {:ok, module} when model != "" ->
-        if Code.ensure_loaded?(module) and
-             (model?(module) or function_exported?(module, :run, 5)),
-           do: {:ok, {module, [model: model]}},
-           else: {:error, :invalid_provider}
+        if model_id?(model), do: adapter(module, model: model), else: {:error, :invalid_model}
 
       {:ok, _} ->
         {:error, :missing_model}
@@ -35,8 +32,30 @@ defmodule Norn.Providers do
 
   def resolve(_, _), do: {:error, :invalid_model}
 
+  @doc false
+  def adapter(module, opts) do
+    if is_atom(module) and Keyword.keyword?(opts) and Code.ensure_loaded?(module) and
+         (model?(module) or function_exported?(module, :run, 5)),
+       do: {:ok, {module, opts}},
+       else: {:error, :invalid_provider}
+  end
+
   defp model?(module),
     do: function_exported?(module, :chat, 3) or function_exported?(module, :chat_stream, 4)
+
+  @doc false
+  def chat({mod, opts}, messages, tools, stream?, emit) do
+    cond do
+      function_exported?(mod, :chat_stream, 4) ->
+        mod.chat_stream(messages, tools, opts, emit)
+
+      stream? && mod in Map.values(@providers) ->
+        mod.chat(messages, tools, Keyword.put(opts, :on_delta, emit))
+
+      true ->
+        mod.chat(messages, tools, opts)
+    end
+  end
 
   def describe({module, opts}) do
     name = Enum.find_value(registry(), fn {k, v} -> if v == module, do: k end)

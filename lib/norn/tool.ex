@@ -15,8 +15,32 @@ defmodule Norn.Tool do
   def catalog(modules) do
     entries = for mod <- modules, spec <- discover(mod), do: {spec.name, {mod, spec}}
     index = Map.new(entries)
-    if length(entries) == map_size(index), do: {:ok, index}, else: {:error, :duplicate_tool}
+
+    cond do
+      length(entries) != map_size(index) -> {:error, :duplicate_tool}
+      Enum.all?(entries, &valid_spec?/1) -> {:ok, index}
+      true -> {:error, :invalid_tool}
+    end
+  rescue
+    _ in [UndefinedFunctionError, Protocol.UndefinedError, KeyError, BadMapError] ->
+      {:error, :invalid_tool}
   end
+
+  defp valid_spec?({name, {adapter, %{description: description} = spec}}) do
+    {module, arity} =
+      case adapter do
+        {mod, _} -> {mod, 4}
+        # These tools acquire a session or run handle immediately before dispatch.
+        mod when mod in [Norn.Tools.Family, Norn.Tools.Jobs] -> {mod, 4}
+        mod -> {mod, 3}
+      end
+
+    is_binary(name) and name != "" and String.valid?(name) and is_binary(description) and
+      String.valid?(description) and (is_map(spec[:fields]) or is_map(spec[:schema])) and
+      function_exported?(module, :call, arity)
+  end
+
+  defp valid_spec?(_), do: false
 
   def discover({mod, handle}), do: mod.tools(handle)
   def discover(mod), do: mod.tools()
@@ -37,9 +61,24 @@ defmodule Norn.Tool do
                 Enum.all?(fields, fn {k, _} -> is_binary(args[k]) end)
           end
 
-        if valid, do: :ok, else: {:error, :invalid_arguments}
+        if valid and arguments?(args), do: :ok, else: {:error, :invalid_arguments}
     end
+  rescue
+    _ -> {:error, :invalid_arguments}
   end
+
+  @doc false
+  def arguments?(data) when is_map(data) and not is_struct(data) do
+    Enum.all?(data, fn {key, value} ->
+      is_binary(key) and String.valid?(key) and portable?(value)
+    end)
+  end
+
+  def arguments?(_), do: false
+  defp portable?(v) when is_binary(v), do: String.valid?(v)
+  defp portable?(v) when is_list(v), do: Enum.all?(v, &portable?/1)
+  defp portable?(v) when is_map(v), do: arguments?(v)
+  defp portable?(v), do: is_number(v) or is_boolean(v) or is_nil(v)
 
   def invoke(catalog, env, name, args) do
     with :ok <- validate(catalog, name, args) do

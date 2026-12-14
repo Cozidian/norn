@@ -5,7 +5,7 @@ defmodule Norn.Protocol do
   the result of the run. Never create atoms from incoming JSON.
   """
 
-  def error(s) when is_binary(s), do: s
+  def error(s) when is_binary(s), do: if(String.valid?(s), do: s, else: "invalid_response")
   def error(reason) when is_atom(reason), do: Atom.to_string(reason)
   def error({:run_crashed, _}), do: "run_crashed"
   def error({:attachment, path, reason}), do: "attachment #{inspect(path)} #{error(reason)}"

@@ -79,4 +79,12 @@ defmodule Norn.ArchitectureTest do
              "#{inspect(mod)} calls #{inspect(dep)}.#{f}/#{a} directly"
     end
   end
+
+  test "the turn loop knows no concrete model or agent adapter" do
+    {_, _, chunks} = Enum.find(modules(), &(elem(&1, 0) == Norn.Loop))
+
+    for {_, dep} <- chunks[:atoms] do
+      refute String.starts_with?(Atom.to_string(dep), ~w(Elixir.Norn.Models. Elixir.Norn.Agents.))
+    end
+  end
 end
