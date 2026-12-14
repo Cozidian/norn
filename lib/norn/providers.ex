@@ -16,11 +16,12 @@ defmodule Norn.Providers do
 
   def list, do: Map.keys(registry()) |> Enum.sort()
 
-  def resolve(provider, model) when is_binary(model) do
+  def resolve(provider, model)
+      when is_binary(model) and (is_atom(provider) or is_binary(provider)) do
     case Map.fetch(registry(), to_string(provider)) do
       {:ok, module} when model != "" ->
         if Code.ensure_loaded?(module) and
-             (function_exported?(module, :chat, 3) or function_exported?(module, :run, 5)),
+             (model?(module) or function_exported?(module, :run, 5)),
            do: {:ok, {module, [model: model]}},
            else: {:error, :invalid_provider}
 
@@ -34,12 +35,15 @@ defmodule Norn.Providers do
 
   def resolve(_, _), do: {:error, :invalid_model}
 
+  defp model?(module),
+    do: function_exported?(module, :chat, 3) or function_exported?(module, :chat_stream, 4)
+
   def describe({module, opts}) do
     name = Enum.find_value(registry(), fn {k, v} -> if v == module, do: k end)
 
     agent? =
       Code.ensure_loaded?(module) and function_exported?(module, :run, 5) and
-        not function_exported?(module, :chat, 3)
+        not model?(module)
 
     %{
       provider: name || inspect(module),
@@ -49,16 +53,41 @@ defmodule Norn.Providers do
   end
 
   @doc "Fetch the provider's current model IDs. Listing does not issue a prompt."
-  def models(provider, opts \\ [])
-  def models(:codex, opts), do: models("codex", opts)
-  def models("codex", opts), do: Codex.models(opts)
-  def models(provider, opts) when is_atom(provider), do: models(to_string(provider), opts)
+  def models(provider, opts \\ []) do
+    case fetch_models(provider, opts) do
+      {:ok, ids} when is_list(ids) ->
+        if Enum.all?(ids, &model_id?/1),
+          do: {:ok, Enum.uniq(ids)},
+          else: {:error, :invalid_catalog}
 
-  def models(provider, opts) when is_map_key(@providers, provider) do
+      {:error, _} = error ->
+        error
+
+      _ ->
+        {:error, :invalid_catalog}
+    end
+  rescue
+    _ -> {:error, :invalid_catalog}
+  catch
+    :exit, {:timeout, _} -> {:error, :timeout}
+    _, _ -> {:error, :invalid_catalog}
+  end
+
+  defp model_id?(name),
+    do:
+      is_binary(name) and String.valid?(name) and String.trim(name) != "" and
+        not String.match?(name, ~r/[\p{Cc}\p{Cf}]/u)
+
+  defp fetch_models(provider, opts) when is_atom(provider),
+    do: fetch_models(to_string(provider), opts)
+
+  defp fetch_models("codex", opts), do: Codex.models(opts)
+
+  defp fetch_models(provider, opts) when is_map_key(@providers, provider) do
     pages(provider, opts, nil, [], 50)
   end
 
-  def models(provider, opts), do: extension(provider, :models, opts)
+  defp fetch_models(provider, opts), do: extension(provider, :models, opts)
 
   defp pages(_, _, _, _, 0), do: {:error, :pagination_limit}
 

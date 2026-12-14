@@ -88,7 +88,7 @@ Norn.prompt(session, "Draft a meeting agenda")
 Norn.info(session).usage
 ```
 
-Implement [Norn.Model](lib/norn/model.ex) for a provider driven by Norn's tool loop. Return `{:ok, text}` or `{:tools, calls}`. Each call supplies a name, arguments and optionally an ID. The extended forms carry usage and transient data for the next request in the turn. A managed runtime can implement [Norn.AgentProvider](lib/norn/agent_provider.ex) to own a full turn. The caller supplies the authorized tool callback.
+Implement [Norn.Model](lib/norn/model.ex) for a provider driven by Norn's tool loop. Implement `chat/3` or `chat_stream/4`. The streaming form takes a fourth argument that accepts text fragments. Both return `{:ok, text}` or `{:tools, calls}`. Each call supplies a name, arguments and optionally an ID. The extended forms carry usage and transient data for the next request in the turn. A managed runtime can implement [Norn.AgentProvider](lib/norn/agent_provider.ex) to own a full turn. The caller supplies the authorized tool callback.
 
 A module can be passed directly with `Norn.session(model: {MyProvider, model: "id"})`. To make it available by name to the CLI, add it to the host application's configuration.
 
@@ -97,3 +97,11 @@ config :norn, :providers, %{"studio" => MyProvider}
 ```
 
 A named adapter may publish `models(opts)` returning `{:ok, ids}` and `quota(opts)` returning `{:ok, map}`. Built-in names take precedence. Install only trusted Elixir modules. They run on the host and are responsible for their own authentication.
+
+The model picker uses the registry and credentials of the connected runtime. When attached to the service, discovery uses the service's environment, including its Codex executable. Restart the service after changing its environment. Listing providers is local. Looking up models can contact the selected provider without submitting a prompt.
+
+```elixir
+endpoint = Norn.Client.service()  # or :local
+{:ok, names} = Norn.Client.command(endpoint, nil, "providers")
+{:ok, ids} = Norn.Client.command(endpoint, nil, "models", %{"provider" => "studio"})
+```

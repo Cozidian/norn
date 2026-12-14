@@ -135,10 +135,18 @@ try:
     saved = json.loads(cli("session", "info", sid))
     assert saved["history"][-1]["content"] == "Norn"
     assert saved["active"] is None
-    # Transfer existing dialogue using only the fixture catalog. No inference.
+    # The service owns model discovery. A broken client-side Codex executable
+    # must have no bearing on the picker and must never be invoked.
+    client_bin = os.path.join(os.environ["NORN_HOME"], "client-only")
+    os.makedirs(client_bin)
+    broken = os.path.join(client_bin, "codex")
+    with open(broken, "w") as wrapper:
+        wrapper.write('#!/bin/sh\ntouch "$0.invoked"\nexit 42\n')
+    os.chmod(broken, 0o700)
+    client_env = {**os.environ, "PATH": client_bin + os.pathsep + os.environ["PATH"]}
     pending = b""
     proc = subprocess.Popen(["./norn", "tui", "--session", sid],
-                            stdin=slave, stdout=slave, stderr=slave)
+                            stdin=slave, stdout=slave, stderr=slave, env=client_env)
     expect("Message Norn")
     send("\x12")
     expect("Prompt history")
@@ -152,6 +160,7 @@ try:
     send("\x1b[B\r")
     expect("codex  /  model-a")
     expect("Dialogue copied")
+    assert not os.path.exists(broken + ".invoked")
     send("\x04")
     expect("\x1b[?1049l")
     assert proc.wait(timeout=5) == 0

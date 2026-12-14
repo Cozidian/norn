@@ -10,6 +10,13 @@ defmodule Norn.Protocol do
   def error({:run_crashed, _}), do: "run_crashed"
   def error({:attachment, path, reason}), do: "attachment #{inspect(path)} #{error(reason)}"
   def error({:conflict, path}), do: "conflict #{inspect(path)}"
+  def error({:missing_key, name}) when is_binary(name), do: "missing_key " <> name
+
+  def error({:connection_failed, provider}) when is_binary(provider),
+    do: "connection_failed " <> provider
+
+  def error({:http, provider, status, _}) when is_binary(provider) and is_integer(status),
+    do: "http #{status} #{provider}"
 
   def error({reason, field})
       when reason in [:budget_exhausted, :unreported_usage] and field in [:tokens, :cost],

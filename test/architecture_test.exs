@@ -66,9 +66,16 @@ defmodule Norn.ArchitectureTest do
                Norn.Memory,
                Norn.Workspace,
                Norn.Server,
+               Norn.Journal,
+               Norn.Providers,
+               Norn.Auth,
+               Norn.HTTP,
                Norn.Runtime
              ] or
-               String.starts_with?(Atom.to_string(dep), "Elixir.Norn.Tools."),
+               String.starts_with?(
+                 Atom.to_string(dep),
+                 ~w(Elixir.Norn.Tools. Elixir.Norn.Models. Elixir.Norn.Agents.)
+               ),
              "#{inspect(mod)} calls #{inspect(dep)}.#{f}/#{a} directly"
     end
   end

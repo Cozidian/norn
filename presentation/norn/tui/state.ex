@@ -1,6 +1,6 @@
 defmodule Norn.TUI.State do
   @moduledoc false
-  alias Norn.{Client, ProviderCLI, Providers}
+  alias Norn.{Client, ProviderCLI}
   alias Norn.TUI.{Conversation, History, Input, Jobs, Menu, Review}
 
   defstruct config: nil,
@@ -11,6 +11,7 @@ defmodule Norn.TUI.State do
             other_runs: 0,
             directory_dirty: false,
             endpoint: :local,
+            providers: [],
             subscription: nil,
             queue: %{items: [], paused: false, error: nil},
             origin: nil,
@@ -45,7 +46,10 @@ defmodule Norn.TUI.State do
             recall: nil
 
   def init(config, resume, setup \\ false) do
+    {:ok, providers} = Client.command(:local, nil, "providers")
+
     state = %__MODULE__{
+      providers: providers,
       config: config,
       setup: setup,
       resume: resume,
@@ -54,19 +58,36 @@ defmodule Norn.TUI.State do
     }
 
     case {config[:provider], config[:model]} do
-      {nil, nil} -> show(state, Menu.providers())
+      {nil, nil} -> show(state, Menu.providers(providers))
       {provider, model} -> models(state, provider || "ollama", model)
     end
   end
 
-  def connect(id, root) do
-    s = %__MODULE__{endpoint: {:socket, root}, config: []}
-    connect_to(s, id)
+  def connect(id, endpoint \\ Client.service())
+  def connect(id, root) when is_binary(root), do: connect(id, {:socket, root})
+
+  def connect(id, endpoint) do
+    case Client.command(endpoint, nil, "providers") do
+      {:ok, providers} ->
+        connect_to(%__MODULE__{endpoint: endpoint, providers: providers, config: []}, id)
+
+      {:error, "invalid_request"} ->
+        {:error, :incompatible_service}
+
+      error ->
+        error
+    end
   end
 
   def resume(target) do
-    with {:ok, config} <- Client.prepare(%{}) do
-      s = %__MODULE__{config: config, skills: config[:skills], access: "Saved conversations"}
+    with {:ok, config} <- Client.prepare(%{}),
+         {:ok, providers} <- Client.command(:local, nil, "providers") do
+      s = %__MODULE__{
+        config: config,
+        providers: providers,
+        skills: config[:skills],
+        access: "Saved conversations"
+      }
 
       if target do
         with {:ok, id} <- request(s, "resume", %{"target" => target}), do: connect_to(s, id)
@@ -128,11 +149,12 @@ defmodule Norn.TUI.State do
   end
 
   defp models(s, provider, wanted \\ nil) do
-    if provider in Providers.list() do
+    if provider in s.providers do
       menu = Menu.new({:models, provider, wanted}, "#{provider} · Choose a model", [])
-      load(s, menu, fn -> Providers.models(provider, timeout: 15_000) end)
+      endpoint = s.endpoint
+      load(s, menu, fn -> Client.command(endpoint, nil, "models", %{"provider" => provider}) end)
     else
-      show(s, %{Menu.providers() | error: "Unknown provider #{provider}"})
+      show(s, %{Menu.providers(s.providers) | error: "Unknown provider #{provider}"})
     end
   end
 
@@ -440,7 +462,7 @@ defmodule Norn.TUI.State do
       "/steer " <> prompt -> steer(s, prompt)
       "/run " <> cmd when not is_nil(s.id) -> Jobs.run(s, cmd)
       "/" <> cmd -> command(%{s | draft: {"", ""}}, cmd)
-      _ when is_nil(s.id) -> show(s, Menu.providers())
+      _ when is_nil(s.id) -> show(s, Menu.providers(s.providers))
       _ when is_nil(s.subscription) -> fail(s, "Reconnect with /sessions before sending.")
       prompt -> submit(s, prompt)
     end
@@ -489,7 +511,10 @@ defmodule Norn.TUI.State do
   defp menu_key(s, menu, key) when key in [:escape, :interrupt] do
     if s.job, do: Task.shutdown(s.job, :brutal_kill)
     s = %{s | job: nil, menu: nil, scroll: 0}
-    if match?({:models, _, _}, menu.kind) and is_nil(s.id), do: show(s, Menu.providers()), else: s
+
+    if match?({:models, _, _}, menu.kind) and is_nil(s.id),
+      do: show(s, Menu.providers(s.providers)),
+      else: s
   end
 
   defp menu_key(s, %{kind: {:models, _, {:handoff, turn}}}, :left) do
@@ -499,7 +524,7 @@ defmodule Norn.TUI.State do
 
   defp menu_key(s, %{kind: {:models, _, _}}, :left) do
     if s.job, do: Task.shutdown(s.job, :brutal_kill)
-    show(%{s | job: nil}, Menu.providers())
+    show(%{s | job: nil}, Menu.providers(s.providers))
   end
 
   defp menu_key(s, m, key) when key in [:up, :down],
@@ -689,7 +714,7 @@ defmodule Norn.TUI.State do
     end
   end
 
-  defp command(s, "provider"), do: show(s, Menu.providers())
+  defp command(s, "provider"), do: show(s, Menu.providers(s.providers))
   defp command(%{selection: nil} = s, "model"), do: command(s, "provider")
   defp command(s, "model"), do: models(s, s.selection.provider)
   defp command(s, cmd) when cmd in ["skill", "skills"], do: show(s, Menu.skills(s.skills))
@@ -744,7 +769,7 @@ defmodule Norn.TUI.State do
     end
   end
 
-  defp command(%{id: nil} = s, _), do: show(s, Menu.providers())
+  defp command(%{id: nil} = s, _), do: show(s, Menu.providers(s.providers))
 
   defp command(s, "run"),
     do: %{s | draft: {"/run ", ""}, notice: "Background job · review before launch"}

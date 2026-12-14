@@ -7,6 +7,9 @@ defmodule Norn.Client do
   """
   alias Norn.{Runtime, Server}
 
+  @doc "Endpoint of the same-user service for the current runtime directory."
+  def service, do: {:socket, Norn.Journal.root()}
+
   def prepare(flags) do
     store = unless flags["ephemeral"], do: Path.join(Norn.Journal.root(), "history")
     opts = flags |> Map.put_new("stream", true) |> Map.put(:managed_environment, true)

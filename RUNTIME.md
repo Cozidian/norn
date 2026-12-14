@@ -178,6 +178,7 @@ An active snapshot includes elapsed milliseconds, model steps, tool counts, eigh
 | Operation | Request fields and result |
 |---|---|
 | info, sessions, children | Session snapshot with effective permissions, live conversations or direct forks |
+| providers, models | No session needed. List registered names or pass provider to look up its model IDs on this runtime. |
 | context | Last working transcript size, session limits, provider and usage without message contents |
 | saved, resume, rename | Browse saved history, reopen a target ID or set a name of up to 80 characters |
 | subscribe | Snapshot followed by session events across multiple turns, including finished, queue and steered |

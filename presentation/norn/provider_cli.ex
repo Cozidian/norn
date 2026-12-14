@@ -233,6 +233,21 @@ defmodule Norn.ProviderCLI do
   end
 
   def error({:missing_key, key}), do: "Set #{key} or use mix norn login PROVIDER."
+  def error("missing_key " <> key), do: error({:missing_key, key})
+  def error("connection_failed " <> provider), do: error({:connection_failed, provider})
+
+  def error("http " <> rest) do
+    case Integer.parse(rest) do
+      {status, " " <> provider} -> error({:http, provider, status, nil})
+      _ -> "The provider request failed."
+    end
+  end
+
+  def error(:invalid_catalog),
+    do: "The provider returned an invalid model list. Try another provider or retry."
+
+  def error(:unsupported_operation), do: "The provider does not offer this operation."
+  def error(:pagination_limit), do: "The provider returned too many pages of models."
 
   def error(:environment_key_set),
     do: "An environment key already takes precedence. Unset it first."
@@ -370,6 +385,12 @@ defmodule Norn.ProviderCLI do
   def error(:unknown_provider),
     do: "Unknown provider. Choose from " <> Enum.join(Providers.list(), ", ")
 
+  def error({:http, provider, status, _}) when status in [401, 403],
+    do: "#{provider} returned HTTP #{status}. Check your login and model access."
+
+  def error({:http, provider, 429, _}),
+    do: "#{provider} returned HTTP 429. Check your quota or wait before retrying."
+
   def error({:http, provider, status, _}), do: "#{provider} returned HTTP #{status}."
   # Known wire errors share the same advice as the embedded runtime.
   for code <- ~w(parent_read_only busy stale_run idle unknown_item queue_full queue_too_large
@@ -378,6 +399,7 @@ defmodule Norn.ProviderCLI do
                  job_limit jobs_running job_finished unknown_job unknown_edit job_unavailable tool_only message_too_large
                  invalid_session_name ephemeral_history denied preview_unavailable no_change
                  text_not_found ambiguous_match unknown_skill unknown_tool empty_transcript invalid_turn
+                 invalid_catalog unsupported_operation pagination_limit codex_not_installed
                  codex_model_unavailable codex_usage_limit codex_turn_failed)a do
     def error(unquote(Atom.to_string(code))), do: error(unquote(code))
   end

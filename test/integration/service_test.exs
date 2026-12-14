@@ -608,4 +608,60 @@ defmodule Norn.ServiceTest do
 
     stop(root, task)
   end
+
+  defmodule Catalog do
+    @behaviour Norn.Model
+
+    @impl true
+    def models(timeout: 15_000), do: {:ok, ["review", "review", "plan"]}
+
+    @impl true
+    def chat_stream(_, _, opts, emit) do
+      emit.("working")
+      {:ok, opts[:model]}
+    end
+  end
+
+  defmodule BrokenCatalog do
+    def models(_), do: {:ok, ["\e[1mmodel", 123]}
+    def chat(_, _, _), do: {:ok, "unused"}
+  end
+
+  test "a service exposes its own provider registry and stream-only extensions before opening a session",
+       %{root: root} do
+    Application.put_env(:norn, :providers, %{"offline" => Catalog, "broken" => BrokenCatalog})
+    task = start(root)
+
+    for {endpoint, unknown, invalid} <- [
+          {:local, :unknown_provider, :invalid_catalog},
+          {{:socket, root}, "unknown_provider", "invalid_catalog"}
+        ] do
+      assert {:ok, providers} = Norn.Client.command(endpoint, nil, "providers")
+      assert "offline" in providers
+
+      assert {:ok, ["review", "plan"]} =
+               Norn.Client.command(endpoint, nil, "models", %{
+                 "provider" => "offline",
+                 "api_key" => "ignored",
+                 "timeout" => 1
+               })
+
+      assert {:error, ^unknown} =
+               Norn.Client.command(endpoint, nil, "models", %{"provider" => "missing"})
+
+      assert {:error, ^invalid} =
+               Norn.Client.command(endpoint, nil, "models", %{"provider" => "broken"})
+    end
+
+    assert Journal.list(Path.join(root, "sessions")) == []
+
+    assert {:ok, id} =
+             Server.request(%{op: "new", options: %{provider: "offline", model: "plan"}}, root)
+
+    assert {:ok, "plan"} =
+             Server.request(%{op: "ask", id: id, prompt: "outline"}, root, &send(self(), &1))
+
+    assert_received %{"type" => "delta", "delta" => "working"}
+    stop(root, task)
+  end
 end

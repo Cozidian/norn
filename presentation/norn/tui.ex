@@ -15,7 +15,7 @@ defmodule Norn.TUI do
     end
   end
 
-  defp init(%{"session" => id}), do: State.connect(id, Norn.Journal.root())
+  defp init(%{"session" => id}), do: State.connect(id)
   defp init(%{"resume_history" => target}), do: State.resume(target)
 
   defp init(flags) do

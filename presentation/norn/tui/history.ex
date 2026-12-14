@@ -92,7 +92,7 @@ defmodule Norn.TUI.History do
 
   def providers(s, n) do
     menu = %{
-      Menu.providers()
+      Menu.providers(s.providers)
       | kind: {:handoff, n},
         title: "Handoff through turn #{n} · Choose a provider"
     }

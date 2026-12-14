@@ -28,6 +28,11 @@ defmodule Norn.CLITest do
   test "provider errors offer recovery steps" do
     assert Norn.ProviderCLI.error(:invalid_scope) =~ "--use-existing"
     assert Norn.ProviderCLI.error(:codex_model_unavailable) =~ "/model"
+    assert Norn.ProviderCLI.error("http 429 openai") =~ "quota"
+    assert Norn.ProviderCLI.error("missing_key DEMO_KEY") =~ "DEMO_KEY"
+
+    assert Norn.Protocol.error({:http, "studio", 401, %{"private" => "omit"}}) ==
+             "http 401 studio"
   end
 
   test "piped prompts preserve newlines and report a failed run", %{root: root} do

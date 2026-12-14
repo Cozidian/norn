@@ -8,6 +8,13 @@ defmodule Norn.Runtime do
 
   def command(id, op, args \\ %{})
 
+  def command(_, "providers", _), do: {:ok, Norn.Providers.list()}
+
+  # Resolve credentials and adapter settings in the process running the
+  # model. A client can choose a provider, never its transport or secrets.
+  def command(_, "models", %{"provider" => provider}) when is_binary(provider),
+    do: Norn.Providers.models(provider, timeout: 15_000)
+
   def command(id, "info", q) do
     with {:ok, mode} <- Norn.Transcript.mode(q["history"]),
          %{} = s <- Norn.info(id, history: mode),

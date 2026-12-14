@@ -189,6 +189,9 @@ defmodule Norn.Server do
   defp dispatch(%{"op" => op}, _, _) when op in ["status", "stop"],
     do: {:ok, %{pid: System.pid(), sessions: length(Norn.sessions())}}
 
+  defp dispatch(%{"op" => op} = q, _, _) when op in ["providers", "models"],
+    do: Runtime.command(nil, op, q)
+
   defp dispatch(%{"op" => "list"}, store, _) do
     rows =
       for id <- Journal.list(store) do

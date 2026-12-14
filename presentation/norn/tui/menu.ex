@@ -83,9 +83,9 @@ defmodule Norn.TUI.Menu do
     ])
   end
 
-  def providers do
+  def providers(names) do
     rows =
-      Norn.Providers.list()
+      names
       |> Enum.sort_by(&{&1 != "codex", &1})
       |> Enum.map(&{&1, Map.get(@providers, &1, "Custom provider")})
 
