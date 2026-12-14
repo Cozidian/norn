@@ -226,16 +226,19 @@ defmodule Norn do
 
   @doc "Live direct workspace forks. Branches sharing a workspace are separate conversations."
   def children(id) do
-    Registry.select(Norn.Registry, [{{{:offspring, id, :"$1"}, :_, :_}, [], [:"$1"]}])
-    |> Enum.sort()
+    live_ids({:offspring, id, :"$1"}) |> Enum.sort()
   end
 
   @doc "Stop the model loop. Previously dispatched environment operations may finish."
   def cancel(id), do: call(id, :cancel)
 
   @doc "Live session IDs on this node."
-  def sessions do
-    Registry.select(Norn.Registry, [{{{:session, :"$1"}, :_, :_}, [], [:"$1"]}])
+  def sessions, do: live_ids({:session, :"$1"})
+
+  # Registry can still hold a dead process's keys just after GenServer.stop/1 returns.
+  defp live_ids(key) do
+    entries = Registry.select(Norn.Registry, [{{key, :"$2", :_}, [], [{{:"$1", :"$2"}}]}])
+    for {id, pid} <- entries, Process.alive?(pid), do: id
   end
 
   @doc """

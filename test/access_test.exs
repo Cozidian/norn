@@ -118,8 +118,9 @@ defmodule Norn.AccessTest do
     assert diff =~ "example"
     assert {:ok, ["new.txt"]} = Norn.merge(child, ["new.txt"])
     assert File.read!(Path.join(c.root, "new.txt")) == "example"
-    Norn.close(child)
+    assert :ok = Norn.close(child)
     assert Norn.children(id) == []
+    refute child in Norn.sessions()
   end
 
   test "persistent memory is private, explicitly enabled, scoped and separate from history", c do
