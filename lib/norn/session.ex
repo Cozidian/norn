@@ -288,9 +288,14 @@ defmodule Norn.Session do
   def handle_call({:launch_job, _, _}, _, s), do: {:reply, {:error, :denied}, s}
 
   def handle_call(:queue, _, s), do: {:reply, s.queue, s}
-  def handle_call(:pause_queue, _, s), do: {:reply, :ok, set_queue(s, Inbox.pause(s.queue))}
+
+  def handle_call(:pause_queue, _, s) do
+    record(s, "queue_paused", %{})
+    {:reply, :ok, set_queue(s, Inbox.pause(s.queue, s.queue.error))}
+  end
 
   def handle_call(:resume_queue, _, s) do
+    record(s, "queue_resumed", %{})
     state = set_queue(s, Inbox.resume(s.queue)) |> advance()
     reply = if state.queue.error, do: {:error, state.queue.error}, else: :ok
     {:reply, reply, state}

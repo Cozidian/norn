@@ -70,7 +70,7 @@ defmodule Norn.TUI.History do
   end
 
   def recall(s, item) do
-    text = if elem(s.draft, 0) == "", do: literal(item.content), else: item.content
+    text = if String.trim(elem(s.draft, 0)) == "", do: literal(item.content), else: item.content
 
     %{
       s

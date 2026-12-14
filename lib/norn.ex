@@ -352,7 +352,7 @@ defmodule Norn do
   def launch_job(id, run, args), do: call(id, {:launch_job, run, args})
 
   @doc """
-  Schedule a separate turn and return its run ID. Starts immediately when idle.
+  Schedule a separate turn and return its run ID. Starts when idle and unpaused.
   Follow-ups run in order and pause on failure, cancellation or journal recovery.
   Attachment paths and skill names are validated again before dispatch.
   """
@@ -375,7 +375,7 @@ defmodule Norn do
   @doc "Remove pending input without cancelling the active turn."
   def clear_queue(id), do: call(id, {:dequeue, :all})
 
-  @doc "Hold follow-ups after the current turn. Steering stays available."
+  @doc "Hold current and future follow-ups until resumed or cleared. Steering stays available."
   def pause_queue(id), do: call(id, :pause_queue)
 
   @doc "Resume pending turns with the session's current permissions."

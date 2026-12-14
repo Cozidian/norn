@@ -53,7 +53,7 @@ defmodule Norn.Inbox do
 
   def drop(inbox, id) do
     case Enum.reject(inbox.items, &(&1.id == id)) do
-      [] -> new()
+      [] -> %{inbox | items: [], error: nil}
       remaining -> %{inbox | items: remaining}
     end
   end
@@ -65,11 +65,9 @@ defmodule Norn.Inbox do
   # input to a separate turn. Never steer a different active run by accident.
   def settle(inbox, success?) do
     inbox = %{inbox | items: Enum.map(inbox.items, &%{&1 | kind: :follow_up})}
-    if success?, do: inbox, else: pause(inbox)
+    if success? or inbox.items == [], do: inbox, else: pause(inbox)
   end
 
-  def pause(inbox, reason \\ nil)
-  def pause(%{items: []} = inbox, _), do: inbox
-  def pause(inbox, reason), do: %{inbox | paused: true, error: reason}
+  def pause(inbox, reason \\ nil), do: %{inbox | paused: true, error: reason}
   def resume(inbox), do: %{inbox | paused: false, error: nil}
 end

@@ -19,7 +19,7 @@ defmodule Norn.TUI.Jobs do
       true ->
         case Client.command(s.endpoint, s.id, "invoke", args) do
           {:ok, run} ->
-            %{s | run: run, action: name, draft: {"", ""}, commands: 0, notice: nil}
+            %{s | run: run, action: name, commands: 0, notice: nil}
 
           {:error, reason} ->
             fail(s, reason)

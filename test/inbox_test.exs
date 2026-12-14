@@ -184,4 +184,26 @@ defmodule Norn.InboxTest do
     assert :ok = Norn.clear_queue(id)
     assert %{paused: false, items: []} = Norn.queue(id)
   end
+
+  @tag :tmp_dir
+  test "pause before the first follow-up persists through editing, an empty queue and a restart",
+       %{tmp_dir: store} do
+    File.chmod!(store, 0o700)
+    {:ok, id} = Norn.session(model: TestModel, store: store)
+    assert :ok = Norn.pause_queue(id)
+    assert {:ok, first} = Norn.enqueue(id, "edit me")
+    assert %{active: nil, history: [], queue: %{paused: true}} = Norn.info(id)
+    assert :ok = Norn.dequeue(id, first)
+    assert :ok = Norn.close(id)
+    assert [%{id: ^id, status: "paused", queued: 0}] = Norn.Archive.list(store)
+    assert {:ok, ^id} = Norn.recover(id, model: TestModel, store: store)
+    assert %{items: [], paused: true} = Norn.queue(id)
+    {:ok, _} = Norn.attach(id)
+    assert {:ok, next} = Norn.enqueue(id, "revised")
+    assert %{active: nil, history: []} = Norn.info(id)
+    assert :ok = Norn.resume_queue(id)
+    assert_receive {:norn, ^id, ^next, {:finished, {:ok, "revised"}}}, 1000
+    assert :ok = Norn.close(id)
+    assert {:ok, %{queue: %{paused: false, items: []}}} = Norn.Journal.restore(store, id)
+  end
 end

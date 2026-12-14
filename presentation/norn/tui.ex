@@ -84,7 +84,7 @@ defmodule Norn.TUI do
         {keys, pending} = Input.decode(buffer <> bytes)
 
         timer =
-          if pending != "" and not String.starts_with?(pending, "\e[200~"),
+          if String.starts_with?(pending, "\e") and not String.starts_with?(pending, "\e[200~"),
             do: :erlang.start_timer(60, self(), :escape)
 
         dispatch(keys, s, display, pending, timer)

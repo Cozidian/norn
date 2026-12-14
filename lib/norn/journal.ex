@@ -178,6 +178,12 @@ defmodule Norn.Journal do
   defp apply_event(%{"type" => "queued", "item" => item}, s),
     do: %{s | queue: Norn.Inbox.restore(s.queue, item)}
 
+  defp apply_event(%{"type" => "queue_paused"}, s),
+    do: %{s | queue: Norn.Inbox.pause(s.queue)}
+
+  defp apply_event(%{"type" => "queue_resumed"}, s),
+    do: %{s | queue: Norn.Inbox.resume(s.queue)}
+
   defp apply_event(%{"type" => "queue_cleared"}, s),
     do: %{s | queue: Norn.Inbox.new()}
 

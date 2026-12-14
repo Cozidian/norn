@@ -104,6 +104,13 @@ defmodule Norn.TUI.Input do
     end
   end
 
+  defp decode(<<_, rest::binary>> = bytes, keys) when byte_size(bytes) < 4 do
+    case :unicode.characters_to_binary(bytes, :utf8, :utf8) do
+      {:incomplete, "", _} -> {Enum.reverse(keys), bytes}
+      _ -> decode(rest, keys)
+    end
+  end
+
   defp decode(<<_, rest::binary>>, keys), do: decode(rest, keys)
 
   defdelegate clean(text), to: Norn.Feedback

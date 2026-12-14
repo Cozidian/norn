@@ -102,6 +102,9 @@ defmodule Norn.TUI.View do
         s.menu ->
           "↑↓ select   Enter choose   Esc back   ^D quit"
 
+        s.entry ->
+          "Enter run command   Esc return to draft"
+
         s.run && w < 54 ->
           "Enter queue  Tab steer  Esc cancel"
 
@@ -360,7 +363,7 @@ defmodule Norn.TUI.View do
 
   # Use the runtime's selector, including its exclusions and precedence.
   defp preview(%{draft: {left, right}} = s) do
-    if s.approval || s.skills.pinned != [] || Keyword.has_key?(s.context, :skills) ||
+    if s.approval || s.entry || s.skills.pinned != [] || Keyword.has_key?(s.context, :skills) ||
          left <> right == "" || String.starts_with?(left, "/") do
       []
     else
@@ -485,6 +488,10 @@ defmodule Norn.TUI.View do
         s.approval ->
           {l, r} = s.decision
           {"› ", l, r, "Type your decision"}
+
+        s.entry ->
+          {name, {l, r}} = s.entry
+          {"› ", "/" <> name <> " " <> l, r, ""}
 
         s.run && s.draft == {"", ""} ->
           {"› ", "", "", "Queue a follow-up or steer this run…"}

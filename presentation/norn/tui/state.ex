@@ -1,7 +1,8 @@
 defmodule Norn.TUI.State do
   @moduledoc false
   alias Norn.{Client, ProviderCLI}
-  alias Norn.TUI.{Conversation, History, Input, Jobs, Menu, Review}
+  alias Norn.TUI.{Composer, Conversation, History, Input, Jobs, Menu, Review}
+  import Norn.TUI.Composer, only: [begin_command: 2, begin_command: 4, insert: 2, sent: 2]
 
   defstruct config: nil,
             resume: nil,
@@ -26,6 +27,7 @@ defmodule Norn.TUI.State do
             model_context: nil,
             skills: %Norn.Skills{},
             draft: {"", ""},
+            entry: nil,
             drafts: %{},
             decision: {"", ""},
             context: [],
@@ -191,7 +193,16 @@ defmodule Norn.TUI.State do
     end
   end
 
-  def event(%{id: id} = s, {:norn, id, _, {:queue, queue}}), do: %{s | queue: queue}
+  def event(%{id: id} = s, {:norn, id, _, {:queue, queue}}) do
+    menu =
+      case s.menu do
+        %{kind: :queue} = m -> Menu.refresh(m, Menu.queue(queue))
+        m -> m
+      end
+
+    %{s | queue: queue, menu: menu}
+  end
+
   def event(%{id: id} = s, {:norn, id, _, {:job, job}}), do: Jobs.event(s, job)
 
   def event(%{id: id} = s, {:norn, id, _, {kind, edit}}) when kind in [:edited, :undone] do
@@ -328,6 +339,7 @@ defmodule Norn.TUI.State do
     s = %{
       s
       | menu: nil,
+        entry: nil,
         recall: nil,
         scroll: 0,
         notice: nil,
@@ -389,6 +401,15 @@ defmodule Norn.TUI.State do
 
   def key(%{menu: m} = s, key) when not is_nil(m), do: menu_key(s, m, key)
 
+  def key(%{entry: entry, approval: nil} = s, key) when not is_nil(entry) do
+    case Composer.edit_command(s, key) do
+      {:command, s, "run", args} -> Jobs.run(s, args)
+      {:command, s, "steer", args} -> steer(s, args, :command)
+      {:command, s, name, args} -> command(s, name <> " " <> args)
+      updated -> updated
+    end
+  end
+
   def key(%{run: ref} = s, key) when not is_nil(ref) and key in [:escape, :interrupt] do
     case request(s, "cancel", %{"run" => ref}) do
       :ok -> %{s | notice: "Cancelling…"}
@@ -427,7 +448,7 @@ defmodule Norn.TUI.State do
   def key(%{approval: a} = s, key) when not is_nil(a),
     do: %{s | decision: Input.edit(s.decision, key)}
 
-  def key(%{run: ref} = s, :tab) when not is_nil(ref), do: steer(s, String.trim(text(s)))
+  def key(%{run: ref} = s, :tab) when not is_nil(ref), do: steer(s, Composer.prompt(s), :prompt)
   def key(s, :models), do: command(s, "model")
   def key(%{id: id} = s, :history) when is_binary(id), do: History.open(s)
   def key(s, :commands), do: show(s, Menu.commands())
@@ -448,20 +469,13 @@ defmodule Norn.TUI.State do
     end
   end
 
-  def key(s, key) when key in [:up, :down] do
-    case if(s.recall, do: :single, else: Input.vertical(s.draft, key)) do
-      :single -> recall(s, if(key == :up, do: 1, else: -1))
-      draft -> %{s | draft: draft}
-    end
-  end
+  def key(s, key) when key in [:up, :down], do: Composer.move(s, key)
 
+  # The message editor is always data, even if a paste, recall or queued
+  # message starts with a slash. The palette routes commands separately.
   def key(s, :enter) do
-    case String.trim(text(s)) do
+    case Composer.prompt(s) do
       "" -> s
-      "//" <> literal when not is_nil(s.subscription) -> submit(s, "/" <> literal)
-      "/steer " <> prompt -> steer(s, prompt)
-      "/run " <> cmd when not is_nil(s.id) -> Jobs.run(s, cmd)
-      "/" <> cmd -> command(%{s | draft: {"", ""}}, cmd)
       _ when is_nil(s.id) -> show(s, Menu.providers(s.providers))
       _ when is_nil(s.subscription) -> fail(s, "Reconnect with /sessions before sending.")
       prompt -> submit(s, prompt)
@@ -469,35 +483,6 @@ defmodule Norn.TUI.State do
   end
 
   def key(s, key), do: insert(s, key)
-
-  defp insert(s, key),
-    do: %{s | draft: Input.edit(s.draft, key), notice: nil, recall: nil, scroll: 0}
-
-  defp text(%{draft: {left, right}}), do: left <> right
-
-  defp recall(s, direction) do
-    {index, draft, context} = s.recall || {-1, s.draft, s.context}
-    next = index + direction
-
-    cond do
-      next < 0 ->
-        %{s | draft: draft, context: context, recall: nil}
-
-      next >= length(s.history) ->
-        s
-
-      true ->
-        {prompt, selected} = Enum.at(s.history, next)
-
-        %{
-          s
-          | draft: {History.literal(prompt), ""},
-            context: selected,
-            recall: {next, draft, context},
-            notice: nil
-        }
-    end
-  end
 
   defp menu_key(s, %{kind: {:job, id}}, key), do: Jobs.key(s, id, key)
   defp menu_key(s, %{kind: {:edit, id}}, key), do: Review.key(s, id, key)
@@ -556,7 +541,7 @@ defmodule Norn.TUI.State do
               "merge",
               "diff"
             ] do
-    %{s | menu: nil, draft: {"/#{cmd} ", ""}}
+    begin_command(s, cmd)
   end
 
   defp menu_key(s, %{kind: :commands, query: cmd}, " ")
@@ -652,7 +637,7 @@ defmodule Norn.TUI.State do
 
         %{
           s
-          | draft: {item.prompt, ""},
+          | draft: {History.literal(item.prompt), ""},
             context: skills ++ files,
             notice: "Removed from queue · edit and resend"
         }
@@ -674,11 +659,13 @@ defmodule Norn.TUI.State do
   defp choose(s, :memory, "Forget"), do: notes(s, true)
 
   defp choose(s, :memory, scope) when scope in ["Global", "Project"],
-    do: %{
-      s
-      | draft: {"/remember " <> String.downcase(scope) <> " ", ""},
-        notice: "Enter KEY followed by the note"
-    }
+    do:
+      begin_command(
+        s,
+        "remember",
+        String.downcase(scope) <> " ",
+        "Enter KEY followed by the note"
+      )
 
   defp choose(s, :memory, choice), do: memory(s, choice == "Enable")
   defp choose(s, :forget, key), do: command(s, "forget " <> key)
@@ -772,19 +759,19 @@ defmodule Norn.TUI.State do
   defp command(%{id: nil} = s, _), do: show(s, Menu.providers(s.providers))
 
   defp command(s, "run"),
-    do: %{s | draft: {"/run ", ""}, notice: "Background job · review before launch"}
+    do: begin_command(s, "run", "", "Background job · review before launch")
 
   defp command(s, "jobs"), do: Jobs.list(s)
   defp command(s, "jobs " <> id), do: Jobs.open(s, id)
   defp command(s, "changes"), do: Review.list(s)
   defp command(s, "changes " <> id), do: Review.open(s, id)
   defp command(s, "cancel"), do: if(s.run, do: key(s, :escape), else: fail(s, "No active turn."))
-  defp command(s, "steer"), do: %{s | draft: {"/steer ", ""}}
+  defp command(s, "steer"), do: begin_command(s, "steer")
 
   defp command(s, "queue") do
     case request(s, "queue") do
-      {:ok, %{items: []} = queue} ->
-        %{s | queue: queue, notice: "Queue empty · Enter during a run adds a follow-up"}
+      {:ok, %{items: [], paused: false} = queue} ->
+        %{s | queue: queue, notice: "Queue empty · /queue pause to hold new messages"}
 
       {:ok, queue} ->
         show(%{s | queue: queue}, Menu.queue(queue))
@@ -833,7 +820,7 @@ defmodule Norn.TUI.State do
 
   defp command(s, "resume"), do: saved(s)
   defp command(s, "resume " <> target), do: switch(s, request(s, "resume", %{"target" => target}))
-  defp command(s, "rename"), do: %{s | draft: {"/rename ", ""}}
+  defp command(s, "rename"), do: begin_command(s, "rename")
 
   defp command(s, "rename " <> name) do
     case request(s, "rename", %{"name" => name}) do
@@ -864,7 +851,7 @@ defmodule Norn.TUI.State do
   defp command(s, "branch"), do: switch(s, request(s, "branch"))
 
   defp command(s, cmd) when cmd in ["fork", "save", "workspace", "merge"],
-    do: %{s | draft: {"/#{cmd} ", ""}}
+    do: begin_command(s, cmd)
 
   defp command(s, "fork " <> path),
     do: switch(s, request(s, "fork", %{"into" => Path.expand(path)}))
@@ -933,7 +920,7 @@ defmodule Norn.TUI.State do
     end
   end
 
-  defp note_command(s, cmd), do: %{s | draft: {"/#{cmd} ", ""}}
+  defp note_command(s, cmd), do: begin_command(s, cmd)
 
   defp permissions(s, dir) do
     container = s.root == dir and s.backend == "podman"
@@ -1052,7 +1039,7 @@ defmodule Norn.TUI.State do
     end
   end
 
-  defp steer(s, prompt) do
+  defp steer(s, prompt, source) do
     cond do
       !s.run ->
         fail(s, "No active turn to steer.")
@@ -1060,27 +1047,21 @@ defmodule Norn.TUI.State do
       prompt == "" ->
         fail(s, "Type a correction, then press Tab.")
 
-      s.context != [] ->
+      source == :prompt and s.context != [] ->
         fail(s, "Steering takes text only. Enter queues a turn with files or skills.")
 
       true ->
         case request(s, "steer", %{"prompt" => prompt, "run" => s.run}) do
-          {:ok, _} -> sent(s, prompt)
-          {:error, reason} -> fail(s, reason)
+          {:ok, _} when source == :command ->
+            %{s | history: [{prompt, []} | s.history], recall: nil}
+
+          {:ok, _} ->
+            sent(s, prompt)
+
+          {:error, reason} ->
+            fail(s, reason)
         end
     end
-  end
-
-  defp sent(s, prompt) do
-    %{
-      s
-      | draft: {"", ""},
-        context: [],
-        notice: nil,
-        scroll: 0,
-        recall: nil,
-        history: [{prompt, s.context} | s.history]
-    }
   end
 
   defp submit(s, prompt) do

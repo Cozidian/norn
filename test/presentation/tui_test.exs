@@ -529,4 +529,53 @@ defmodule Norn.TUITest do
     assert Norn.ProviderCLI.error("budget_exhausted tokens") =~ "token budget"
     assert Norn.ProviderCLI.error({:unreported_usage, :cost}) =~ "cost usage"
   end
+
+  test "command arguments keep the message draft, cursor and attachments through confirmation and cancellation",
+       c do
+    s = State.init(c.config, nil) |> loaded() |> keys("\r$tabletop\rkeep drafting\e[D")
+    assert s.context == [skills: "tabletop"]
+    assert s.draft == {"keep draftin", "g"}
+    pending = keys(s, "\vrename Notes")
+    assert pending.entry == {"rename", {"Notes", ""}}
+    assert render(pending) =~ "/rename Notes"
+    done = keys(pending, "\r")
+    assert done.entry == nil
+    assert Norn.info(done.id).name == "Notes"
+    assert {done.draft, done.context} == {s.draft, s.context}
+    editing = keys(done, "\vsave unsent.norn")
+    restored = State.key(editing, :escape)
+    assert restored.entry == nil
+    assert {restored.draft, restored.context} == {s.draft, s.context}
+    assert Norn.info(s.id).history == []
+  end
+
+  test "slash-prefixed pasted and queued messages are always data in the message editor", c do
+    s = State.init(c.config, nil) |> loaded() |> keys("\r")
+
+    for message <- ["/quit", "/run printf nope", "/remember global key value", "//path/to/data"] do
+      editor = keys(s, "\e[200~" <> message <> "\e[201~")
+      assert editor.menu == nil and editor.entry == nil
+      assert editor.run == nil
+      sent = State.key(editor, :enter) |> until_event(&is_nil(&1.run))
+      assert {:user, ^message} = Enum.at(sent.log, 1)
+      assert Enum.at(Norn.info(sent.id).history, -2).content == message
+      assert Norn.jobs(sent.id) == {:ok, []}
+    end
+
+    assert :ok = Norn.pause_queue(s.id)
+    assert {:ok, _} = Norn.enqueue(s.id, "/quit")
+    s = keys(s, "/queue\r\redit\r")
+    assert s.draft == {"//quit", ""}
+    assert Norn.TUI.Composer.prompt(s) == "/quit"
+  end
+
+  test "split multibyte keys are held until complete alongside escape sequences" do
+    for glyph <- ["á", "漢", "🌐"], n <- 1..(byte_size(glyph) - 1) do
+      <<first::binary-size(^n), tail::binary>> = glyph
+      assert {["a"], ^first} = Input.decode("a" <> first)
+      assert {[^glyph, :left], ""} = Input.decode(first <> tail <> "\e[D")
+    end
+
+    assert {["x"], ""} = Input.decode(<<255, ?x>>)
+  end
 end

@@ -40,13 +40,13 @@ defmodule Norn.Archive do
     status =
       cond do
         state.pending -> "interrupted"
-        MapSet.size(state.queued) > 0 -> "paused"
+        state.paused or MapSet.size(state.queued) > 0 -> "paused"
         true -> "saved"
       end
 
     row =
       state
-      |> Map.delete(:pending)
+      |> Map.drop([:pending, :paused])
       |> Map.merge(%{id: id, status: status, queued: MapSet.size(state.queued)})
 
     [row]
@@ -64,6 +64,7 @@ defmodule Norn.Archive do
       model: header["model"],
       turns: 0,
       pending: false,
+      paused: false,
       queued: MapSet.new(),
       updated_at: 0
     }
@@ -84,7 +85,11 @@ defmodule Norn.Archive do
   defp apply_event(%{"type" => type, "item" => id}, row) when type in ["steered", "dequeued"],
     do: %{row | queued: MapSet.delete(row.queued, id)}
 
-  defp apply_event(%{"type" => "queue_cleared"}, row), do: %{row | queued: MapSet.new()}
+  defp apply_event(%{"type" => "queue_cleared"}, row),
+    do: %{row | queued: MapSet.new(), paused: false}
+
+  defp apply_event(%{"type" => "queue_paused"}, row), do: %{row | paused: true}
+  defp apply_event(%{"type" => "queue_resumed"}, row), do: %{row | paused: false}
   defp apply_event(_, row), do: row
 
   defp add_turns(row, messages) do
