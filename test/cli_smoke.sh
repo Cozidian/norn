@@ -47,6 +47,14 @@ p = json.load(sys.stdin)
 assert p["turns"] == 1 and p["before"] is None
 assert [m["role"] for m in p["messages"]] == ["user","assistant"]'
 ./norn session info "$session" --recent | grep -q '"history_window"'
+next="$(./norn handoff "$session" codex model-b --turn 1)"
+./norn session info "$next" | python3 -c '
+import json, sys
+copy = json.load(sys.stdin)
+assert copy["mode"] == "chat" and copy["environment"] is None
+assert copy["tools"] == [] and copy["skills"] == [] and copy["usage"]["reports"] == 0
+assert [m["role"] for m in copy["history"]] == ["user","assistant"]'
+./norn session close "$next" > /dev/null
 ./norn stop
 for i in {1..100}; do
   if [ ! -S "$NORN_HOME/norn.sock" ]; then break; fi

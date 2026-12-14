@@ -14,7 +14,13 @@ defmodule Norn.Runtime do
          do: {:ok, describe(s)}
   end
 
-  def command(id, "transcript", q), do: Norn.transcript(id, q["before"])
+  def command(id, "transcript", q) do
+    case Map.get(q, "scope", "dialogue") do
+      "dialogue" -> Norn.transcript(id, q["before"])
+      "prompts" -> Norn.transcript(id, q["before"], :prompts)
+      _ -> {:error, :invalid_request}
+    end
+  end
 
   def command(id, "permissions", %{"mode" => mode} = q) when is_binary(mode) do
     with {:ok, opts} <- Norn.settings(id) do
@@ -61,8 +67,14 @@ defmodule Norn.Runtime do
   end
 
   def command(id, "branch", q) do
-    opts = if q["turn"], do: [turn: q["turn"]], else: []
+    opts = if is_nil(q["turn"]), do: [], else: [turn: q["turn"]]
     Norn.branch(id, Keyword.put(opts, :name, q["name"]))
+  end
+
+  def command(id, "handoff", %{"provider" => p, "model" => m} = q)
+      when is_binary(p) and is_binary(m) do
+    opts = if Map.has_key?(q, "turn"), do: [turn: q["turn"]], else: []
+    Norn.handoff(id, p, m, opts)
   end
 
   def command(id, "fork", %{"into" => path} = q) when is_binary(path) do

@@ -14,6 +14,7 @@ defmodule Norn.CLI do
   norn transcript ID [BEFORE]
   norn session open ID [--workspace DIR] [--write]
   norn session branch ID [--turn N] | session fork ID DIR [--podman]
+  norn handoff ID PROVIDER MODEL [--turn N]
   norn session diff ID | session merge ID FILE ...
   norn ask --session ID [--skill NAME] [--file PATH] [PROMPT] | submit --session ID [PROMPT]
   norn enqueue --session ID [PROMPT] | steer --session ID [--run-id RUN] [TEXT]
@@ -120,6 +121,20 @@ defmodule Norn.CLI do
   end
 
   def run(["sessions"]), do: remote(%{op: "list"})
+
+  def run(["handoff", id, provider, model]),
+    do: remote(%{op: "handoff", id: id, provider: provider, model: model})
+
+  def run(["handoff", id, provider, model, "--turn", turn]) do
+    case Integer.parse(turn) do
+      {n, ""} when n > 0 ->
+        remote(%{op: "handoff", id: id, provider: provider, model: model, turn: n})
+
+      _ ->
+        {:error, :invalid_turn}
+    end
+  end
+
   def run(["transcript", id]), do: remote(%{op: "transcript", id: id})
 
   def run(["transcript", id, before]) do

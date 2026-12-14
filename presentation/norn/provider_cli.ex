@@ -295,6 +295,8 @@ defmodule Norn.ProviderCLI do
   def error(:ambiguous_match), do: "Several passages match. Include more surrounding text."
   def error(:unknown_skill), do: "Unknown skill. Use /skills to see available names."
   def error(:unknown_tool), do: "Tool unavailable. Check /tools and /permissions."
+  def error(:empty_transcript), do: "Finish a conversation turn before copying dialogue."
+  def error(:invalid_turn), do: "Choose a completed turn from /history."
   def error(:context_limit), do: "context_limit · Shorten the prompt or remove files."
 
   def error({:connection_failed, provider}),
@@ -316,7 +318,7 @@ defmodule Norn.ProviderCLI do
                  workspace_required invalid_attachments context_limit codex_login_required
                  job_limit jobs_running job_finished unknown_job unknown_edit job_unavailable tool_only message_too_large
                  invalid_session_name ephemeral_history denied preview_unavailable no_change
-                 text_not_found ambiguous_match unknown_skill unknown_tool
+                 text_not_found ambiguous_match unknown_skill unknown_tool empty_transcript invalid_turn
                  codex_model_unavailable codex_usage_limit codex_turn_failed)a do
     def error(unquote(Atom.to_string(code))), do: error(unquote(code))
   end

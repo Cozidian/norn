@@ -65,8 +65,8 @@ defmodule Norn.Session do
   @impl true
   def handle_call({:info, mode}, _, s), do: {:reply, snapshot(s, mode), s}
 
-  def handle_call({:transcript, before}, _, s),
-    do: {:reply, Transcript.page(s.history, before), s}
+  def handle_call({:transcript, before, scope}, _, s),
+    do: {:reply, Transcript.page(s.history, before, scope), s}
 
   def handle_call({:rename, name}, _, s) do
     record(s, "renamed", %{name: name})

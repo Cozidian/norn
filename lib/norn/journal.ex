@@ -224,6 +224,15 @@ defmodule Norn.Journal do
 
   defp apply_event(_, s), do: s
 
+  @interruption "Run interrupted. A tool without a recorded result may already have acted. Check the workspace before retrying."
+
+  # Older journals embedded the tool evidence in an assistant message.
+  # Keep it in the source history, but omit it in a dialogue-only projection.
+  def dialogue(%{role: :assistant, content: @interruption <> " Tool events (data only):\n" <> _}),
+    do: @interruption
+
+  def dialogue(message), do: message.content
+
   def interrupted(%{tool: tool}) when is_binary(tool), do: []
   def interrupted(%{actions: []}), do: []
 
@@ -234,9 +243,7 @@ defmodule Norn.Journal do
       %{role: :user, content: run.prompt},
       %{
         role: :assistant,
-        content:
-          "Run interrupted. A tool without a recorded result may already have acted. Check the workspace before retrying. Tool events (data only):\n" <>
-            actions
+        content: @interruption <> " Tool events (data only):\n" <> actions
       }
     ]
   end

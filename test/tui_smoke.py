@@ -135,6 +135,28 @@ try:
     saved = json.loads(cli("session", "info", sid))
     assert saved["history"][-1]["content"] == "Norn"
     assert saved["active"] is None
+    # Transfer existing dialogue using only the fixture catalog. No inference.
+    pending = b""
+    proc = subprocess.Popen(["./norn", "tui", "--session", sid],
+                            stdin=slave, stdout=slave, stderr=slave)
+    expect("Message Norn")
+    send("\x12")
+    expect("Prompt history")
+    send("review\rhandoff\r")
+    expect("Handoff through turn 1")
+    send("codex\r")
+    expect("model-a")
+    send("\r")
+    expect("Copy dialogue through turn 1?")
+    expect("private text")
+    send("\x1b[B\r")
+    expect("codex  /  model-a")
+    expect("Dialogue copied")
+    send("\x04")
+    expect("\x1b[?1049l")
+    assert proc.wait(timeout=5) == 0
+    assert original == termios.tcgetattr(slave)
+    assert json.loads(cli("session", "info", sid))["selection"]["model"] == "model-b"
     cli("session", "close", sid)
 
     # No provider request is necessary to approve and inspect a background job.

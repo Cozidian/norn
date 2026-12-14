@@ -1,7 +1,7 @@
 defmodule Norn.TUI.State do
   @moduledoc false
   alias Norn.{Client, ProviderCLI, Providers}
-  alias Norn.TUI.{Conversation, Input, Jobs, Menu, Review}
+  alias Norn.TUI.{Conversation, History, Input, Jobs, Menu, Review}
 
   defstruct config: nil,
             resume: nil,
@@ -223,7 +223,11 @@ defmodule Norn.TUI.State do
       open(s, provider, wanted)
     else
       rows = for id <- ids, do: {id, if(current?(s, provider, id), do: "current", else: "")}
-      error = if wanted, do: "#{wanted} is not listed by #{provider}. Choose an available model."
+
+      error =
+        if is_binary(wanted),
+          do: "#{wanted} is not listed by #{provider}. Choose an available model."
+
       menu = Menu.filter(%{s.menu | all: rows, error: error}, s.menu.query)
       show(s, menu)
     end
@@ -401,6 +405,7 @@ defmodule Norn.TUI.State do
 
   def key(%{run: ref} = s, :tab) when not is_nil(ref), do: steer(s, String.trim(text(s)))
   def key(s, :models), do: command(s, "model")
+  def key(%{id: id} = s, :history) when is_binary(id), do: History.open(s)
   def key(s, :commands), do: show(s, Menu.commands())
   def key(%{draft: {"", ""}} = s, "/"), do: key(s, :commands)
   def key(%{draft: {"", ""}} = s, :interrupt), do: key(s, :quit)
@@ -429,6 +434,7 @@ defmodule Norn.TUI.State do
   def key(s, :enter) do
     case String.trim(text(s)) do
       "" -> s
+      "//" <> literal when not is_nil(s.subscription) -> submit(s, "/" <> literal)
       "/steer " <> prompt -> steer(s, prompt)
       "/run " <> cmd when not is_nil(s.id) -> Jobs.run(s, cmd)
       "/" <> cmd -> command(%{s | draft: {"", ""}}, cmd)
@@ -458,7 +464,14 @@ defmodule Norn.TUI.State do
 
       true ->
         {prompt, selected} = Enum.at(s.history, next)
-        %{s | draft: {prompt, ""}, context: selected, recall: {next, draft, context}, notice: nil}
+
+        %{
+          s
+          | draft: {History.literal(prompt), ""},
+            context: selected,
+            recall: {next, draft, context},
+            notice: nil
+        }
     end
   end
 
@@ -466,10 +479,20 @@ defmodule Norn.TUI.State do
   defp menu_key(s, %{kind: {:edit, id}}, key), do: Review.key(s, id, key)
   defp menu_key(s, %{kind: {:undo, id}}, key), do: Review.confirm(s, id, key)
 
+  defp menu_key(s, %{kind: {:copy_dialogue, _, _, _}}, key)
+       when key not in [:up, :down, :enter, :escape, :interrupt], do: s
+
+  defp menu_key(s, %{kind: {:past_prompt, _, cursors}}, :left), do: History.open(s, cursors)
+
   defp menu_key(s, menu, key) when key in [:escape, :interrupt] do
     if s.job, do: Task.shutdown(s.job, :brutal_kill)
     s = %{s | job: nil, menu: nil, scroll: 0}
     if match?({:models, _, _}, menu.kind) and is_nil(s.id), do: show(s, Menu.providers()), else: s
+  end
+
+  defp menu_key(s, %{kind: {:models, _, {:handoff, turn}}}, :left) do
+    if s.job, do: Task.shutdown(s.job, :brutal_kill)
+    History.providers(%{s | job: nil}, turn)
   end
 
   defp menu_key(s, %{kind: {:models, _, _}}, :left) do
@@ -513,8 +536,11 @@ defmodule Norn.TUI.State do
        when cmd in ["model", "provider", "files", "file", "skill", "skills"],
        do: command(%{s | menu: nil}, cmd)
 
+  defp menu_key(s, %{query: "", kind: :commands} = m, "/"),
+    do: insert(menu_key(s, m, :escape), "//")
+
   defp menu_key(s, %{query: "", kind: kind} = m, key)
-       when {kind, key} in [{:skills, "$"}, {:files, "@"}, {:workspace, "@"}, {:commands, "/"}],
+       when {kind, key} in [{:skills, "$"}, {:files, "@"}, {:workspace, "@"}],
        do: insert(menu_key(s, m, :escape), key)
 
   defp menu_key(s, %{query: ""} = m, :backspace), do: menu_key(s, m, :escape)
@@ -525,6 +551,39 @@ defmodule Norn.TUI.State do
   end
 
   defp choose(s, :providers, provider), do: models(s, provider)
+
+  defp choose(s, {:history, nav}, label), do: History.select(s, nav, label)
+  defp choose(s, {:past_prompt, _, cursors}, "Back"), do: History.open(s, cursors)
+
+  defp choose(s, {:past_prompt, item, _}, action) when action in ["Recall", "Insert"],
+    do: History.recall(s, item)
+
+  defp choose(s, {:past_prompt, item, _}, "Handoff"), do: History.providers(s, item.turn)
+
+  defp choose(s, {:past_prompt, item, _}, action) when action in ["Revise", "Branch"] do
+    turn = if action == "Revise", do: item.turn - 1, else: item.turn
+    next = switch(s, request(s, "branch", %{"turn" => turn}))
+    if action == "Revise" and next.id != s.id, do: History.recall(next, item), else: next
+  end
+
+  defp choose(s, {:handoff, turn}, provider), do: models(s, provider, {:handoff, turn})
+
+  defp choose(s, {:models, provider, {:handoff, turn}}, model),
+    do: History.confirm(s, provider, model, turn)
+
+  defp choose(s, {:copy_dialogue, _, _, _}, "Cancel"), do: s
+
+  defp choose(s, {:copy_dialogue, provider, model, turn}, "Continue") do
+    next =
+      switch(
+        s,
+        request(s, "handoff", %{"provider" => provider, "model" => model, "turn" => turn})
+      )
+
+    if next.id == s.id,
+      do: next,
+      else: %{next | notice: "Dialogue copied · next prompt shares it with #{provider}"}
+  end
 
   defp choose(s, {:models, provider, _}, model) do
     if current?(s, provider, model), do: s, else: open(s, provider, model)
@@ -665,12 +724,13 @@ defmodule Norn.TUI.State do
     While running, Enter queues a follow-up and Tab steers with plain text.
     /queue  edit, pause or resume pending messages    /cancel  stop this turn
     Ctrl-S  live sessions    /rename NAME    /resume  saved conversations
+    Ctrl-R  search prompts to recall, revise or branch    /handoff  copy dialogue
     /run COMMAND  request a background job    /jobs  inspect and stop jobs
     /changes  inspect a text edit    u  review undo
     Select a skill or file again to remove it. /clear removes all selections.
     /workspace DIR   /permissions   /tools   /memory
     /fork DIR   /environments   /diff   /merge CHILD_ID PATH
-    A model change starts a fresh conversation. /sessions returns to earlier ones.
+    /model starts fresh. /sessions returns to earlier conversations.
     """)
   end
 
@@ -733,6 +793,8 @@ defmodule Norn.TUI.State do
   end
 
   defp command(s, "earlier"), do: Conversation.earlier(s)
+  defp command(s, "history"), do: History.open(s)
+  defp command(s, "handoff"), do: History.handoff(s)
 
   defp command(s, "sessions") do
     case request(s, "sessions") do

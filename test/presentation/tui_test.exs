@@ -457,4 +457,55 @@ defmodule Norn.TUITest do
     :ok = Norn.cancel(id)
     State.key(s, :quit)
   end
+
+  test "Ctrl-R searches completed prompts, branches before revision and preserves drafts", c do
+    s = State.init(c.config, nil) |> loaded() |> keys("\rfirst\r") |> until_event(&is_nil(&1.run))
+    s = keys(s, "second\r") |> until_event(&is_nil(&1.run))
+    original = s.id
+    s = keys(s, "unfinished\x12seco\r")
+    assert render(s) =~ "Turn 2"
+    s = keys(s, "revise\r")
+    assert s.id != original
+    assert s.draft == {"second", ""}
+    assert is_nil(s.run)
+    assert Enum.map(Norn.info(s.id).history, & &1.content) == ["first", "alpha"]
+    assert length(Norn.info(original).history) == 4
+    s = keys(s, "\x13#{original}\r")
+    assert s.draft == {"unfinished", ""}
+    s = keys(s, "\x12first\rinsert\r")
+    assert s.draft == {"unfinishedfirst", ""}
+    State.key(s, :quit)
+  end
+
+  test "handoff requires explicit confirmation and pins the selected turn before model selection",
+       c do
+    s = State.init(c.config, nil) |> loaded() |> keys("\rfirst\r") |> until_event(&is_nil(&1.run))
+    original = s.id
+    s = keys(s, "/handoff\rtest-tui\r") |> loaded() |> keys("beta\r")
+    assert render(s) =~ "Copy dialogue through turn 1?"
+    assert render(s) =~ "private text"
+    assert keys(s, "\r").id == original
+    assert keys(s, "continue\r").id == original
+    assert {:ok, _} = Norn.prompt(original, "later")
+    s = keys(s, "\e[B\r")
+    assert s.id != original
+    assert s.selection.model == "beta"
+    assert s.access =~ "Chat"
+    assert s.root == nil
+    assert s.skills.entries == %{}
+    assert Enum.map(Norn.info(s.id).history, & &1.content) == ["first", "alpha"]
+    assert Norn.info(s.id).last == nil
+    State.key(s, :quit)
+  end
+
+  test "recalling a command-like prompt keeps it literal", c do
+    s = State.init(c.config, nil) |> loaded() |> keys("\r")
+    assert {:ok, _} = Norn.prompt(s.id, "/quit")
+    s = keys(s, "\x12\rrecall\r")
+    assert s.draft == {"//quit", ""}
+    s = keys(s, "\r")
+    assert s.run
+    assert List.first(s.log) == {:user, "/quit"}
+    State.key(s, :quit)
+  end
 end

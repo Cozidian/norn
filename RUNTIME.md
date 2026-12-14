@@ -37,6 +37,29 @@ Use `/resume` to browse up to 100 recent saved conversations in the same history
 
 In service mode, `/resume` reopens the original ID with its recorded usage and any paused queue. Recovered sessions start without workspace or tool grants. Use `/permissions` to select new access. The API exposes `Norn.Directory.list(id)`, `Norn.rename(id, name)` and `Norn.continuation(id, store: dir)`. A client can pass `activity: true` to `Norn.Client.subscribe/3` and refresh its live directory when it receives `:sessions_changed`.
 
+### Revisit a prompt or switch models
+
+Press **Ctrl-R** or use `/history` to search the current page of completed prompts. Choose Earlier to go back another page. A correction belongs to its original turn. Choose a prompt and select one of the following actions.
+
+| Action | Effect |
+| --- | --- |
+| Recall or Insert | Copy the prompt text to the editor without sending it. Recheck attachments and skill selections. |
+| Revise | Branch immediately before that turn and load the prompt as a draft. |
+| Branch | Copy the conversation through the selected answer. |
+| Handoff | Choose a provider and model for a new chat with dialogue through that turn. |
+
+Revise and Branch share the current workspace and permissions. Neither rewinds files. Use `/changes` to review an edit or `/fork DIR` for a workspace copy. Recall and Revise stay unavailable for a clipped prompt. Type `//` at the start of a prompt to send a literal leading slash.
+
+Use `/handoff` for the whole conversation. The confirmation defaults to Cancel and fixes the last turn to copy, even if another client adds messages during model selection. A handoff copies user and assistant text into a separate session with fresh usage accounting. It leaves system instructions, tool calls and results, skills, workspace access, memory settings, pending actions and jobs behind. Existing policy denials remain in force if you choose new permissions.
+
+**Review the text before changing providers.** Messages can contain private information, quoted file contents and attachment paths. Handoff sends no prompt. Your next prompt shares the copied dialogue with the chosen provider, subject to the context budget. Ordinary `/model` and `/provider` choices still start fresh conversations.
+
+~~~sh
+./norn handoff "$id" PROVIDER MODEL --turn 3
+~~~
+
+The SDK equivalent is `Norn.handoff(id, provider, model, turn: 3)`. Omit the turn to copy all completed dialogue. Use `Norn.transcript(id, nil, :prompts)` to retrieve a page of numbered prompts.
+
 ## Steer a run or queue a follow-up
 
 Keep typing while the agent works. **Enter** adds a separate turn, including the selected files and skills. **Tab** sends a plain-text correction to the active turn. Use `/queue` to inspect, withdraw or edit waiting messages. An approval gets its own input field and leaves your draft intact. Switching conversations keeps a separate draft for each in this terminal.
@@ -167,6 +190,7 @@ An active snapshot includes elapsed milliseconds, model steps, tool counts, eigh
 | files | Workspace-relative choices for attachments |
 | memory, notes, remember, forget | Toggle recall with enabled, list notes, save scope/key/text or remove scope/key |
 | new_session, branch, fork | Supply provider and model for a fresh conversation, an optional turn for a branch or into for a directory copy |
+| handoff | Copy dialogue only into a new chat. Pass provider, model and an optional turn number. |
 | diff, merge | Pass child from the parent or use the child as the session ID. Merge requires paths and the live parent's current write grants. |
 | submit, ask | Pass prompt and optional arrays of indexed skill names in skills and workspace-relative paths in files |
 | watch, allow, deny, cancel | Follow an active run, resolve a request by its ID or stop a run |

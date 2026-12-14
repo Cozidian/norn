@@ -22,7 +22,17 @@ defmodule Norn.Transcript do
     {page.messages, Map.delete(page, :messages)}
   end
 
-  def page(history, before) do
+  @doc "Copy only conversational text, excluding instructions, tool calls and tool evidence."
+  def dialogue(history) do
+    for %{role: role, content: text} = message <- history,
+        role in [:user, :assistant] and text != "" do
+      message |> Map.take([:role, :steering]) |> Map.put(:content, Norn.Journal.dialogue(message))
+    end
+  end
+
+  def page(history, before, scope \\ :dialogue)
+
+  def page(history, before, scope) when scope in [:dialogue, :prompts] do
     total = length(history)
     cursor = if is_nil(before), do: total, else: before
 
@@ -34,7 +44,7 @@ defmodule Norn.Transcript do
       {page, _, _} =
         history
         |> Enum.reverse()
-        |> Enum.reduce_while({page, 0, turns}, &take/2)
+        |> Enum.reduce_while({page, 0, turns}, &take(&1, &2, scope))
 
       {:ok, if(page.before == 0, do: %{page | before: nil}, else: page)}
     else
@@ -42,8 +52,12 @@ defmodule Norn.Transcript do
     end
   end
 
-  defp take(%{role: role, content: text} = message, {page, bytes, turn} = state)
-       when role in [:user, :assistant] and text != "" do
+  def page(_, _, _), do: {:error, :invalid_scope}
+
+  defp take(%{role: role, content: text} = message, {page, bytes, turn} = state, scope)
+       when role in [:user, :assistant] and text != "" and
+              (scope == :dialogue or (role == :user and not is_map_key(message, :steering))) do
+    text = Norn.Journal.dialogue(message)
     size = min(byte_size(text), @max_message)
 
     if length(page.messages) >= @max_messages or bytes + size > @max_bytes do
@@ -61,7 +75,7 @@ defmodule Norn.Transcript do
     end
   end
 
-  defp take(message, {page, bytes, turn}) do
+  defp take(message, {page, bytes, turn}, _) do
     previous = if message.role == :user and message[:steering] != true, do: turn - 1, else: turn
     {:cont, {%{page | before: page.before - 1}, bytes, previous}}
   end

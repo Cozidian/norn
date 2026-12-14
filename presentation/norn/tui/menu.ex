@@ -4,6 +4,7 @@ defmodule Norn.TUI.Menu do
   @commands [
     {"model", "Choose a model · new session"},
     {"provider", "Switch providers · new session"},
+    {"handoff", "Copy dialogue to another model"},
     {"permissions", "Chat, Read, Agent or Isolated"},
     {"workspace", "Open a directory and select permissions"},
     {"tools", "Inspect tools and approval rules"},
@@ -23,6 +24,7 @@ defmodule Norn.TUI.Menu do
     {"steer", "Correct an active run   Tab"},
     {"cancel", "Stop the active run   Esc"},
     {"sessions", "Switch live conversations   Ctrl-S"},
+    {"history", "Find, revise or branch from a prompt   Ctrl-R"},
     {"earlier", "Load older messages in this conversation"},
     {"resume", "Open a saved conversation"},
     {"rename", "Name this conversation"},
@@ -185,7 +187,8 @@ defmodule Norn.TUI.Menu do
             String.contains?(name, key) ->
               :contains
 
-            m.kind in [:skills, :queue, :sessions, :saved, :jobs, :edits] and
+            (m.kind in [:skills, :queue, :sessions, :saved, :jobs, :edits] or
+               match?({:history, _}, m.kind)) and
                 String.contains?(String.downcase(detail), key) ->
               :description
 

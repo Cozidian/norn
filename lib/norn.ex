@@ -120,6 +120,41 @@ defmodule Norn do
     end
   end
 
+  @doc """
+  Start a new chat with the dialogue through an optional completed turn.
+  No provider request is made. The copy starts without system instructions,
+  tools, skills, memory, image or workspace. Messages can contain private
+  text and will be shared with the chosen provider on the next prompt.
+  """
+  def handoff(id, provider, model, opts \\ []) do
+    opts = Keyword.validate!(opts, [:turn])
+
+    with {:ok, next} <- Norn.Providers.resolve(provider, model),
+         {:ok, config, history} <- call(id, :branch),
+         {:ok, messages} <- branch_history(history, opts),
+         [_ | _] = dialogue <- Norn.Transcript.dialogue(messages) do
+      copy = %{
+        config
+        | parent: id,
+          origin: nil,
+          name: nil,
+          model: next,
+          image: nil,
+          environment: nil,
+          managed_environment: false,
+          skills: %Norn.Skills{automatic: false},
+          catalog: %{},
+          mode: "chat",
+          memory: false
+      }
+
+      start(copy, dialogue)
+    else
+      [] -> {:error, :empty_transcript}
+      error -> error
+    end
+  end
+
   defp branch_history(history, opts) do
     count = Norn.Context.turns(history)
     n = if opts[:context] == :empty, do: 0, else: Keyword.get(opts, :turn, count)
@@ -334,7 +369,8 @@ defmodule Norn do
   end
 
   @doc "Get a page of dialogue before a snapshot's history_window.before cursor."
-  def transcript(id, before \\ nil), do: call(id, {:transcript, before})
+  def transcript(id, before \\ nil, scope \\ :dialogue),
+    do: call(id, {:transcript, before, scope})
 
   @doc "Give a session a searchable name. The name survives journal recovery."
   def rename(id, name) when is_binary(name) do

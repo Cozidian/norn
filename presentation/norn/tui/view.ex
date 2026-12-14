@@ -84,6 +84,9 @@ defmodule Norn.TUI.View do
         match?(%{kind: {:undo, _}}, s.menu) ->
           "↑↓ select   Enter confirm   Esc back"
 
+        match?(%{kind: {:copy_dialogue, _, _, _}}, s.menu) ->
+          "↑↓ select   Enter confirm   Esc cancel"
+
         s.menu && match?({:models, _, _}, s.menu.kind) ->
           "↑↓ select   Enter choose   ← providers   Esc back   ^D quit"
 
@@ -208,6 +211,26 @@ defmodule Norn.TUI.View do
 
     note =
       cond do
+        match?({:copy_dialogue, _, _, _}, m.kind) ->
+          {:copy_dialogue, provider, model, _} = m.kind
+          target = "To #{provider} / #{model}"
+          warning = "The next prompt shares these messages. They may contain private text."
+          details = "Excludes system instructions, tool records, memory and skills."
+
+          Enum.map(wrap(target, w), &{:title, &1}) ++
+            Enum.map(wrap(warning, w), &{:warn, &1}) ++ Enum.map(wrap(details, w), &{:normal, &1})
+
+        match?({:past_prompt, _, _}, m.kind) ->
+          {:past_prompt, item, _} = m.kind
+          note = if item.clipped, do: "Long prompt · preview only\n", else: ""
+
+          wrap(note <> Input.clean(item.content), w)
+          |> Enum.take(max(1, height - 8))
+          |> Enum.map(&{:assistant, &1})
+
+        match?({:models, _, {:handoff, _}}, m.kind) and !m.error ->
+          [{:normal, "Choose the destination model · confirm before copying messages"}]
+
         match?({:undo, _}, m.kind) ->
           Enum.map(wrap(inspect(m.path), w), &{:warn, &1})
 
@@ -436,6 +459,9 @@ defmodule Norn.TUI.View do
             end
 
           {"· ", "", "", hint}
+
+        match?(%{kind: {:copy_dialogue, _, _, _}}, s.menu) ->
+          {"· ", "", "", "No prompt sent until you write one"}
 
         match?(%{kind: {:undo, _}}, s.menu) ->
           {"· ", "", "", "Only this edit · all other files are left alone"}
