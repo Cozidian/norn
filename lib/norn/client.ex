@@ -19,6 +19,10 @@ defmodule Norn.Client do
   end
 
   def command(endpoint, id, op, args \\ %{})
+
+  def command(:local, id, "resume", args),
+    do: Runtime.command(id, "resume", Map.put(args, "copy", true))
+
   def command(:local, id, op, args), do: Runtime.command(id, op, args)
 
   def command({:socket, root}, id, op, args) do
@@ -40,14 +44,19 @@ defmodule Norn.Client do
   @doc """
   Atomically subscribe and return a snapshot and handle. Keep one subscription
   per session per caller. Monitor handle.ref for disconnects. Use command/4
-  for submit, enqueue and steering while subscribed.
+  for submit, enqueue and steering while subscribed. With activity: true,
+  :sessions_changed events indicate a change to the live directory.
   """
-  def subscribe(:local, id) do
-    with {:ok, info, ref} <- Norn.monitor(id),
-         do: {:ok, Runtime.describe(info), %{id: id, ref: ref, task: nil}}
+  def subscribe(endpoint, id, opts \\ [])
+
+  def subscribe(:local, id, opts) do
+    with {:ok, info, ref} <- Norn.monitor(id) do
+      watch = if opts[:activity], do: Norn.Directory.watch(id)
+      {:ok, Runtime.describe(info), %{id: id, ref: ref, task: nil, watch: watch}}
+    end
   end
 
-  def subscribe({:socket, root}, id) do
+  def subscribe({:socket, root}, id, opts) do
     owner = self()
     key = make_ref()
 
@@ -58,7 +67,12 @@ defmodule Norn.Client do
           %{"run" => run} = data -> send(owner, {:norn, id, run, decode_event(data)})
         end
 
-        Server.request(%{"id" => id, "op" => "subscribe"}, root, on_event, Process.monitor(owner))
+        Server.request(
+          %{"id" => id, "op" => "subscribe", "activity" => opts[:activity] == true},
+          root,
+          on_event,
+          Process.monitor(owner)
+        )
       end)
 
     ref = task.ref
@@ -84,10 +98,11 @@ defmodule Norn.Client do
   end
 
   @doc "Detach and discard events already in flight for this session."
-  def unsubscribe(%{id: id, ref: ref, task: task}) do
+  def unsubscribe(%{id: id, ref: ref, task: task} = handle) do
     if task do
       Task.shutdown(task, :brutal_kill)
     else
+      if match?({:ok, _}, handle.watch), do: Norn.Directory.unwatch(elem(handle.watch, 1))
       Norn.detach(id)
       Process.demonitor(ref, [:flush])
     end
@@ -178,6 +193,9 @@ defmodule Norn.Client do
 
   defp decode_event(%{"type" => "delta"} = e), do: {:delta, e["delta"]}
   defp decode_event(%{"type" => "started"} = e), do: {:started, e["prompt"]}
+  defp decode_event(%{"type" => "sessions_changed"}), do: :sessions_changed
+  defp decode_event(%{"type" => "settings_changed"}), do: :settings_changed
+  defp decode_event(%{"type" => "renamed"} = e), do: {:renamed, e["name"]}
   defp decode_event(%{"type" => "action_started"} = e), do: {:action_started, e["name"]}
   defp decode_event(%{"type" => "job"} = e), do: {:job, decode("job", e["job"])}
   defp decode_event(%{"type" => "queue"} = e), do: {:queue, decode("queue", e["queue"])}
@@ -274,7 +292,17 @@ defmodule Norn.Client do
 
   defp decode("jobs", jobs), do: Enum.map(jobs, &decode("job", &1))
   defp decode("children", rows), do: Enum.map(rows, &fields(&1, [:name, :id, :backend, :status]))
-  defp decode("sessions", rows), do: Enum.map(rows, &fields(&1, [:id, :provider, :model, :turns]))
+
+  defp decode(op, rows) when op in ["sessions", "saved"],
+    do:
+      Enum.map(
+        rows,
+        &fields(
+          &1,
+          ~w(id name title origin provider model mode turns queued jobs status updated_at)a
+        )
+      )
+
   defp decode("diff", rows), do: Enum.map(rows, &fields(&1, [:path, :state, :preview]))
   defp decode(_, value), do: value
 end

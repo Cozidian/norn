@@ -101,10 +101,7 @@ defmodule Norn.TUI.Jobs do
         open(s, key)
 
       %{kind: :jobs} = current ->
-        selected = Enum.at(current.rows, current.at)
-        m = Menu.filter(menu(jobs), current.query)
-        at = Enum.find_index(m.rows, &(selected && elem(&1, 0) == elem(selected, 0))) || 0
-        %{s | menu: %{m | at: at}}
+        %{s | menu: Menu.refresh(current, menu(jobs))}
 
       _ ->
         s

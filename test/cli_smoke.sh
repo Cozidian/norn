@@ -56,11 +56,14 @@ assert not s["tools"] and s["environment"] is None
 assert "verified layout guide" not in json.dumps(s["history"])
 '
 test "$(printf 'line one\nline two\n' | ./norn ask --ephemeral --provider codex --model fixture --workspace "$work/project")" = Norn
+test "$(printf 'line one\nline two\n' | ./norn ask --provider codex --model fixture --workspace "$work/project")" = Norn
+source_id="$(./norn history)"
+test -n "$source_id"
 if ./norn ask --ephemeral --provider codex --model fixture --context-bytes 1 "must fail" > "$work/out" 2>"$work/err"; then
   echo "Failed query exited successfully" >&2
   exit 1
 fi
 test ! -s "$work/out"
 grep -q "context_limit" "$work/err"
-NORN_TEST_MODE=tui python3 test/tui_smoke.py "$work/project"
+NORN_TEST_MODE=tui python3 test/tui_smoke.py "$work/project" "$source_id"
 echo "CLI smoke test passed"

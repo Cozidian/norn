@@ -65,18 +65,25 @@ defmodule Norn.Runtime do
     Norn.fork(id, if(q["podman"], do: [into: path, backend: :podman], else: [into: path]))
   end
 
-  def command(id, "sessions", _) do
-    rows =
-      for sid <- [id | List.delete(Norn.sessions(), id)], %{} = s <- [Norn.info(sid)] do
-        %{
-          id: sid,
-          provider: s.selection.provider,
-          model: s.selection.model,
-          turns: Norn.Context.turns(s.history)
-        }
-      end
+  def command(id, "sessions", _), do: Norn.Directory.list(id)
+  def command(id, "rename", %{"name" => name}) when is_binary(name), do: Norn.rename(id, name)
 
-    {:ok, rows}
+  def command(id, "saved", _) do
+    with {:ok, store} <- history_store(id), do: {:ok, Norn.Archive.list(store)}
+  end
+
+  def command(id, "resume", %{"target" => target} = q) when is_binary(target) do
+    with {:ok, store} <- history_store(id),
+         true <- Norn.Journal.exists?(store, target) do
+      cond do
+        is_nil(id) or q["copy"] == true -> Norn.continuation(target, store: store)
+        Norn.Directory.store(target) == {:ok, store} -> {:ok, target}
+        true -> Norn.recover(target, store: store)
+      end
+    else
+      false -> {:error, :not_found}
+      error -> error
+    end
   end
 
   def command(id, "children", _), do: {:ok, Tools.Family.describe(id)}
@@ -143,6 +150,9 @@ defmodule Norn.Runtime do
     do: Norn.submit(id, p, skills: Map.get(q, "skills", []), files: Map.get(q, "files", []))
 
   def command(_, _, _), do: {:error, :invalid_request}
+
+  defp history_store(nil), do: {:ok, Norn.Journal.history()}
+  defp history_store(id), do: Norn.Directory.store(id)
 
   @doc false
   def describe(s) do

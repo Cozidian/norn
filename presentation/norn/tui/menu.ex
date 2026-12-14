@@ -21,7 +21,9 @@ defmodule Norn.TUI.Menu do
     {"queue", "Review, edit or pause follow-ups"},
     {"steer", "Correct an active run   Tab"},
     {"cancel", "Stop the active run   Esc"},
-    {"sessions", "Switch conversations"},
+    {"sessions", "Switch live conversations   Ctrl-S"},
+    {"resume", "Open a saved conversation"},
+    {"rename", "Name this conversation"},
     {"new", "Fresh conversation · same workspace"},
     {"branch", "Copy conversation · share workspace"},
     {"fork", "Copy conversation and files to DIR"},
@@ -122,14 +124,35 @@ defmodule Norn.TUI.Menu do
   end
 
   def sessions(items, current) do
-    rows =
-      for item <- items do
-        {item.id,
-         "#{item.provider} / #{item.model} · #{item.turns} turns" <>
-           if(item.id == current, do: " · current", else: "")}
-      end
+    new(:sessions, "Live conversations", conversation_rows(items, current))
+  end
 
-    new(:sessions, "Conversations", rows)
+  def saved(items, local?) do
+    title =
+      if local?,
+        do: "Saved conversations · continue in a new journal",
+        else: "Saved conversations"
+
+    new(:saved, title, conversation_rows(items, nil))
+  end
+
+  defp conversation_rows(items, current) do
+    for item <- items do
+      label = item.name || item.title || "Untitled"
+      state = if current == item.id, do: "current · #{item.status}", else: item.status
+      pending = if item.queued > 0, do: " · #{item.queued} queued", else: ""
+      jobs = if (item[:jobs] || 0) > 0, do: " · #{item.jobs} jobs", else: ""
+
+      {item.id,
+       "#{state}   #{label}#{pending}#{jobs}   #{item.provider} / #{item.model} · #{item.turns} turns"}
+    end
+  end
+
+  def refresh(m, replacement) do
+    selected = Enum.at(m.rows, m.at)
+    next = filter(replacement, m.query)
+    at = Enum.find_index(next.rows, &(selected && elem(&1, 0) == elem(selected, 0))) || 0
+    %{next | at: at}
   end
 
   def new(kind, title, rows) do
@@ -160,7 +183,7 @@ defmodule Norn.TUI.Menu do
             String.contains?(name, key) ->
               :contains
 
-            m.kind in [:skills, :queue, :sessions, :jobs] and
+            m.kind in [:skills, :queue, :sessions, :saved, :jobs] and
                 String.contains?(String.downcase(detail), key) ->
               :description
 

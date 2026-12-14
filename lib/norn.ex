@@ -69,7 +69,15 @@ defmodule Norn do
   end
 
   @doc "Reopen an existing private journal by ID. Grants must be supplied afresh."
-  def recover(id, opts) do
+  def recover(id, opts), do: reopen(id, opts, false)
+
+  @doc """
+  Continue a saved transcript in a new journal, safe even when a different
+  process owns the original. Pending work and permissions stay behind.
+  """
+  def continuation(id, opts), do: reopen(id, opts, true)
+
+  defp reopen(id, opts, copy?) do
     opts = Keyword.validate!(opts, @session_keys -- [:system])
     store = Keyword.get(opts, :store, Norn.Journal.store())
 
@@ -92,7 +100,13 @@ defmodule Norn do
 
       opts = Keyword.merge(defaults, opts)
       opts = if is_binary(opts[:model]), do: opts, else: Keyword.delete(opts, :provider)
-      open_session(opts, state.history, {id, state})
+
+      if copy? do
+        interrupted = if state.pending, do: Norn.Journal.interrupted(state.pending), else: []
+        open_session(opts, state.history ++ interrupted, {:copy, id})
+      else
+        open_session(opts, state.history, {id, state})
+      end
     end
   end
 
@@ -290,6 +304,16 @@ defmodule Norn do
   @doc "Get the session's tool names, environment pid, completed history and active run."
   def info(id), do: call(id, :info)
 
+  @doc "Give a session a searchable name. The name survives journal recovery."
+  def rename(id, name) when is_binary(name) do
+    name = String.trim(name)
+
+    if String.valid?(name) and String.length(name) in 1..80 and
+         not Regex.match?(~r/[\p{Cc}\p{Cf}]/u, name),
+       do: call(id, {:rename, name}),
+       else: {:error, :invalid_session_name}
+  end
+
   @doc "Toggle automatic recall for a persistent, idle session."
   def memory(id, enabled) when is_boolean(enabled), do: call(id, {:memory, enabled})
 
@@ -400,7 +424,12 @@ defmodule Norn do
 
   defp check_environment(_), do: {:error, :invalid_environment}
 
-  defp start(config, history, recovery \\ nil) do
+  defp start(config, history, recovery \\ nil)
+
+  defp start(config, history, {:copy, source}),
+    do: start(%{config | parent: source}, history, nil)
+
+  defp start(config, history, recovery) do
     {id, state} = recovery || {Norn.Journal.id(), nil}
 
     case DynamicSupervisor.start_child(Norn.Sessions, {Session, {id, config, history, state}}) do

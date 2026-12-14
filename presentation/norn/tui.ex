@@ -16,6 +16,7 @@ defmodule Norn.TUI do
   end
 
   defp init(%{"session" => id}), do: State.connect(id, Norn.Journal.root())
+  defp init(%{"resume_history" => target}), do: State.resume(target)
 
   defp init(flags) do
     with {:ok, config} <- Norn.Client.prepare(flags) do
@@ -68,7 +69,7 @@ defmodule Norn.TUI do
         changed = display.size != size
         display = %{display | size: size, tick: display.tick + 1}
         display = if changed, do: %{display | previous: []}, else: display
-        refreshed = if rem(display.tick, 8) == 0, do: Norn.TUI.Jobs.refresh(s), else: s
+        refreshed = State.refresh(s, display.tick)
 
         display =
           if dirty || changed || s.run || s.job || refreshed != s,

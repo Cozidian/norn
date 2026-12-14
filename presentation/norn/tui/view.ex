@@ -50,17 +50,18 @@ defmodule Norn.TUI.View do
     brand = if s.endpoint == :local, do: "◈ NORN", else: "◈ NORN · service"
     active = Enum.count(s.jobs, &Jobs.running?/1)
     stats = if active == 0, do: stats, else: "#{active} running · /jobs  ·  #{stats}"
+    identity = if s.name, do: "  ·  " <> s.name, else: ""
 
     top = [
-      {:brand, split("#{brand}   #{model}", stats, w)},
+      {:brand, split("#{brand}   #{model}#{identity}", stats, w)},
       {:dim, s.access <> if(s.config[:memory], do: "  ·  Memory on", else: "") <> workspace},
       {:dim, rule(w)}
     ]
 
     hint =
       cond do
-        s.approval ->
-          "Empty Enter denies   ·   Esc cancel   ·   PgUp review"
+        s.approval && !s.menu ->
+          "Empty Enter denies   ·   Esc cancel   ·   PgUp review   ·   ^S sessions"
 
         match?(%{kind: {:job, _}}, s.menu) ->
           "Esc jobs   r refresh   PgUp/PgDn scroll" <>
@@ -88,12 +89,12 @@ defmodule Norn.TUI.View do
           "/ menu  $ skill  @ file  ^D quit"
 
         true ->
-          "/ commands    $ skill    @ file    ^P model    ^D quit"
+          "/ commands   $ skill   @ file   ^P model   ^S sessions   ^D quit"
       end
 
     status =
       cond do
-        s.approval ->
+        s.approval && !s.menu ->
           {:warn, "Approval required  ·  " <> elem(s.approval, 0)}
 
         s.notice && !s.menu ->
@@ -124,7 +125,25 @@ defmodule Norn.TUI.View do
          "#{label} · #{length(s.queue.items)}   #{preview}"}
       end
 
-    {top, Enum.reject([queue, status, {:dim, hint}], &is_nil/1)}
+    attention =
+      cond do
+        s.menu ->
+          nil
+
+        s.attention == 1 ->
+          {:warn, "1 other session needs approval · Ctrl-S to switch"}
+
+        s.attention > 1 ->
+          {:warn, "#{s.attention} other sessions need approval · Ctrl-S to switch"}
+
+        s.other_runs > 0 ->
+          {:dim, "#{s.other_runs} running elsewhere · Ctrl-S to switch"}
+
+        true ->
+          nil
+      end
+
+    {top, Enum.reject([attention, queue, status, {:dim, hint}], &is_nil/1)}
   end
 
   defp body(%{menu: %{kind: {:job, _}, detail: job}} = s, w, height) do
@@ -177,6 +196,9 @@ defmodule Norn.TUI.View do
         m.kind == :workspace ->
           [{:warn, "Enter allows this directory. Esc keeps files private."}]
 
+        m.kind == :saved ->
+          [{:dim, "Reopen with no workspace grants · choose /permissions after opening"}]
+
         true ->
           []
       end
@@ -193,8 +215,22 @@ defmodule Norn.TUI.View do
         active = i == m.at
         marker = if active, do: "› ", else: "  "
         checked = if {m.kind, label} in s.context, do: "✓ ", else: ""
-        suffix = if detail == "", do: "", else: "   " <> detail
-        {if(active, do: :active, else: :normal), marker <> checked <> label <> suffix}
+
+        text =
+          cond do
+            m.kind in [:sessions, :saved] -> detail <> "   " <> label
+            detail == "" -> label
+            true -> label <> "   " <> detail
+          end
+
+        style =
+          cond do
+            active -> :active
+            m.kind == :sessions and String.starts_with?(detail, "approval") -> :warn
+            true -> :normal
+          end
+
+        {style, marker <> checked <> text}
       end)
 
     items =
@@ -210,6 +246,9 @@ defmodule Norn.TUI.View do
 
         m.kind == :skills ->
           [{:dim, "No indexed skills. Check norn skills list and --no-skills."}]
+
+        m.kind == :saved ->
+          [{:dim, "No saved conversations here. Choose a live session with Ctrl-S."}]
 
         true ->
           [{:dim, "No files found in this workspace."}]

@@ -1,7 +1,7 @@
 defmodule Norn.Session do
   @moduledoc false
   use GenServer, restart: :temporary
-  alias Norn.{Inbox, JobSet, Journal}
+  alias Norn.{Directory, Inbox, JobSet, Journal}
 
   def start_link({id, _, _, _} = args) do
     GenServer.start_link(__MODULE__, args,
@@ -49,9 +49,10 @@ defmodule Norn.Session do
               messages: delta
             })
 
-          {:ok, %{state | history: history ++ delta, last: {:error, :interrupted}}}
+          {:ok,
+           Directory.track(%{state | history: history ++ delta, last: {:error, :interrupted}})}
         else
-          {:ok, state}
+          {:ok, Directory.track(state)}
         end
 
       {:error, reason} ->
@@ -61,6 +62,12 @@ defmodule Norn.Session do
 
   @impl true
   def handle_call(:info, _, s), do: {:reply, snapshot(s), s}
+
+  def handle_call({:rename, name}, _, s) do
+    record(s, "renamed", %{name: name})
+    notify(s, {:renamed, name})
+    {:reply, :ok, Directory.update(put_in(s.config.name, name))}
+  end
 
   def handle_call(:settings, _, %{run: nil} = s),
     do: {:reply, {:ok, Norn.Access.settings(s.config, s.history)}, s}
@@ -72,8 +79,12 @@ defmodule Norn.Session do
 
   def handle_call({:memory, enabled}, _, s) do
     case Norn.Access.memory(s.config, enabled) do
-      {:ok, config} -> {:reply, {:ok, s.id}, %{s | config: config}}
-      err -> {:reply, err, s}
+      {:ok, config} ->
+        notify(s, :settings_changed)
+        {:reply, {:ok, s.id}, %{s | config: config}}
+
+      err ->
+        {:reply, err, s}
     end
   end
 
@@ -102,7 +113,8 @@ defmodule Norn.Session do
         }
 
         monitor = s.env_ref || if(env, do: Process.monitor(env))
-        {:reply, :ok, %{s | config: config, env_ref: monitor}}
+        notify(s, :settings_changed)
+        {:reply, :ok, Directory.update(%{s | config: config, env_ref: monitor})}
     end
   end
 
@@ -227,7 +239,9 @@ defmodule Norn.Session do
       case JobSet.launch(s.jobs, spec) do
         {:ok, jobs} ->
           notify(s, {:job, spec.meta})
-          {:reply, {:ok, spec.meta}, %{s | jobs: jobs, command_count: s.command_count + 1}}
+
+          {:reply, {:ok, spec.meta},
+           Directory.update(%{s | jobs: jobs, command_count: s.command_count + 1})}
 
         {:error, failed, jobs} ->
           {:reply, {:error, :job_unavailable}, finish_job(s, failed, jobs)}
@@ -334,8 +348,12 @@ defmodule Norn.Session do
       :ask ->
         key = Journal.id()
         record(s, "approval_requested", %{name: name, request: key, arguments: args})
+
+        state =
+          Directory.update(%{s | approval: %{from: from, id: key, name: name, arguments: args}})
+
         notify(s, {:approval, key, name, args})
-        {:noreply, %{s | approval: %{from: from, id: key, name: name, arguments: args}}}
+        {:noreply, state}
 
       action ->
         record(s, "permission", %{name: name, action: action})
@@ -394,7 +412,7 @@ defmodule Norn.Session do
         do: put_in(s.run.job_grant, {a.name, a.arguments}),
         else: s
 
-    %{s | approval: nil}
+    Directory.update(%{s | approval: nil})
   end
 
   defp deliver(item, s) do
@@ -409,7 +427,7 @@ defmodule Norn.Session do
 
   defp set_queue(s, queue) do
     notify(s, {:queue, queue})
-    %{s | queue: queue}
+    Directory.update(%{s | queue: queue})
   end
 
   defp advance(%{run: nil, queue: %{paused: false, items: [item | _]}} = s) do
@@ -476,7 +494,7 @@ defmodule Norn.Session do
       if config.limits.timeout,
         do: Process.send_after(self(), {:deadline, id}, config.limits.timeout)
 
-    state = %{state | run: Map.merge(run, %{task: task, timer: timer})}
+    state = Directory.update(%{state | run: Map.merge(run, %{task: task, timer: timer})})
     notify(state, if(tool, do: {:action_started, tool}, else: {:started, text}))
     state
   end
@@ -561,6 +579,7 @@ defmodule Norn.Session do
   @impl true
   def terminate(_, s) do
     if s.run, do: stop_run(s, :session_closed)
+    Directory.close(s)
     for pid <- Map.keys(s.observers), do: send(pid, {:norn, s.id, nil, :closed})
     :ok
   end
@@ -574,7 +593,7 @@ defmodule Norn.Session do
     job = JobSet.summary(result)
     :ok = Journal.append(s.config.store, s.id, "job_finished", %{job: job, run: job.run})
     notify(s, {:job, job})
-    %{s | jobs: jobs}
+    Directory.update(%{s | jobs: jobs})
   end
 
   defp finish(s, result, delta) do
@@ -596,18 +615,20 @@ defmodule Norn.Session do
     })
 
     s = set_queue(s, Inbox.settle(s.queue, is_nil(err)))
+
+    state =
+      Directory.update(%{
+        s
+        | run: nil,
+          approval: nil,
+          last: result,
+          history: s.history ++ delta,
+          config: if(s.run.tool, do: s.config, else: %{s.config | image: nil})
+      })
+
     if s.run.from, do: GenServer.reply(s.run.from, result)
     notify(s, {:finished, result})
-
-    %{
-      s
-      | run: nil,
-        approval: nil,
-        last: result,
-        history: s.history ++ delta,
-        config: if(s.run.tool, do: s.config, else: %{s.config | image: nil})
-    }
-    |> advance()
+    advance(state)
   end
 
   defp record(s, type, fields) do

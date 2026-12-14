@@ -29,6 +29,14 @@ The full-screen client uses OTP terminal input and ANSI output. Set `NO_COLOR=1`
 
 Elixir clients can supply the same one-turn selections with `Norn.submit(id, "Review the draft", skills: ["editor"], files: ["draft.md"])`. Supply indexed names and workspace-relative paths. Attach first with `Norn.attach(id)` to receive events and approval requests.
 
+### Find a conversation
+
+Use **Ctrl-S** or `/sessions` to switch live conversations. Type part of a name, first prompt, model, status or ID. Sessions waiting for approval appear immediately after the current one. A notification tells you when another conversation needs attention. Ctrl-S works during approval and leaves the request pending. Use `/rename Project brief` to name the current session.
+
+Use `/resume` to browse up to 100 recent saved conversations in the same history directory. In standalone mode, `./norn resume` opens the picker directly and `./norn resume HISTORY_ID` selects a specific journal. The continuation copies completed conversation messages into a new journal with the saved model and budget settings. Usage starts over. Queued messages, running jobs and permissions stay with the source. This keeps two local processes from appending to the same file.
+
+In service mode, `/resume` reopens the original ID with its recorded usage and any paused queue. Recovered sessions start without workspace or tool grants. Use `/permissions` to select new access. The API exposes `Norn.Directory.list(id)`, `Norn.rename(id, name)` and `Norn.continuation(id, store: dir)`. A client can pass `activity: true` to `Norn.Client.subscribe/3` and refresh its live directory when it receives `:sessions_changed`.
+
 ## Steer a run or queue a follow-up
 
 Keep typing while the agent works. **Enter** adds a separate turn, including the selected files and skills. **Tab** sends a plain-text correction to the active turn. Use `/queue` to inspect, withdraw or edit waiting messages. An approval gets its own input field and leaves your draft intact. Switching conversations keeps a separate draft for each in this terminal.
@@ -141,6 +149,7 @@ The socket and embedded clients use the same [command handlers](lib/norn/runtime
 | Operation | Request fields and result |
 |---|---|
 | info, sessions, children | Session snapshot with effective permissions, live conversations or direct forks |
+| saved, resume, rename | Browse saved history, reopen a target ID or set a name of up to 80 characters |
 | subscribe | Snapshot followed by session events across multiple turns, including finished, queue and steered |
 | enqueue, steer | Prompt with optional files and skills for enqueue or an optional target run for steer |
 | queue, pause_queue, resume_queue, clear_queue, dequeue | Inspect or control pending turns. Pass item to dequeue. |

@@ -5,6 +5,7 @@ defmodule Norn.CLI do
   @help """
   norn [tui] [--provider NAME] [--workspace DIR] [--write] [--approve]
   norn tui --session ID
+  norn resume [HISTORY_ID] | session rename ID NAME
   norn ask [PROMPT] [--provider NAME --model ID] [--stream] [--image FILE]
   norn chat [--plain] [--profile NAME] [--workspace DIR] [--write] [--podman --shell]
   norn start | serve | status | stop
@@ -116,6 +117,9 @@ defmodule Norn.CLI do
   end
 
   def run(["sessions"]), do: remote(%{op: "list"})
+  def run(["resume"]), do: Norn.TUI.start(%{"resume_history" => nil})
+  def run(["resume", id]), do: Norn.TUI.start(%{"resume_history" => id})
+  def run(["session", "rename", id, name]), do: remote(%{op: "rename", id: id, name: name})
   def run(["jobs", id]), do: remote(%{op: "jobs", id: id})
   def run(["job", "show", id, key]), do: remote(%{op: "job", id: id, job: key})
   def run(["job", "stop", id, key]), do: remote(%{op: "stop_job", id: id, job: key})

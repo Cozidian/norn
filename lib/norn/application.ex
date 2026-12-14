@@ -6,6 +6,7 @@ defmodule Norn.Application do
   def start(_type, _args) do
     children = [
       {Registry, keys: :unique, name: Norn.Registry},
+      {Registry, keys: :duplicate, name: Norn.Watchers},
       {DynamicSupervisor, name: Norn.Environments, strategy: :one_for_one},
       {Task.Supervisor, name: Norn.Runs},
       {Task.Supervisor, name: Norn.Clients},

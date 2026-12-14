@@ -321,4 +321,56 @@ defmodule Norn.TUITest do
     assert s.menu.kind == :jobs
     State.key(s, :quit)
   end
+
+  test "Ctrl-S jumps between live conversations while an approval waits", c do
+    {:ok, tools} = Norn.Tools.Host.configure(["printf"])
+    s = State.init(Keyword.put(c.config, :tools, tools), nil) |> loaded() |> keys("\r")
+    id = s.id
+    {:ok, peer} = Norn.branch(id, name: "Layout review")
+    {:ok, _} = Norn.submit(peer, "host")
+
+    assert Enum.any?(1..100, fn _ ->
+             Process.sleep(5)
+             Norn.info(peer).approval
+           end)
+
+    s = State.refresh(s, 1)
+    assert render(s) =~ "1 other session needs approval"
+    s = keys(s, "keep writing\x13layout\r")
+    assert s.id == peer
+    assert s.approval
+    assert render(s) =~ "Approval required"
+    s = keys(s, "\x13\e[B\r")
+    assert s.id == id
+    assert s.draft == {"keep writing", ""}
+    assert Norn.info(peer).approval
+    s = keys(s, "\x13layout\ry\r")
+    assert s.id == peer
+    refute s.approval
+    State.key(s, :quit)
+  end
+
+  test "saved conversation picker resumes into a fresh local journal", c do
+    store = Path.join(c.tmp_dir, "history")
+
+    s =
+      State.init(Keyword.put(c.config, :store, store), nil)
+      |> loaded()
+      |> keys("\r/rename Team notes\r")
+
+    source = s.id
+    assert render(s) =~ "Team notes"
+    assert {:ok, "alpha"} = Norn.prompt(source, "summarize")
+    s = keys(s, "/new\r")
+    assert :ok = Norn.close(source)
+    s = keys(s, "/resume\r") |> loaded()
+    assert render(s) =~ "Team notes"
+    s = keys(s, "notes\r")
+    assert s.id != source
+    assert s.name == "Team notes"
+    assert render(s) =~ "summarize"
+    assert s.grants == %{}
+    assert Norn.info(source) == {:error, :not_found}
+    State.key(s, :quit)
+  end
 end

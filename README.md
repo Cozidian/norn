@@ -75,6 +75,8 @@ id=$(./norn session new --name research --provider codex --model MODEL_ID)
 
 Use Ctrl-D to detach, then run the same `./norn tui --session "$id"` command in another terminal. The service keeps the session and pending approvals alive. Use `./norn session attach "$id"` for line input. Use `./norn sessions` to list sessions and `./norn stop` to stop the service. On first access after a restart, Norn restores the transcript and marks unfinished work as interrupted. Regrant tools and workspaces explicitly.
 
+For standalone chats, `./norn resume` opens a searchable history picker. Continuing a saved local chat creates a new private journal and leaves the original intact.
+
 **Local history is enabled by default.** Private journals can include prompts and file contents. Pass `--ephemeral` to a local `ask` or `chat` to skip storage. Read the [runtime guide](RUNTIME.md) for storage paths, session sharing, branches, permissions, MCP, profiles, budgets and multi-agent jobs.
 
 ## Interactive terminal
@@ -103,6 +105,9 @@ To try an installed game skill, choose Directory and enter a path such as `~/Gam
 | `/queue` | Review, edit, remove, pause or resume pending messages |
 | `/run mix test` | Review a background command in Agent or Isolated mode, without a model call |
 | `/jobs` | Follow a job's output, see its exit code or stop it |
+| Ctrl-S or `/sessions` | Find a live conversation, including ones awaiting approval |
+| `/rename Research notes` | Give this session a searchable name |
+| `/resume` | Find a saved conversation in this store |
 | `/model` or Ctrl-P | Pick a model from the current provider |
 | `/provider` | Choose a provider and model for a new conversation |
 | `/workspace DIR` | Choose permissions for a directory, creating its last component if needed |
@@ -125,7 +130,6 @@ To try an installed game skill, choose Directory and enter a path such as `~/Gam
 | `/new` | Start an independent conversation in the current environment |
 | `/new openrouter MODEL_ID` | Share files and tool grants with a new conversation using a different provider |
 | `/usage` | Inspect reported token counts, cost and rate limits for this session |
-| `/sessions` | Switch between conversations in this terminal |
 | `/switch ID` | Return to a conversation |
 | `/fork /new/path` | Copy the current conversation and workspace into a new environment |
 | `/save /outside/project/work.norn.json` | Save the completed conversation to a new file |

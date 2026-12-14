@@ -6,6 +6,10 @@ defmodule Norn.TUI.State do
   defstruct config: nil,
             resume: nil,
             id: nil,
+            name: nil,
+            attention: 0,
+            other_runs: 0,
+            directory_dirty: false,
             endpoint: :local,
             subscription: nil,
             queue: %{items: [], paused: false, error: nil},
@@ -53,8 +57,23 @@ defmodule Norn.TUI.State do
 
   def connect(id, root) do
     s = %__MODULE__{endpoint: {:socket, root}, config: []}
+    connect_to(s, id)
+  end
 
-    with {:ok, info, sub} <- Client.subscribe(s.endpoint, id),
+  def resume(target) do
+    with {:ok, config} <- Client.prepare(%{}) do
+      s = %__MODULE__{config: config, skills: config[:skills], access: "Saved conversations"}
+
+      if target do
+        with {:ok, id} <- request(s, "resume", %{"target" => target}), do: connect_to(s, id)
+      else
+        {:ok, saved(s)}
+      end
+    end
+  end
+
+  defp connect_to(s, id) do
+    with {:ok, info, sub} <- Client.subscribe(s.endpoint, id, activity: true),
          do: {:ok, selected(%{s | subscription: sub}, info)}
   end
 
@@ -127,7 +146,24 @@ defmodule Norn.TUI.State do
     disconnected(s)
   end
 
-  def event(%{subscription: %{ref: ref}} = s, {:DOWN, ref, _, _, _}), do: disconnected(s)
+  def event(%{subscription: %{ref: ref}} = s, {:DOWN, ref, _, _, _}) do
+    if s.endpoint == :local, do: Client.unsubscribe(s.subscription)
+    disconnected(s)
+  end
+
+  def event(%{id: id} = s, {:norn, id, _, :sessions_changed}), do: %{s | directory_dirty: true}
+  def event(%{id: id} = s, {:norn, id, _, {:renamed, name}}), do: %{s | name: name}
+
+  def event(%{id: id} = s, {:norn, id, _, :settings_changed}) do
+    case request(s, "info") do
+      {:ok, info} ->
+        updated = project(s, info)
+        %{updated | usage: s.usage, queue: s.queue, commands: s.commands, jobs: s.jobs}
+
+      {:error, _} ->
+        s
+    end
+  end
 
   def event(%{id: id} = s, {:norn, id, _, {:queue, queue}}), do: %{s | queue: queue}
   def event(%{id: id} = s, {:norn, id, _, {:job, job}}), do: Jobs.event(s, job)
@@ -200,7 +236,7 @@ defmodule Norn.TUI.State do
     do: %{s | menu: nil}
 
   defp switch(s, {:ok, id}) do
-    case Client.subscribe(s.endpoint, id) do
+    case Client.subscribe(s.endpoint, id, activity: true) do
       {:ok, info, sub} ->
         if s.subscription, do: Client.unsubscribe(s.subscription)
         drafts = if s.id, do: Map.put(s.drafts, s.id, {s.draft, s.context}), else: s.drafts
@@ -226,6 +262,7 @@ defmodule Norn.TUI.State do
     %{
       s
       | id: info.id,
+        name: info.name,
         origin: info.origin,
         commands: info.command_count,
         queue: info.queue,
@@ -274,7 +311,39 @@ defmodule Norn.TUI.State do
         active -> log(%{s | run: active.id}, :user, active.prompt)
       end
 
+    s = %{s | directory_dirty: true, attention: 0, other_runs: 0}
     if a = info.approval, do: progress(s, {:approval, a.id, a.name, a.arguments}), else: s
+  end
+
+  # Coalesce bursts of lifecycle changes. No refresh is needed for text deltas.
+  def refresh(s, tick) do
+    s = if rem(tick, 8) == 0, do: Jobs.refresh(s), else: s
+
+    if s.subscription &&
+         (s.directory_dirty || (s.attention + s.other_runs > 0 && rem(tick, 40) == 0)) do
+      case request(s, "sessions") do
+        {:ok, rows} ->
+          others = Enum.reject(rows, &(&1.id == s.id))
+
+          menu =
+            if match?(%{kind: :sessions}, s.menu),
+              do: Menu.refresh(s.menu, Menu.sessions(rows, s.id)),
+              else: s.menu
+
+          %{
+            s
+            | attention: Enum.count(others, &(&1.status == "approval")),
+              other_runs: Enum.count(others, &(&1.status in ["running", "background"])),
+              menu: menu,
+              directory_dirty: false
+          }
+
+        _ ->
+          %{s | directory_dirty: false}
+      end
+    else
+      s
+    end
   end
 
   def key(s, :quit) do
@@ -285,6 +354,11 @@ defmodule Norn.TUI.State do
 
   def key(s, :page_up), do: %{s | scroll: s.scroll + 6}
   def key(s, :page_down), do: %{s | scroll: max(0, s.scroll - 6)}
+
+  def key(%{id: id} = s, :sessions) when not is_nil(id) do
+    if s.job, do: Task.shutdown(s.job, :brutal_kill)
+    command(%{s | menu: nil, job: nil, decision: {"", ""}}, "sessions")
+  end
 
   def key(%{menu: m} = s, key) when not is_nil(m), do: menu_key(s, m, key)
 
@@ -397,6 +471,8 @@ defmodule Norn.TUI.State do
               "switch",
               "run",
               "jobs",
+              "rename",
+              "resume",
               "steer",
               "queue",
               "fork",
@@ -433,6 +509,8 @@ defmodule Norn.TUI.State do
 
   defp choose(s, :commands, label), do: command(s, label)
   defp choose(s, :sessions, id), do: switch(s, {:ok, id})
+  defp choose(s, :workspaces, id), do: switch(s, {:ok, id})
+  defp choose(s, :saved, id), do: switch(s, request(s, "resume", %{"target" => id}))
   defp choose(s, :jobs, id), do: Jobs.open(s, id)
   defp choose(s, {:stop_job, id}, "Keep"), do: Jobs.open(s, id)
   defp choose(s, {:stop_job, id}, "Stop"), do: Jobs.stop(s, id)
@@ -562,6 +640,7 @@ defmodule Norn.TUI.State do
     PgUp/PgDn  scroll    Esc  close picker or stop run    Ctrl-D  exit
     While running, Enter queues a follow-up and Tab steers with plain text.
     /queue  edit, pause or resume pending messages    /cancel  stop this turn
+    Ctrl-S  live sessions    /rename NAME    /resume  saved conversations
     /run COMMAND  request a background job    /jobs  inspect and stop jobs
     Select a skill or file again to remove it. /clear removes all selections.
     /workspace DIR   /permissions   /tools   /memory
@@ -633,7 +712,18 @@ defmodule Norn.TUI.State do
     end
   end
 
-  defp command(s, "environments"), do: environments(s, :sessions)
+  defp command(s, "resume"), do: saved(s)
+  defp command(s, "resume " <> target), do: switch(s, request(s, "resume", %{"target" => target}))
+  defp command(s, "rename"), do: %{s | draft: {"/rename ", ""}}
+
+  defp command(s, "rename " <> name) do
+    case request(s, "rename", %{"name" => name}) do
+      :ok -> %{s | name: String.trim(name), notice: "Conversation renamed"}
+      {:error, reason} -> fail(s, reason)
+    end
+  end
+
+  defp command(s, "environments"), do: environments(s, :workspaces)
   defp command(s, "diff"), do: environments(s, :diff)
   defp command(s, "diff " <> id), do: diff(s, id)
   defp command(s, "merge " <> args), do: merge(s, args)
@@ -657,6 +747,14 @@ defmodule Norn.TUI.State do
   end
 
   defp command(s, _), do: %{s | notice: "Unknown command. Press / for commands."}
+
+  defp saved(s) do
+    local? = s.endpoint == :local
+
+    load(s, Menu.saved([], local?), fn ->
+      with {:ok, rows} <- request(s, "saved"), do: Menu.saved(rows, local?)
+    end)
+  end
 
   defp show_tools(s) do
     grouped = Enum.group_by(s.grants, fn {_, policy} -> to_string(policy) end, &elem(&1, 0))
@@ -769,7 +867,7 @@ defmodule Norn.TUI.State do
   end
 
   defp show_environments(s, kind, children) do
-    parent = if s.origin && kind == :sessions, do: [{s.origin, "Parent workspace"}], else: []
+    parent = if s.origin && kind == :workspaces, do: [{s.origin, "Parent workspace"}], else: []
 
     rows =
       for child <- children do

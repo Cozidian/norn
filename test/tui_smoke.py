@@ -165,6 +165,29 @@ try:
     assert original == termios.tcgetattr(slave)
     assert json.loads(cli("session", "info", sid))["history"] == []
     cli("session", "close", sid)
+
+    # Resume a local journal by its title without touching the original.
+    if len(sys.argv) > 2:
+        original_history = cli("history", sys.argv[2])
+        pending = b""
+        proc = subprocess.Popen(["./norn", "resume"], stdin=slave, stdout=slave, stderr=slave)
+        expect("Saved conversations")
+        expect("saved   line one line two")
+        send("line one\r")
+        expect("codex  /  fixture")
+        expect("No workspace")
+        expect("line two")
+        send("/rename Draft review\r")
+        expect("Conversation renamed")
+        send("\x13")
+        expect("Live conversations")
+        expect("Draft review")
+        send("\x04")
+        expect("\x1b[?1049l")
+        assert proc.wait(timeout=5) == 0
+        assert original == termios.tcgetattr(slave)
+        assert cli("history", sys.argv[2]) == original_history
+        assert len(cli("history").splitlines()) == 2
 finally:
     if proc.poll() is None:
         proc.kill()

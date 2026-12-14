@@ -14,6 +14,9 @@ defmodule Norn.Protocol do
   def error(_), do: "failed"
 
   def event({:started, text}), do: %{type: "started", prompt: text}
+  def event(:sessions_changed), do: %{type: "sessions_changed"}
+  def event(:settings_changed), do: %{type: "settings_changed"}
+  def event({:renamed, name}), do: %{type: "renamed", name: name}
   def event({:action_started, name}), do: %{type: "action_started", name: name}
   def event({:job, job}), do: %{type: "job", job: job}
   def event({:queue, queue}), do: %{type: "queue", queue: queue}

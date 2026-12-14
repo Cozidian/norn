@@ -235,6 +235,11 @@ defmodule Norn.ProviderCLI do
   def error(:busy), do: "The session is working. Queue a follow-up or wait for this turn."
   def error(:stale_run), do: "This turn has already ended. Check the active prompt."
   def error(:idle), do: "There is no active turn."
+  def error(:invalid_session_name), do: "Use a session name of 1 to 80 characters on one line."
+
+  def error(:ephemeral_history),
+    do: "This session is ephemeral. Start norn resume to browse local history."
+
   def error(:job_limit), do: "Four jobs are active. Stop one with /jobs before starting another."
   def error(:jobs_running), do: "Stop running jobs with /jobs before changing permissions."
   def error(:job_finished), do: "This job has already ended."
@@ -296,6 +301,7 @@ defmodule Norn.ProviderCLI do
                  steering_in_flight steer_text_only superseded_by_steering stale_request
                  workspace_required invalid_attachments context_limit codex_login_required
                  job_limit jobs_running job_finished unknown_job job_unavailable tool_only
+                 invalid_session_name ephemeral_history
                  codex_model_unavailable codex_usage_limit codex_turn_failed)a do
     def error(unquote(Atom.to_string(code))), do: error(unquote(code))
   end

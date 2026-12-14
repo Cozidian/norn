@@ -210,7 +210,7 @@ defmodule Norn.Server do
   end
 
   defp dispatch(%{"op" => "open", "id" => id, "options" => opts}, store, _) do
-    with true <- Journal.valid?(id) and id in Journal.list(store),
+    with true <- Journal.exists?(store, id),
          {:error, :not_found} <- Norn.info(id) do
       Norn.Options.open(
         opts |> Map.put_new("stream", true) |> Map.put(:managed_environment, true),
@@ -224,7 +224,7 @@ defmodule Norn.Server do
   end
 
   defp dispatch(%{"id" => id} = q, store, emit) when is_binary(id) do
-    with true <- Journal.valid?(id) and id in Journal.list(store),
+    with true <- Journal.exists?(store, id),
          :ok <- ensure_live(id, store) do
       action(q, id, emit)
     else
@@ -236,16 +236,26 @@ defmodule Norn.Server do
   defp dispatch(_, _, _), do: {:error, :invalid_request}
 
   defp ensure_live(id, store) do
-    case Norn.info(id) do
+    case Norn.Directory.store(id) do
       {:error, :not_found} ->
         case Norn.recover(id, store: store) do
-          {:ok, _} -> :ok
-          {:error, {:already_started, _}} -> :ok
-          error -> error
+          {:ok, _} ->
+            :ok
+
+          {:error, {:already_started, _}} ->
+            if Norn.Directory.store(id) == {:ok, Path.expand(store)},
+              do: :ok,
+              else: {:error, :not_found}
+
+          error ->
+            error
         end
 
-      %{} ->
-        :ok
+      {:ok, path} ->
+        if path == Path.expand(store), do: :ok, else: {:error, :not_found}
+
+      _ ->
+        {:error, :not_found}
     end
   end
 
@@ -255,8 +265,9 @@ defmodule Norn.Server do
          do: watch(id, run, emit)
   end
 
-  defp action(%{"op" => "subscribe"}, id, emit) do
+  defp action(%{"op" => "subscribe"} = q, id, emit) do
     with {:ok, snapshot, ref} <- Norn.monitor(id) do
+      if q["activity"] == true, do: Norn.Directory.watch(id)
       emit.(%{type: "snapshot", info: Runtime.describe(snapshot)})
       follow(id, ref, emit)
     end

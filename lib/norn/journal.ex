@@ -10,9 +10,13 @@ defmodule Norn.Journal do
     do: System.get_env("NORN_HOME") || Path.join(:filename.basedir(:user_data, "norn"), "runtime")
 
   def store, do: Path.join(root(), "sessions")
+  def history, do: Path.join(root(), "history")
   def id, do: "n_" <> Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
   def valid?(id), do: is_binary(id) and Regex.match?(~r/\A[A-Za-z0-9_-]{1,64}\z/, id)
   defp path(dir, id), do: Path.join(dir, id <> ".jsonl")
+
+  def exists?(dir, id),
+    do: valid?(id) and match?({:ok, %{type: :regular}}, File.lstat(path(dir, id)))
 
   def private(dir) do
     with :ok <- File.mkdir_p(dir),
@@ -163,6 +167,8 @@ defmodule Norn.Journal do
   catch
     :invalid -> {:error, :invalid_journal}
   end
+
+  defp apply_event(%{"type" => "renamed", "name" => name}, s), do: put_in(s.header["name"], name)
 
   defp apply_event(%{"type" => "queued", "item" => item}, s),
     do: %{s | queue: Norn.Inbox.restore(s.queue, item)}

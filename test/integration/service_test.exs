@@ -393,4 +393,49 @@ defmodule Norn.ServiceTest do
     assert :ok = Norn.Client.unsubscribe(sub)
     stop(root, task)
   end
+
+  test "subscribers see workspace peers waiting for approval and can resume saved sessions", %{
+    root: root
+  } do
+    task = start(root)
+    workspace = Path.join(root, "work")
+    File.mkdir!(workspace)
+    endpoint = {:socket, root}
+    flags = %{provider: "test", model: "offline", workspace: workspace, mode: "agent"}
+    {:ok, id} = Server.request(%{op: "new", options: flags}, root)
+    {:ok, _, sub} = Norn.Client.subscribe(endpoint, id, activity: true)
+    {:ok, peer} = Norn.Client.command(endpoint, id, "branch")
+    assert_receive {:norn, ^id, nil, :sessions_changed}, 1000
+    assert :ok = Norn.Client.command(endpoint, peer, "rename", %{"name" => "Research"})
+    assert_receive {:norn, ^id, nil, :sessions_changed}, 1000
+
+    {:ok, _} =
+      Norn.Client.command(endpoint, peer, "invoke", %{
+        "name" => "create_file",
+        "arguments" => %{"path" => "notes", "content" => "x"}
+      })
+
+    assert_receive {:norn, ^id, nil, :sessions_changed}, 1000
+    assert_receive {:norn, ^id, nil, :sessions_changed}, 1000
+
+    assert {:ok, [_, %{id: ^peer, name: "Research", status: "approval"}]} =
+             Norn.Client.command(endpoint, id, "sessions")
+
+    assert {:ok, %{approval: %{id: ticket}}, follow} = Norn.Client.subscribe(endpoint, peer)
+    :ok = Norn.Client.command(endpoint, peer, "deny", %{"request" => ticket})
+    assert_receive {:norn, ^peer, _, {:finished, {:error, "denied"}}}, 1000
+    :ok = Norn.Client.unsubscribe(follow)
+    :ok = Norn.Client.command(endpoint, peer, "close")
+
+    assert {:ok, [%{id: ^peer, name: "Research", turns: 0}]} =
+             Norn.Client.command(endpoint, id, "saved")
+
+    assert {:ok, ^peer} = Norn.Client.command(endpoint, id, "resume", %{"target" => peer})
+
+    assert {:ok, %{name: "Research", environment: nil, tools: []}} =
+             Norn.Client.command(endpoint, peer, "info")
+
+    :ok = Norn.Client.unsubscribe(sub)
+    stop(root, task)
+  end
 end
