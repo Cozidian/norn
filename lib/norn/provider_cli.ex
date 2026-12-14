@@ -1,0 +1,198 @@
+defmodule Norn.ProviderCLI do
+  @moduledoc false
+  alias Norn.{Auth, Providers, Agents.Codex}
+
+  @help """
+  mix norn providers
+  mix norn models PROVIDER
+  mix norn login codex [--device]
+  mix norn login openrouter [--key]
+  mix norn login openai|anthropic|google
+  mix norn login google --oauth CLIENT_JSON
+  mix norn logout PROVIDER [--oauth]
+  mix norn quota openrouter|codex
+  mix norn --provider PROVIDER --model ID [--workspace DIR] [--write]
+           [--podman] [--shell] [--resume FILE]
+  """
+
+  def run(["providers"]) do
+    for provider <- Providers.list() do
+      IO.puts(String.pad_trailing(provider, 13) <> status(provider))
+    end
+
+    :ok
+  end
+
+  def run(["models", name]) do
+    with {:ok, ids} <- Providers.models(name) do
+      Enum.each(ids, &IO.puts/1)
+    end
+  end
+
+  def run(["quota", name]) do
+    with {:ok, limits} <- Providers.quota(name), do: IO.puts(JSON.encode!(limits))
+  end
+
+  def run(["login", "codex"]), do: Codex.login(false, &IO.puts/1)
+  def run(["login", "codex", "--device"]), do: Codex.login(true, &IO.puts/1)
+
+  def run(["login", "google", "--oauth", file]) do
+    with :ok <- Norn.GoogleAuth.login(file) do
+      IO.puts("Set NORN_GOOGLE_PROJECT to the billing project ID to use Google OAuth.")
+    end
+  end
+
+  def run(["login", "openrouter"]) do
+    with :ok <- keyring("openrouter") do
+      {url, verifier} = Auth.openrouter_url()
+      IO.puts("Open this link and authorize Norn\n" <> url)
+
+      with {:ok, code} <- secret("One-time code"),
+           {:ok, key} <- Auth.exchange(code, verifier) do
+        save("openrouter", key)
+      end
+    end
+  end
+
+  def run(["login", "openrouter", "--key"]), do: key_login("openrouter")
+
+  def run(["login", provider]) when provider in ["google", "anthropic", "openai"],
+    do: key_login(provider)
+
+  def run(["logout", "codex"]), do: Codex.logout()
+  def run(["logout", "google", "--oauth"]), do: Norn.GoogleAuth.logout()
+
+  def run(["logout", provider])
+      when provider in ["openai", "google", "anthropic", "openrouter"] do
+    with :ok <- Auth.forget(provider) do
+      IO.puts(
+        "Removed Norn's keyring entry. Environment variables and provider keys are unchanged."
+      )
+    end
+  end
+
+  def run(args) when args in [[], ["--help"], ["help"]], do: IO.puts(@help)
+  def run(_), do: {:error, @help}
+
+  defp status("ollama"), do: "local · no key required"
+
+  defp status("codex") do
+    case Codex.status(timeout: 10_000) do
+      {:ok, :chatgpt} -> "ChatGPT · signed in"
+      {:error, reason} -> "ChatGPT · #{error(reason)}"
+    end
+  end
+
+  defp status("google" = name) do
+    if System.get_env("NORN_GOOGLE_PROJECT"),
+      do: "Google OAuth · gcloud selected",
+      else: key_status(name)
+  end
+
+  defp status(name) do
+    if Auth.variables(name) == [], do: "custom provider", else: key_status(name)
+  end
+
+  defp key_status(name) do
+    case Auth.fetch(name) do
+      {:ok, _} -> "key configured"
+      {:error, _} -> "set " <> hd(Auth.variables(name)) <> " or run mix norn login " <> name
+    end
+  end
+
+  defp key_login(provider) do
+    with :ok <- keyring(provider),
+         {:ok, key} <- secret("API key for " <> provider),
+         do: save(provider, key)
+  end
+
+  defp keyring(provider) do
+    cond do
+      !System.find_executable("secret-tool") -> {:error, :secret_tool_required}
+      Enum.any?(Auth.variables(provider), &System.get_env/1) -> {:error, :environment_key_set}
+      true -> :ok
+    end
+  end
+
+  defp save(provider, key) do
+    with :ok <- Auth.store(provider, key), do: IO.puts("Saved #{provider} key in Secret Service.")
+  end
+
+  defp secret(label) do
+    IO.write(label <> "> ")
+
+    case password_line() do
+      value when is_list(value) or is_binary(value) ->
+        case String.trim(to_string(value)) do
+          "" -> {:error, :empty_input}
+          text -> {:ok, text}
+        end
+
+      _ ->
+        {:error, :input_unavailable}
+    end
+  end
+
+  # OTP's non-shell I/O server can report :enotsup even for a real TTY.
+  # Address the BEAM's stdin directly. A port's own stdin is a pipe.
+  defp password_line do
+    case :io.get_password() do
+      {:error, :enotsup} ->
+        if :io.getopts()[:stdin] == false, do: IO.gets(""), else: masked_input()
+
+      result ->
+        result
+    end
+  end
+
+  defp masked_input do
+    input = "/proc/#{System.pid()}/fd/0"
+
+    with stty when is_binary(stty) <- System.find_executable("stty"),
+         {saved, 0} <- System.cmd(stty, ["-F", input, "-g"], stderr_to_stdout: true),
+         {_, 0} <- System.cmd(stty, ["-F", input, "-echo"], stderr_to_stdout: true) do
+      try do
+        IO.gets("")
+      after
+        System.cmd(stty, ["-F", input, String.trim(saved)])
+        IO.puts("")
+      end
+    else
+      _ -> :input_unavailable
+    end
+  end
+
+  def usage(%{reports: 0}), do: "No usage reports yet."
+
+  def usage(usage) do
+    fields =
+      for field <- [:input_tokens, :output_tokens, :total_tokens, :cost_usd] do
+        value = Map.get(usage.totals, field, "unknown")
+        count = Map.get(usage.coverage, field, 0)
+        "#{field}  #{value}  (#{count}/#{usage.reports} reports)"
+      end
+
+    Enum.join(fields ++ ["Limits  " <> JSON.encode!(usage.limits)], "\n")
+  end
+
+  def error({:missing_key, key}), do: "Set #{key} or use mix norn login PROVIDER."
+
+  def error(:environment_key_set),
+    do: "An environment key already takes precedence. Unset it first."
+
+  def error(:codex_login_required), do: "Run mix norn login codex."
+  def error(:codex_not_installed), do: "Install the Codex CLI."
+
+  def error(:secret_tool_required),
+    do: "Install secret-tool and a Secret Service keyring, or set an environment key."
+
+  def error(:keyring_unavailable),
+    do: "Could not store the key. Check Secret Service or revoke the new key."
+
+  def error(:unknown_provider),
+    do: "Unknown provider. Choose from " <> Enum.join(Providers.list(), ", ")
+
+  def error({:http, provider, status, _}), do: "#{provider} returned HTTP #{status}."
+  def error(reason) when is_binary(reason), do: reason
+  def error(reason), do: inspect(reason, limit: 8)
+end

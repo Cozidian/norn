@@ -19,7 +19,7 @@ defmodule Norn do
   Optional keys are :environment, :tools, :system and :max_steps (default 12).
   """
   def session(opts) do
-    opts = Keyword.validate!(opts, [:environment, :model, :system, :tools, :max_steps])
+    opts = Keyword.validate!(opts, [:environment, :provider, :model, :system, :tools, :max_steps])
 
     history =
       case Keyword.get(opts, :system) do
@@ -41,21 +41,16 @@ defmodule Norn do
 
   @doc "Open a saved conversation with a fresh model, environment and tool grants."
   def resume(path, opts) do
-    opts = Keyword.validate!(opts, [:environment, :model, :tools, :max_steps])
+    opts = Keyword.validate!(opts, [:environment, :provider, :model, :tools, :max_steps])
     with {:ok, history} <- Norn.Checkpoint.load(path), do: open_session(opts, history)
   end
 
   defp open_session(opts, history) do
-    model =
-      case Keyword.fetch!(opts, :model) do
-        m when is_atom(m) -> {m, []}
-        {m, args} when is_atom(m) and is_list(args) -> {m, args}
-      end
-
     env = Keyword.get(opts, :environment)
     steps = Keyword.get(opts, :max_steps, 12)
 
-    with true <- is_integer(steps) and steps > 0,
+    with {:ok, model} <- resolve_model(opts[:provider], opts[:model]),
+         true <- is_integer(steps) and steps > 0,
          :ok <- check_environment(env),
          {:ok, catalog} <- Tool.catalog(Keyword.get(opts, :tools, [])) do
       start(%{model: model, environment: env, catalog: catalog, max_steps: steps}, history)
@@ -64,6 +59,11 @@ defmodule Norn do
       error -> error
     end
   end
+
+  defp resolve_model(nil, nil), do: {:error, :missing_model}
+  defp resolve_model(nil, m) when is_atom(m), do: {:ok, {m, []}}
+  defp resolve_model(nil, {m, args}) when is_atom(m) and is_list(args), do: {:ok, {m, args}}
+  defp resolve_model(provider, model), do: Norn.Providers.resolve(provider || "ollama", model)
 
   @doc "Run one prompt and wait for its final answer."
   def prompt(id, text) when is_binary(text), do: call(id, {:prompt, text, :sync})

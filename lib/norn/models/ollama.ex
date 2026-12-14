@@ -38,22 +38,33 @@ defmodule Norn.Models.Ollama do
     end
   end
 
-  defp parse({:ok, %{"message" => %{"tool_calls" => [_ | _] = calls}}}) do
+  defp parse({:ok, %{"message" => %{"tool_calls" => [_ | _] = calls}} = data}) do
     parsed =
       for %{"function" => %{"name" => name, "arguments" => args}} <- calls,
           do: %{name: name, arguments: args}
 
-    if length(parsed) == length(calls), do: {:tools, parsed}, else: {:error, :invalid_tool_calls}
+    if length(parsed) == length(calls),
+      do: {:tools, parsed, usage(data), nil},
+      else: {:error, :invalid_tool_calls}
   end
 
-  defp parse({:ok, %{"message" => %{"content" => content}}}) when is_binary(content),
-    do: {:ok, content}
+  defp parse({:ok, %{"message" => %{"content" => content}} = data}) when is_binary(content),
+    do: {:ok, content, usage(data)}
 
   defp parse(_), do: {:error, :invalid_response}
 
+  defp usage(data) do
+    input = data["prompt_eval_count"]
+    output = data["eval_count"]
+    total = if is_integer(input) and is_integer(output), do: input + output
+    %{input_tokens: input, output_tokens: output, total_tokens: total}
+  end
+
   defp message(%{role: :assistant, calls: calls}) do
     tool_calls =
-      Enum.with_index(calls, fn call, idx -> %{function: Map.put(call, :index, idx)} end)
+      Enum.with_index(calls, fn call, idx ->
+        %{function: %{name: call.name, arguments: call.arguments, index: idx}}
+      end)
 
     %{role: "assistant", content: "", tool_calls: tool_calls}
   end

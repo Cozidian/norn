@@ -18,36 +18,55 @@ mix run examples/demo.exs
 
 The [offline demo](examples/demo.exs) uses scripted model responses and real tool calls. Two sessions change an Elixir module and a Markdown guide to agree on a 14-day trial. A fork tries a different policy. The demo checks the original files and restores a conversation from disk. It prints the temporary directory so you can inspect the result.
 
-## Talk to a model
+## Connect a provider
 
-Start [Ollama](https://docs.ollama.com/capabilities/tool-calling) locally with a tool-capable model. Pick a name from `ollama list`. The CLI connects to `127.0.0.1:11434`.
+Norn runs locally. Inference can run in the cloud. With the Codex CLI installed and an eligible ChatGPT account, start here.
 
 ```sh
-mix norn --model YOUR_MODEL --workspace /path/to/project
+mix norn login codex
+mix norn models codex
+mix norn --provider codex --model MODEL_ID --workspace /path/to/project
 ```
+
+Use a model ID from the second command. Norn uses a separate Codex profile, so sign in once even if you already use the Codex CLI. For a headless machine, use `mix norn login codex --device`.
+
+| Provider | Access | Execution |
+| --- | --- | --- |
+| `codex` | ChatGPT browser or device login | Codex app server with Norn tools |
+| `openrouter` | Browser authorization or `OPENROUTER_API_KEY` | Norn |
+| `openai` | `OPENAI_API_KEY` with separate API billing | Norn |
+| `anthropic` | `ANTHROPIC_API_KEY` | Norn |
+| `google` | `GEMINI_API_KEY`, `GOOGLE_API_KEY` or Google developer OAuth | Norn |
+| `ollama` | Local daemon at `127.0.0.1:11434` | Norn |
+
+See the **[provider guide](PROVIDERS.md)** for login, key storage, model discovery, usage and adding an adapter. Run `mix norn providers` to check setup. Omitting `--provider` keeps the original Ollama default. Norn never silently switches from ChatGPT to a paid API key.
+
+**Cloud sessions send prompts and tool results to the selected provider.** Reading a file can put its contents in the model context. Choose a workspace that can be shared with that provider.
 
 Omit `--workspace` for a conversation without tools. A workspace grants listing and reading text files. Add `--write` to allow creating files and replacing unique passages. Grants apply for the session without per-call confirmation.
 
 | In the terminal | What happens |
 | --- | --- |
 | `/new` | Start an independent conversation in the current environment |
+| `/new openrouter MODEL_ID` | Share files and tool grants with a new conversation using a different provider |
+| `/usage` | Inspect reported token counts, cost and rate limits for this session |
 | `/sessions` | List live sessions in this runtime |
 | `/switch ID` | Return to a conversation |
 | `/fork /new/path` | Copy the current conversation and workspace into a new environment |
 | `/save /outside/project/work.norn.json` | Save the completed conversation to a new file |
 | `/quit` | Exit this runtime |
 
-Open a checkpoint in another process with `mix norn --model YOUR_MODEL --resume /outside/project/work.norn.json`. Supply the workspace and tool grants again. The checkpoint contains conversation data, including system instructions, tool arguments and file contents the model saw. **Keep checkpoints private and outside the workspace.** Only open trusted checkpoints.
+Open a checkpoint with `mix norn --provider PROVIDER --model MODEL_ID --resume /outside/project/work.norn.json`. Supply the workspace and tool grants again. The checkpoint contains conversation data, including system instructions, tool arguments and file contents the model saw. **Keep checkpoints private and outside the workspace.** The next prompt sends that history to your chosen provider. Only open trusted checkpoints.
 
 ## Embed Norn
 
-Run `iex -S mix` in the checkout. Substitute an installed model and an existing directory.
+Run `iex -S mix` in the checkout. Substitute a tool-capable model from your connected provider and an existing directory.
 
 ```elixir
 alias Norn.Tools
 
 {:ok, env} = Norn.environment("/path/to/project")
-model = {Norn.Models.Ollama, model: "YOUR_MODEL"}
+model = {Norn.Models.OpenRouter, model: "VENDOR/MODEL_ID"}
 
 {:ok, editor} = Norn.session(model: model, environment: env, tools: [Tools.Read, Tools.Write])
 {:ok, reviewer} = Norn.session(model: model, environment: env, tools: [Tools.Read])
@@ -85,7 +104,7 @@ Build the worker image from this checkout. Repeat the build when the worker or f
 
 ```sh
 podman build -t localhost/norn-worker:dev .
-mix norn --model YOUR_MODEL --workspace /path/to/disposable-copy --podman --write --shell
+mix norn --provider openrouter --model VENDOR/MODEL_ID --workspace /path/to/disposable-copy --podman --write --shell
 ```
 
 In Elixir, use `backend: :podman` when opening an environment or forking. Add `Norn.Tools.Shell` explicitly to the session's tools to grant command execution. The local backend always rejects shell calls.
@@ -114,10 +133,10 @@ end
 
 Extensions are trusted Elixir code running on the host. Tool parameters in this version are required strings. Use the [environment API](lib/norn/environment.ex) to route file operations to the selected backend.
 
-## Scope of 0.1
+## Scope of 0.2
 
 - Each session accepts one active prompt. Each environment serializes its operations. External editors and other runtimes can still change files.
-- The model loop allows 12 model calls by default and up to 16 tools per response. The number of model calls is configurable with `max_steps:`. Inspect the actual results before relying on an answer.
+- Norn's model loop allows 12 model calls by default and up to 16 tools per response. The number of model calls is configurable with `max_steps:`. Codex manages its own loop. Inspect the actual results before relying on an answer.
 - Cancellation stops future steps. Already dispatched operations can finish. Interrupted runs are never replayed automatically. Checkpoints capture completed turns only.
 - The built-in tools handle UTF-8 text up to 256 KiB per file. Rich document formats such as DOCX and PDF need additional tools.
 - Use trusted local directories. The file tools reject absolute paths, parent traversal and symlink components. This cannot defend against another process racing to change a path. A local fork separates edits but shares host privileges.
@@ -133,6 +152,6 @@ mix test --warnings-as-errors
 mix test --include podman
 ```
 
-The default tests include an HTTP server on loopback to exercise the Ollama adapter. They run without model downloads, API credentials or paid calls.
+The default tests exercise Ollama over loopback, simulate the cloud APIs and run a local Codex protocol fixture. They require no model downloads, API credentials or paid calls.
 
 Design influences include [Pi](https://github.com/earendil-works/pi), the [Microsoft Copilot SDK](https://github.com/microsoft/copilot-sdk) and the earlier [Loom](https://github.com/Cozidian/loom) experiments.

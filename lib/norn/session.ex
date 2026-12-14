@@ -22,6 +22,7 @@ defmodule Norn.Session do
        env_ref: env_ref,
        run: nil,
        observers: %{},
+       usage: Norn.Usage.new(),
        last: nil
      }}
   end
@@ -82,7 +83,11 @@ defmodule Norn.Session do
   @impl true
   def handle_info({:event, id, event}, %{run: %{id: id}} = s) do
     notify(s, event)
-    {:noreply, s}
+
+    case event do
+      {:usage, report} -> {:noreply, %{s | usage: Norn.Usage.add(s.usage, report)}}
+      _ -> {:noreply, s}
+    end
   end
 
   def handle_info({ref, result}, %{run: %{task: %{ref: ref}}} = s) do
@@ -132,6 +137,8 @@ defmodule Norn.Session do
     %{
       id: s.id,
       environment: s.config.environment,
+      selection: Norn.Providers.describe(s.config.model),
+      usage: s.usage,
       history: s.history,
       last: s.last,
       tools: Map.keys(s.config.catalog),

@@ -4,28 +4,39 @@ defmodule Norn.Loop do
   def run(config, history, prompt, emit) do
     specs = config.catalog |> Enum.sort() |> Enum.map(fn {_, {_, spec}} -> spec end)
     messages = history ++ [%{role: :user, content: prompt}]
-    step(config, messages, specs, emit, config.max_steps)
-  end
+    {mod, opts} = config.model
+    invoke = fn call -> execute(config, call, emit) end
 
-  defp step(_, _, _, _, 0), do: {:error, :step_limit}
+    case Norn.Providers.describe(config.model).kind do
+      :agent ->
+        emit.(:model_started)
 
-  defp step(config, messages, specs, emit, remaining) do
-    {provider, opts} = config.model
-    emit.(:model_started)
-
-    case provider.chat(messages, specs, opts) do
-      {:ok, text} when is_binary(text) ->
-        if String.trim(text) == "" do
-          {:error, :empty_answer}
-        else
-          {:ok, text, messages ++ [%{role: :assistant, content: text}]}
+        with {:ok, text, actions} <- mod.run(messages, specs, opts, emit, invoke) do
+          complete(messages ++ actions, text)
         end
 
-      {:tools, [_ | _] = calls} when is_list(calls) ->
-        if length(calls) <= 16 and Enum.all?(calls, &valid_call?/1) do
+      :model ->
+        step(config.model, messages, specs, emit, invoke, config.max_steps)
+    end
+  end
+
+  defp step(_, _, _, _, _, 0), do: {:error, :step_limit}
+
+  defp step({provider, opts} = model, messages, specs, emit, invoke, remaining) do
+    emit.(:model_started)
+
+    case report(provider.chat(messages, specs, opts), emit) do
+      {:ok, text} when is_binary(text) ->
+        complete(messages, text)
+
+      {:tools, [_ | _] = calls, replay} when is_list(calls) ->
+        ids = for %{id: id} <- calls, do: id
+
+        if length(calls) <= 16 and Enum.all?(calls, &valid_call?/1) and ids == Enum.uniq(ids) do
           request = %{role: :assistant, content: "", calls: calls}
-          results = Enum.map(calls, &execute(config, &1, emit))
-          step(config, messages ++ [request | results], specs, emit, remaining - 1)
+          request = if replay, do: Map.put(request, :replay, replay), else: request
+          results = Enum.map(calls, invoke)
+          step(model, messages ++ [request | results], specs, emit, invoke, remaining - 1)
         else
           {:error, :invalid_tool_calls}
         end
@@ -38,20 +49,52 @@ defmodule Norn.Loop do
     end
   end
 
+  # Provider-specific signatures and response blocks are needed inside a
+  # turn. Keep the durable transcript portable between providers.
+  defp complete(messages, text) do
+    if String.trim(text) == "" do
+      {:error, :empty_answer}
+    else
+      history = Enum.map(messages, &Map.delete(&1, :replay))
+      {:ok, text, history ++ [%{role: :assistant, content: text}]}
+    end
+  end
+
+  defp report({:ok, text, usage}, emit) do
+    emit.({:usage, usage})
+    {:ok, text}
+  end
+
+  defp report({:tools, calls, usage, replay}, emit) do
+    emit.({:usage, usage})
+    {:tools, calls, replay}
+  end
+
+  defp report({:tools, calls}, _), do: {:tools, calls, nil}
+  defp report(reply, _), do: reply
+
   defp valid_call?(%{name: name, arguments: args}), do: is_binary(name) and is_map(args)
   defp valid_call?(_), do: false
 
-  defp execute(config, %{name: name, arguments: args}, emit) do
+  defp execute(config, %{name: name, arguments: args} = call, emit) do
     emit.({:tool_started, name, args})
     result = Norn.Tool.invoke(config.catalog, config.environment, name, args)
     emit.({:tool_finished, name, result})
 
-    content =
+    msg =
       case result do
-        {:ok, text} when is_binary(text) -> text
-        {:error, reason} -> "Error: " <> inspect(reason, limit: 20)
+        {:ok, text} when is_binary(text) ->
+          %{role: :tool, name: name, content: text}
+
+        {:error, reason} ->
+          %{
+            role: :tool,
+            name: name,
+            failed: true,
+            content: "Error: " <> inspect(reason, limit: 20)
+          }
       end
 
-    %{role: :tool, name: name, content: content}
+    if call[:id], do: Map.put(msg, :call_id, call.id), else: msg
   end
 end

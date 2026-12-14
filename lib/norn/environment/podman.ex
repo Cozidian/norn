@@ -25,6 +25,7 @@ defmodule Norn.Environment.Podman do
         Port.open({:spawn_executable, podman}, [
           :binary,
           :exit_status,
+          {:env, Norn.Auth.scrub_env()},
           {:line, 2_000_000},
           {:args, args}
         ])

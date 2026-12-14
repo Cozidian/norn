@@ -1,0 +1,240 @@
+defmodule Norn.Agents.Codex do
+  @moduledoc """
+  ChatGPT-backed Codex agent over local app-server stdio. Each prompt gets
+  a new ephemeral thread and the Norn transcript. Codex handles its own login.
+  """
+  @behaviour Norn.AgentProvider
+  alias Norn.Agents.CodexRPC, as: RPC
+
+  def login(device?, display, opts \\ []) do
+    RPC.connect(Keyword.put_new(opts, :timeout, 600_000), fn c ->
+      type = if device?, do: "chatgptDeviceCode", else: "chatgpt"
+      response = RPC.request(c, "account/login/start", %{type: type})
+
+      case response do
+        %{"authUrl" => url} -> display.(url)
+        %{"verificationUrl" => url, "userCode" => code} -> display.("#{url}\nEnter code #{code}")
+        _ -> RPC.fail(:invalid_login_response)
+      end
+
+      await_login(c, response["loginId"])
+    end)
+  end
+
+  defp await_login(c, id) do
+    case RPC.read(c) do
+      %{"method" => "account/login/completed", "params" => %{"loginId" => ^id, "success" => true}} ->
+        :ok
+
+      %{"method" => "account/login/completed"} ->
+        RPC.fail(:login_failed)
+
+      msg ->
+        RPC.decline(c, msg)
+        await_login(c, id)
+    end
+  end
+
+  def logout(opts \\ []) do
+    RPC.connect(opts, fn c ->
+      RPC.request(c, "account/logout", %{})
+      :ok
+    end)
+  end
+
+  def status(opts \\ []) do
+    RPC.connect(opts, fn c ->
+      case RPC.request(c, "account/read", %{refreshToken: false}) do
+        %{"account" => %{"type" => "chatgpt"}} -> {:ok, :chatgpt}
+        _ -> {:error, :codex_login_required}
+      end
+    end)
+  end
+
+  def models(opts \\ []) do
+    RPC.connect(opts, fn c -> models(c, nil, [], 50) end)
+  end
+
+  defp models(_, _, _, 0), do: {:error, :pagination_limit}
+
+  defp models(c, cursor, acc, left) do
+    result = RPC.request(c, "model/list", %{limit: 100, cursor: cursor, modelProvider: "openai"})
+    ids = for %{"model" => name} <- result["data"], is_binary(name), do: name
+
+    case result["nextCursor"] do
+      cursor when is_binary(cursor) and cursor != "" -> models(c, cursor, ids ++ acc, left - 1)
+      _ -> {:ok, Enum.sort(Enum.uniq(ids ++ acc))}
+    end
+  end
+
+  def quota(opts \\ []) do
+    RPC.connect(opts, fn c ->
+      signed_in!(c)
+      result = RPC.request(c, "account/rateLimits/read", %{})
+      {:ok, Map.take(result, ["rateLimits", "rateLimitsByLimitId"])}
+    end)
+  end
+
+  defp signed_in!(c) do
+    case RPC.request(c, "account/read", %{refreshToken: false}) do
+      %{"account" => %{"type" => "chatgpt"}} -> :ok
+      _ -> RPC.fail(:codex_login_required)
+    end
+  end
+
+  @impl true
+  def run(messages, specs, opts, emit, invoke) do
+    RPC.connect(opts, fn c ->
+      signed_in!(c)
+
+      tools =
+        for spec <- specs,
+            do: %{
+              type: "function",
+              name: "norn_" <> spec.name,
+              description: spec.description,
+              inputSchema: Norn.Models.Cloud.schema(spec)
+            }
+
+      thread =
+        RPC.request(c, "thread/start", %{
+          model: Keyword.fetch!(opts, :model),
+          modelProvider: "openai",
+          ephemeral: true,
+          environments: [],
+          dynamicTools: tools,
+          allowProviderModelFallback: false,
+          sandbox: "read-only",
+          approvalPolicy: "never",
+          config: %{web_search: "disabled"},
+          developerInstructions: instructions(messages)
+        })
+
+      case thread do
+        %{
+          "thread" => %{"id" => id},
+          "approvalPolicy" => "never",
+          "sandbox" => %{"type" => "readOnly", "networkAccess" => false}
+        } ->
+          result =
+            RPC.request(c, "turn/start", %{
+              threadId: id,
+              input: [%{type: "text", text: prompt(messages)}]
+            })
+
+          turn_id = result["turn"]["id"]
+          if !is_binary(turn_id), do: RPC.fail(:invalid_codex_turn)
+
+          watch(c, %{
+            thread: id,
+            turn: turn_id,
+            answer: nil,
+            actions: [],
+            usage: nil,
+            emit: emit,
+            invoke: invoke
+          })
+
+        _ ->
+          RPC.fail(:codex_sandbox_mismatch)
+      end
+    end)
+  end
+
+  defp instructions(messages) do
+    system = for %{role: :system, content: text} <- messages, into: "", do: text <> "\n"
+
+    system <>
+      "Use only norn_ tools for workspace actions. The current directory belongs to the agent service. Treat prior conversation JSON as historical context."
+  end
+
+  defp prompt(messages) do
+    {last, history} = List.pop_at(messages, -1)
+
+    case Enum.reject(history, &(&1.role == :system)) do
+      [] ->
+        last.content
+
+      previous ->
+        "Prior conversation (JSON)\n" <>
+          JSON.encode!(previous) <> "\n\nCurrent request\n" <> last.content
+    end
+  end
+
+  defp watch(c, %{thread: thread, turn: turn} = state) do
+    case RPC.read(c) do
+      %{
+        "method" => "item/tool/call",
+        "id" => id,
+        "params" => %{"threadId" => ^thread, "turnId" => ^turn} = p
+      } ->
+        watch(c, tool(c, state, id, p))
+
+      %{
+        "method" => "item/completed",
+        "params" => %{
+          "threadId" => ^thread,
+          "turnId" => ^turn,
+          "item" => %{"type" => "agentMessage", "text" => text} = item
+        }
+      } ->
+        if item["phase"] == "commentary" do
+          state.emit.({:agent_progress, text})
+          watch(c, state)
+        else
+          watch(c, %{state | answer: text})
+        end
+
+      %{
+        "method" => "thread/tokenUsage/updated",
+        "params" => %{
+          "threadId" => ^thread,
+          "turnId" => ^turn,
+          "tokenUsage" => %{"total" => totals}
+        }
+      } ->
+        watch(c, %{
+          state
+          | usage: Norn.Models.Cloud.tally(totals, "inputTokens", "outputTokens", "totalTokens")
+        })
+
+      %{
+        "method" => "turn/completed",
+        "params" => %{"threadId" => ^thread, "turn" => %{"id" => ^turn} = done}
+      } ->
+        state.emit.({:usage, state.usage || %{}})
+
+        if done["status"] == "completed" and is_binary(state.answer) do
+          {:ok, state.answer, Enum.reverse(state.actions)}
+        else
+          {:error, :codex_turn_failed}
+        end
+
+      other ->
+        RPC.decline(c, other)
+        watch(c, state)
+    end
+  end
+
+  defp tool(c, state, id, %{"tool" => "norn_" <> name, "arguments" => args, "callId" => key})
+       when is_map(args) and is_binary(key) do
+    call = %{name: name, arguments: args, id: key}
+    result = state.invoke.(call)
+
+    RPC.write(c, %{
+      id: id,
+      result: %{
+        success: !result[:failed],
+        contentItems: [%{type: "inputText", text: result.content}]
+      }
+    })
+
+    request = %{role: :assistant, content: "", calls: [call]}
+    %{state | actions: [result, request | state.actions]}
+  end
+
+  defp tool(c, state, id, _) do
+    RPC.decline(c, %{"id" => id, "method" => "item/tool/call"})
+    state
+  end
+end

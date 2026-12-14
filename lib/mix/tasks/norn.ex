@@ -1,18 +1,35 @@
 defmodule Mix.Tasks.Norn do
   use Mix.Task
 
-  @shortdoc "Chat with a local tool-capable Ollama model"
+  @shortdoc "Run Norn sessions or manage model providers"
   @moduledoc """
-  Run mix norn --model NAME [--workspace DIR] [--write] [--podman] [--shell] [--resume FILE].
+  Run mix norn --provider NAME --model ID [--workspace DIR] [--write] [--podman] [--shell] [--resume FILE].
+  Run mix norn help for provider commands. Omitting --provider selects Ollama.
   Without a workspace the session has no tools. Shell access requires Podman.
   """
-  alias Norn.Tools
+  alias Norn.{ProviderCLI, Tools}
 
   @impl true
   def run(args) do
+    Mix.Task.run("app.start")
+
+    case args do
+      ["--" <> option | _] when option != "help" ->
+        chat(args)
+
+      _ ->
+        case ProviderCLI.run(args) do
+          {:error, reason} -> Mix.raise(ProviderCLI.error(reason))
+          :ok -> :ok
+        end
+    end
+  end
+
+  defp chat(args) do
     {opts, rest, bad} =
       OptionParser.parse(args,
         strict: [
+          provider: :string,
           model: :string,
           workspace: :string,
           write: :boolean,
@@ -28,7 +45,8 @@ defmodule Mix.Tasks.Norn do
     if !opts[:workspace] && (opts[:write] || opts[:podman]),
       do: Mix.raise("Provide --workspace DIR to use files or Podman")
 
-    Mix.Task.run("app.start")
+    provider = Keyword.get(opts, :provider, "ollama")
+    unwrap(Norn.Providers.resolve(provider, opts[:model]))
 
     env =
       if path = opts[:workspace] do
@@ -37,7 +55,8 @@ defmodule Mix.Tasks.Norn do
       end
 
     config = [
-      model: {Norn.Models.Ollama, model: opts[:model]},
+      provider: provider,
+      model: opts[:model],
       tools: tools(opts),
       environment: env
     ]
@@ -47,8 +66,12 @@ defmodule Mix.Tasks.Norn do
         do: unwrap(Norn.resume(path, config)),
         else: unwrap(Norn.session(config))
 
-    IO.puts("Norn · #{opts[:model]} · #{id}")
-    IO.puts("Commands  /new  /fork DIR  /sessions  /switch ID  /save FILE  /quit")
+    IO.puts("Norn · #{provider} · #{opts[:model]} · #{id}")
+
+    IO.puts(
+      "Commands  /new [PROVIDER MODEL]  /fork DIR  /sessions  /switch ID  /usage  /save FILE  /quit"
+    )
+
     loop(id, config)
   end
 
@@ -76,9 +99,12 @@ defmodule Mix.Tasks.Norn do
 
   defp command("/sessions", id, _) do
     for sid <- Norn.sessions() do
-      env = Norn.info(sid).environment
+      %{environment: env, selection: selection} = Norn.info(sid)
       root = if env, do: Norn.Environment.info(env).root, else: "(no workspace)"
-      IO.puts("#{if sid == id, do: "*", else: " "} #{sid}  #{root}")
+
+      IO.puts(
+        "#{if sid == id, do: "*", else: " "} #{sid}  #{selection.provider}/#{selection.model}  #{root}"
+      )
     end
 
     id
@@ -93,9 +119,25 @@ defmodule Mix.Tasks.Norn do
     id
   end
 
+  defp command("/usage", id, _) do
+    IO.puts(ProviderCLI.usage(Norn.info(id).usage))
+    id
+  end
+
   defp command("/new", id, config) do
-    opts = Keyword.put(config, :environment, Norn.info(id).environment)
-    switch(Norn.session(opts), id)
+    %{provider: p, model: m} = Norn.info(id).selection
+    new_session(id, config, p, m)
+  end
+
+  defp command("/new " <> args, id, config) do
+    case String.split(args) do
+      [provider, model] ->
+        new_session(id, config, provider, model)
+
+      _ ->
+        IO.puts("Use /new PROVIDER MODEL")
+        id
+    end
   end
 
   defp command("/fork " <> path, id, _), do: switch(Norn.fork(id, into: path), id)
@@ -117,13 +159,28 @@ defmodule Mix.Tasks.Norn do
     id
   end
 
+  defp new_session(id, config, provider, model) do
+    opts =
+      Keyword.merge(config,
+        environment: Norn.info(id).environment,
+        provider: provider,
+        model: model
+      )
+
+    switch(Norn.session(opts), id)
+  end
+
   defp watch(id, ref) do
     receive do
       {:norn, ^id, ^ref, {:finished, {:ok, answer}}} ->
         IO.puts(answer)
 
       {:norn, ^id, ^ref, {:finished, {:error, reason}}} ->
-        IO.puts("Run failed #{inspect(reason)}")
+        IO.puts("Run failed · " <> ProviderCLI.error(reason))
+
+      {:norn, ^id, ^ref, {:agent_progress, text}} ->
+        IO.puts(text)
+        watch(id, ref)
 
       {:norn, ^id, ^ref, {:tool_started, name, _}} ->
         IO.puts("  · #{name}")
@@ -149,5 +206,5 @@ defmodule Mix.Tasks.Norn do
   end
 
   defp unwrap({:ok, value}), do: value
-  defp unwrap({:error, reason}), do: Mix.raise("Norn could not start #{inspect(reason)}")
+  defp unwrap({:error, reason}), do: Mix.raise(ProviderCLI.error(reason))
 end

@@ -1,0 +1,130 @@
+# Stdio fixture for the Codex app-server protocol. No account or CLI needed.
+defmodule Fixture do
+  def read do
+    IO.read(:stdio, :line) |> JSON.decode!()
+  end
+
+  def send_json(value), do: IO.puts(JSON.encode!(value))
+  def reply(id, result), do: send_json(%{id: id, result: result})
+
+  def run(mode) do
+    nil = System.get_env("OPENAI_API_KEY")
+    nil = System.get_env("GEMINI_API_KEY")
+
+    %{
+      "method" => "initialize",
+      "id" => id,
+      "params" => %{"capabilities" => %{"experimentalApi" => true}}
+    } = read()
+
+    reply(id, %{})
+    %{"method" => "initialized"} = read()
+
+    case read() do
+      %{"method" => "account/login/start", "params" => %{"type" => type}, "id" => id} ->
+        case type do
+          "chatgpt" ->
+            reply(id, %{loginId: "one", authUrl: "https://example.test/login"})
+
+          "chatgptDeviceCode" ->
+            reply(id, %{
+              loginId: "one",
+              verificationUrl: "https://example.test/device",
+              userCode: "code"
+            })
+        end
+
+        send_json(%{method: "account/login/completed", params: %{loginId: "one", success: true}})
+
+      %{"method" => "model/list", "id" => id} ->
+        reply(id, %{data: [%{model: "model-a"}], nextCursor: "two"})
+        %{"method" => "model/list", "id" => next, "params" => %{"cursor" => "two"}} = read()
+        reply(next, %{data: [%{model: "model-b"}]})
+
+      %{"method" => "account/read", "id" => id} ->
+        if mode == "api" do
+          reply(id, %{account: %{type: "apiKey"}})
+        else
+          reply(id, %{account: %{type: "chatgpt"}})
+          thread(mode)
+        end
+    end
+  end
+
+  defp thread(mode) do
+    case read() do
+      %{"method" => "account/rateLimits/read", "id" => id} ->
+        reply(id, %{accountId: "private", rateLimits: %{primary: %{usedPercent: 9}}})
+
+      %{"method" => "thread/start", "id" => id, "params" => params} ->
+        %{
+          "ephemeral" => true,
+          "environments" => [],
+          "modelProvider" => "openai",
+          "sandbox" => "read-only",
+          "approvalPolicy" => "never",
+          "dynamicTools" => tools
+        } = params
+
+        if Enum.any?(tools, &(&1["name"] == "norn_create_file")), do: raise("unexpected grant")
+
+        reply(id, %{
+          thread: %{id: "thread"},
+          approvalPolicy: "never",
+          sandbox: %{type: "readOnly", networkAccess: mode == "unsafe"}
+        })
+
+        if mode != "unsafe", do: turn()
+    end
+  end
+
+  defp turn do
+    %{"method" => "turn/start", "id" => id} = read()
+    reply(id, %{turn: %{id: "turn"}})
+    ids = %{threadId: "thread", turnId: "turn"}
+
+    send_json(%{
+      method: "item/completed",
+      params:
+        Map.put(ids, :item, %{
+          type: "agentMessage",
+          text: "Reading",
+          phase: "commentary"
+        })
+    })
+
+    for {tool, ok} <- [{"norn_read_file", true}, {"norn_create_file", false}] do
+      p = Map.merge(ids, %{tool: tool, arguments: %{path: "a.md"}, callId: tool})
+      send_json(%{id: tool, method: "item/tool/call", params: p})
+
+      %{"id" => ^tool, "result" => %{"success" => ^ok, "contentItems" => [%{"text" => text}]}} =
+        read()
+
+      if ok, do: "Norn" = text
+    end
+
+    send_json(%{
+      method: "thread/tokenUsage/updated",
+      params:
+        Map.put(ids, :tokenUsage, %{total: %{inputTokens: 20, outputTokens: 10, totalTokens: 30}})
+    })
+
+    for {thread, text} <- [{"thread", "Norn"}, {"foreign", "wrong thread"}] do
+      send_json(%{
+        method: "item/completed",
+        params: %{
+          threadId: thread,
+          turnId: "turn",
+          item: %{type: "agentMessage", phase: "final_answer", text: text}
+        }
+      })
+    end
+
+    send_json(%{
+      method: "turn/completed",
+      params: %{threadId: "thread", turn: %{id: "turn", status: "completed"}}
+    })
+  end
+end
+
+Fixture.run(hd(System.argv()))

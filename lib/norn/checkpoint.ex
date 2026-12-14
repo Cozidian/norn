@@ -31,9 +31,11 @@ defmodule Norn.Checkpoint do
     %{role: :assistant, content: "", calls: Enum.map(calls, &decode_call/1)}
   end
 
-  defp decode(%{"role" => "tool", "content" => content, "name" => name})
-       when is_binary(content) and is_binary(name),
-       do: %{role: :tool, content: content, name: name}
+  defp decode(%{"role" => "tool", "content" => content, "name" => name} = raw)
+       when is_binary(content) and is_binary(name) do
+    msg = optional_id(%{role: :tool, content: content, name: name}, :call_id, raw["call_id"])
+    if raw["failed"] == true, do: Map.put(msg, :failed, true), else: msg
+  end
 
   defp decode(%{"role" => role, "content" => content})
        when role in ["system", "user", "assistant"] and is_binary(content),
@@ -41,8 +43,13 @@ defmodule Norn.Checkpoint do
 
   defp decode(_), do: throw(:invalid)
 
-  defp decode_call(%{"name" => name, "arguments" => args}) when is_binary(name) and is_map(args),
-    do: %{name: name, arguments: args}
+  defp decode_call(%{"name" => name, "arguments" => args} = raw)
+       when is_binary(name) and is_map(args),
+       do: optional_id(%{name: name, arguments: args}, :id, raw["id"])
 
   defp decode_call(_), do: throw(:invalid)
+
+  defp optional_id(value, _, nil), do: value
+  defp optional_id(value, key, id) when is_binary(id) and id != "", do: Map.put(value, key, id)
+  defp optional_id(_, _, _), do: throw(:invalid)
 end
