@@ -90,6 +90,10 @@ Norn.info(session).usage
 
 Implement [Norn.Model](lib/norn/model.ex) for a provider driven by Norn's tool loop. Implement `chat/3` or `chat_stream/4`. The streaming form takes a fourth argument that accepts text fragments. Both return `{:ok, text}` or `{:tools, calls}`. Each call supplies a name, arguments and optionally an ID. The extended forms carry usage and transient data for the next request in the turn. A managed runtime can implement [Norn.AgentProvider](lib/norn/agent_provider.ex) to own a full turn. The caller supplies the authorized tool callback.
 
+Return valid UTF-8 for text, stream fragments, tool names, optional call IDs and tool results. Use string keys and JSON values in tool arguments. Norn checks the structure of the call batch before dispatch. A malformed response fails that turn and leaves the session available. A malformed tool result becomes a failed tool message. See the [adapter contract tests](test/adapter_contract_test.exs) for examples.
+
+Usage reports can include nonnegative measurements under the atom keys `:input_tokens`, `:output_tokens`, `:total_tokens` and `:cost_usd`. Use string keys and numeric or text values for `:limits`. Unknown fields are dropped. Missing measurements still count against reporting coverage for enforced budgets.
+
 A module can be passed directly with `Norn.session(model: {MyProvider, model: "id"})`. To make it available by name to the CLI, add it to the host application's configuration.
 
 ```elixir

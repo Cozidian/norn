@@ -1,4 +1,4 @@
-# Using Norn 0.7
+# Using Norn 0.8
 
 Build the local executable with `mix escript.build`. Use `./norn` in the checkout or put the executable on your PATH. You need Erlang/OTP 29 on the host. All commands also work through `mix norn` with Elixir 1.20.
 

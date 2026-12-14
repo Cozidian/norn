@@ -1,6 +1,6 @@
 # Runtime verification
 
-The checks below define the scope of Norn 0.7. Green means the listed behavior has been exercised. External provider availability is tracked separately.
+The checks below define the scope of Norn 0.8. Green means the listed behavior has been exercised. External provider availability is tracked separately.
 
 | Area | Verified behavior | Evidence |
 |---|---|---|
@@ -27,11 +27,25 @@ The checks below define the scope of Norn 0.7. Green means the listed behavior h
 | 🟢 Background service | A client can submit work, exit, reconnect and recover the conversation after a service restart. | [CLI verification](test/cli_smoke.sh) |
 | 🟢 CLI | Multiline stdin becomes a single prompt. Failed runs return nonzero. | [CLI verification](test/cli_smoke.sh), [configuration and history](RUNTIME.md) |
 | 🟢 Interactive terminal | Model validation, skill preview, file selection, approvals, prompt recall and terminal restoration. | [Keyboard and rendering tests](test/presentation/tui_test.exs), [terminal smoke test](test/tui_smoke.py), [turn permissions](test/skills_test.exs) |
+| 🟢 Steering and queues | Correct active work, pause, edit, recover and resume pending turns with fresh access checks. | [Queue tests](test/inbox_test.exs), [Codex fixture](test/integration/codex_test.exs) |
+| 🟢 Background commands | Enforce deadlines and cancellation, bound output and clean up jobs when a session exits. | [Job tests](test/job_test.exs), [Podman tests](test/integration/podman_test.exs) |
+| 🟢 Changes | Preview approved text operations and refuse undo if another writer changed the file. | [Edit tests](test/edits_test.exs) |
+| 🟢 Navigation and handoff | Paginate large histories, track peers and copy only completed dialogue to a new model. | [Directory](test/directory_test.exs), [transcripts](test/transcript_test.exs), [handoff](test/handoff_test.exs) |
+| 🟢 Context and persistence | Fit large tool outputs into the byte budget and recover incrementally from private journals. | [Context](test/context_test.exs), [journal](test/journal_test.exs) |
+| 🟢 SDK extensions | Detach observers independently, reject malformed responses and keep durable sessions usable. | [Event streams](test/event_stream_test.exs), [adapter contracts](test/adapter_contract_test.exs) |
 
 ## Manual verification
 
+All 0.8 provider checks used offline fixtures or loopback servers. Live logins, account entitlements and model performance remain unverified for this version.
+
+- A synthetic 0.7.0 journal and checkpoint with a tool call and multilingual text reopened in 0.8.0. The recovered transcript matched the checkpoint, usage totals survived, and the original workspace and tools stayed disconnected.
+- An offline workload exercised 48 sessions with 16 pending turns each, split between local and Unix socket clients. All 768 results matched their queued IDs in order. Recovery preserved the prompts and usage totals. No client tasks, run tasks or job workers remained after shutdown.
+
+Earlier manual checks are recorded here for context.
+
 - A live Codex request through an existing ChatGPT CLI profile returned the requested synthetic text. The other providers were tested with fixtures and local HTTP. **Live inference on those five providers remains unverified.**
 - LibreOffice opened Norn-generated Word and spreadsheet files, exported both as PDFs, and preserved the sample text and values. Norn extracted the expected text from the Word document's PDF with Poppler.
-- The Podman check uses the rebuilt worker image locally. Standard CI uses offline fixtures and independent CLI processes.
+
+The Podman check uses a local worker image. Standard CI uses offline fixtures and independent CLI processes.
 
 See the [runtime guide](RUNTIME.md) for trust boundaries, limits, platform requirements and usage.

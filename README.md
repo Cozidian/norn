@@ -26,6 +26,19 @@ Run `MIX_ENV=core mix run examples/events.exs` for a [headless example](examples
 
 `./norn` opens the interactive terminal. Choose a provider, then filter its model list by typing. Use ↑ and ↓ to move and Enter to select. Confirm the directory and permission mode or press Esc for conversation only. Press `$` for skills, `@` for files or `/` for commands. Choosing a model sends no prompt.
 
+## Moving to 0.8
+
+If you run the service, let active work finish before stopping it with `./norn stop`. Rebuild with `mix escript.build` and restart with `./norn start`. Reopen saved sessions with fresh permissions. Pending work recovered by the service stays paused for review. Standalone `./norn resume` makes a separate copy of completed conversation history.
+
+| While working | Try |
+| --- | --- |
+| Correct an active turn or queue the next one | Type the message, then press Tab to steer or Enter to queue. Inspect pending messages with `/queue`. |
+| Leave a command running while you chat | Use `/run COMMAND`, review the command, then open `/jobs` for output and cancellation. |
+| Review recent text changes | Use `/changes` for diffs and conflict-checked undo in the live session. |
+| Revisit an earlier decision | Press Ctrl-R to revise a prompt on a branch. Use `/handoff` for a new model with just the dialogue. |
+| Follow several sessions | Press Ctrl-S to switch sessions. In scripts use `./norn events ID` for a live JSON stream. |
+| Check how much context fits | Use `/context` to see which turns fit the configured byte budget. |
+
 ## Connect a provider
 
 Norn runs locally. Inference can run in the cloud. If `codex login status` already reports ChatGPT and you trust the CLI profile's settings and tools, start here.
@@ -220,9 +233,9 @@ end
 
 Extensions are trusted Elixir code running on the host. Tools may also use typed JSON schemas. Use the [environment API](lib/norn/environment.ex) to route file operations to the selected backend.
 
-## Scope of 0.7
+## Scope of 0.8
 
-- Each session accepts one active prompt. Each environment serializes its operations. External editors and other runtimes can still change files.
+- Each session accepts one active prompt and up to 16 pending messages within 128 KiB. Each environment serializes its operations. External editors and other runtimes can still change files.
 - Norn's model loop allows 12 model calls by default and up to 16 tools per response. The number of model calls is configurable with `max_steps:`. Codex manages its own loop. Inspect the actual results before relying on an answer.
 - Cancellation stops future steps. Already dispatched operations can finish. Interrupted runs are never replayed automatically. The journal records tool activity even if a later step fails.
 - Text tools handle UTF-8 files up to 256 KiB. Use `--documents` with Python 3 for local DOCX and XLSX tools, plus Poppler for PDF text. Use `--image` for one PNG or JPEG.
