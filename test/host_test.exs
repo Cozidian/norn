@@ -19,8 +19,6 @@ defmodule Norn.HostTest do
       assert_receive {:norn, ^id, _, {:approval, key, "run_host_command", actual}}, 1500
       assert actual["program"] == printf
       assert actual["arguments"] == args.arguments
-      assert Host.decision("run_host_command", key, "y") == :deny
-      assert Host.decision("run_host_command", key, "allow " <> key) == :allow
       assert :ok = Norn.decide(id, key, choice)
       assert {:error, :stale_request} = Norn.decide(id, key, :allow)
 
@@ -35,16 +33,11 @@ defmodule Norn.HostTest do
   end
 
   test "CLI policy cannot auto-approve the host, and isolation excludes host programs", c do
-    {:ok, flags, []} =
-      Norn.Options.parse([
-        "--host-command",
-        "printf",
-        "--host-command",
-        "true",
-        "--policy",
-        ~s({"run_host_command":"allow"}),
-        "--no-skills"
-      ])
+    flags = %{
+      "host_command" => ["printf", "true"],
+      "policy" => ~s({"run_host_command":"allow"}),
+      "skills" => false
+    }
 
     assert {:ok, opts, nil} = Norn.Options.build(flags, nil)
     assert opts[:policy]["run_host_command"] == :ask

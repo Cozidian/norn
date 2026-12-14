@@ -1,10 +1,12 @@
 # Runtime verification
 
-The checks below define the scope of Norn 0.6. Green means the listed behavior has been exercised. External provider availability is tracked separately.
+The checks below define the scope of Norn 0.7. Green means the listed behavior has been exercised. External provider availability is tracked separately.
 
 | Area | Verified behavior | Evidence |
 |---|---|---|
-| 🟢 Workspace modes | Live grant changes, approval-gated Bash and edits, globbing, Podman execution and child visibility. | [Access tests](test/access_test.exs), [Podman tests](test/integration/podman_test.exs), [terminal tests](test/tui_test.exs) |
+| 🟢 Headless runtime | Compile and exercise the runtime without presentation modules. Check compiled dependencies and terminal I/O in CI. | [Architecture tests](test/architecture_test.exs), [CI](.github/workflows/ci.yml) |
+| 🟢 Client consistency | Reconnect to a pending approval in a new TUI process. Check shared turn selections, tool events and merge permissions after a downgrade. | [Service tests](test/integration/service_test.exs), [terminal smoke test](test/tui_smoke.py) |
+| 🟢 Workspace modes | Live grant changes, approval-gated Bash and edits, globbing, Podman execution and child visibility. | [Access tests](test/access_test.exs), [Podman tests](test/integration/podman_test.exs), [terminal tests](test/presentation/tui_test.exs) |
 | 🟢 Memory | Private per-project and global notes, consent, cross-process recall and deletion. | [Access tests](test/access_test.exs), [CLI smoke test](test/cli_smoke.sh) |
 | 🟢 Skill handoffs | Linked skill instructions, declared templates, isolated paths and exclusive asset copying. | [Skill tests](test/skills_test.exs) |
 | 🟢 OTP supervision | A crashed model leaves the session usable. A killed session can recover from its journal. | [Session tests](test/norn_test.exs), [recovery tests](test/runtime_test.exs) |
@@ -24,7 +26,7 @@ The checks below define the scope of Norn 0.6. Green means the listed behavior h
 | 🟢 Observability | Per-run records, replay, usage, timing, interruption markers and tool counts. | [Runtime tests](test/runtime_test.exs), [CLI verification](test/cli_smoke.sh) |
 | 🟢 Background service | A client can submit work, exit, reconnect and recover the conversation after a service restart. | [CLI verification](test/cli_smoke.sh) |
 | 🟢 CLI | Multiline stdin becomes a single prompt. Failed runs return nonzero. | [CLI verification](test/cli_smoke.sh), [configuration and history](RUNTIME.md) |
-| 🟢 Interactive terminal | Model validation, skill preview, file selection, approvals, prompt recall and terminal restoration. | [Keyboard and rendering tests](test/tui_test.exs), [terminal smoke test](test/tui_smoke.py), [turn permissions](test/skills_test.exs) |
+| 🟢 Interactive terminal | Model validation, skill preview, file selection, approvals, prompt recall and terminal restoration. | [Keyboard and rendering tests](test/presentation/tui_test.exs), [terminal smoke test](test/tui_smoke.py), [turn permissions](test/skills_test.exs) |
 
 ## Manual verification
 

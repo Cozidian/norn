@@ -66,7 +66,7 @@ defmodule Norn.Terminal do
 
               run.approval ->
                 {name, key} = run.approval
-                Norn.decide(id, key, Norn.Tools.Host.decision(name, key, text))
+                Norn.decide(id, key, Norn.Feedback.decision(name, key, text))
 
               true ->
                 IO.puts("Running. Type /cancel to interrupt.")
@@ -106,7 +106,7 @@ defmodule Norn.Terminal do
   end
 
   defp progress({:approval, key, name, args}, run) do
-    IO.write(Norn.Tools.Host.approval(name, args, key))
+    IO.write(Norn.Feedback.approval(name, args, key))
     %{run | approval: {name, key}}
   end
 
@@ -209,30 +209,11 @@ defmodule Norn.Terminal do
     {:run, ref}
   end
 
-  defp new_session(id, config, provider, model) do
-    switch(Norn.session(session_options(id, config, provider, model)), id)
-  end
-
-  def session_options(id, config, provider, model) do
-    opts =
-      Keyword.merge(config,
-        environment: Norn.info(id).environment,
-        provider: provider,
-        model: model
-      )
-
-    if opts[:environment] != config[:environment] do
-      opts
-      |> Keyword.update!(:tools, fn tools ->
-        Enum.reject(
-          tools,
-          &(match?({Norn.Tools.Host, _}, &1) or &1 == Norn.Tools.Bash or match?({Norn.MCP, _}, &1))
-        )
-      end)
-      |> Keyword.update!(:skills, &Norn.Skills.without_project/1)
-    else
-      opts
-    end
+  defp new_session(id, _config, provider, model) do
+    switch(
+      Norn.Runtime.command(id, "new_session", %{"provider" => provider, "model" => model}),
+      id
+    )
   end
 
   defp switch({:ok, sid}, _) do

@@ -1,0 +1,214 @@
+defmodule Norn.Runtime do
+  @moduledoc """
+  Operations shared by in-process clients and the same-user socket service.
+  Commands take string keys. A workspace or model change returns the selected
+  session ID. Only the server holds environment handles and tool configuration.
+  """
+  alias Norn.{Access, Environment, Memory, Skills, Tools}
+
+  def command(id, op, args \\ %{})
+
+  def command(id, "info", _) do
+    with %{} = s <- Norn.info(id) do
+      env = if s.environment, do: Environment.info(s.environment)
+      error = if match?({:error, _}, s.last), do: Norn.Protocol.error(elem(s.last, 1))
+      {:ok, s |> Map.drop([:last]) |> Map.merge(%{environment: env, error: error})}
+    end
+  end
+
+  def command(id, "permissions", %{"mode" => mode} = q) when is_binary(mode) do
+    with {:ok, opts} <- Norn.settings(id) do
+      change(id, opts, mode, q["workspace"])
+    end
+  end
+
+  def command(id, "memory", %{"enabled" => enabled}) when is_boolean(enabled),
+    do: Norn.memory(id, enabled)
+
+  def command(id, op, q) when op in ["notes", "remember", "forget"] do
+    case Norn.info(id) do
+      %{persistent: false} -> {:error, :ephemeral_memory}
+      %{environment: env} -> note(op, env, q)
+      err -> err
+    end
+  end
+
+  def command(id, "files", _) do
+    case Norn.info(id) do
+      %{permissions: %{"read_file" => action, "list_files" => list}, environment: env}
+      when action != :deny and list != :deny and is_pid(env) ->
+        paths =
+          Environment.info(env).root
+          |> Norn.Workspace.paths(skip: ~w(node_modules _build deps .venv .cache))
+          |> Stream.reject(&String.match?(&1, ~r/[\p{Cc}\p{Cf}]/u))
+          |> Enum.take(5000)
+          |> Enum.sort()
+
+        {:ok, paths}
+
+      %{} ->
+        {:error, :workspace_required}
+
+      err ->
+        err
+    end
+  end
+
+  def command(id, "new_session", %{"provider" => p, "model" => m})
+      when is_binary(p) and is_binary(m) do
+    with {:ok, opts} <- Norn.settings(id),
+         do: Norn.session(Keyword.merge(opts, provider: p, model: m))
+  end
+
+  def command(id, "branch", q) do
+    opts = if q["turn"], do: [turn: q["turn"]], else: []
+    Norn.branch(id, Keyword.put(opts, :name, q["name"]))
+  end
+
+  def command(id, "fork", %{"into" => path} = q) when is_binary(path) do
+    Norn.fork(id, if(q["podman"], do: [into: path, backend: :podman], else: [into: path]))
+  end
+
+  def command(id, "sessions", _) do
+    rows =
+      for sid <- [id | List.delete(Norn.sessions(), id)], %{} = s <- [Norn.info(sid)] do
+        %{
+          id: sid,
+          provider: s.selection.provider,
+          model: s.selection.model,
+          turns: Enum.count(s.history, &(&1.role == :user))
+        }
+      end
+
+    {:ok, rows}
+  end
+
+  def command(id, "children", _), do: {:ok, Tools.Family.describe(id)}
+  def command(id, "diff", %{"child" => child}) when is_binary(child), do: Norn.diff(id, child)
+  def command(id, "diff", q) when not is_map_key(q, "child"), do: Norn.diff(id)
+
+  def command(id, "merge", %{"child" => child, "paths" => paths})
+      when is_binary(child) and is_list(paths),
+      do: Norn.merge(id, child, paths)
+
+  def command(id, "merge", %{"paths" => paths} = q)
+      when is_list(paths) and not is_map_key(q, "child"),
+      do: Norn.merge(id, paths)
+
+  def command(id, "checkpoint", %{"path" => path}) when is_binary(path),
+    do: Norn.checkpoint(id, path)
+
+  def command(id, "cancel", _), do: Norn.cancel(id)
+  def command(id, "close", _), do: Norn.close(id)
+
+  def command(id, choice, %{"request" => key}) when choice in ["allow", "deny"],
+    do: Norn.decide(id, key, if(choice == "allow", do: :allow, else: :deny))
+
+  def command(id, "submit", %{"prompt" => p} = q) when is_binary(p),
+    do: Norn.submit(id, p, skills: Map.get(q, "skills", []), files: Map.get(q, "files", []))
+
+  def command(_, _, _), do: {:error, :invalid_request}
+
+  defp note("notes", env, _), do: Memory.recall(env, "")
+
+  defp note("remember", env, %{"scope" => scope, "key" => key, "text" => text}),
+    do: Memory.save(scope, env, key, text)
+
+  defp note("forget", env, %{"scope" => scope, "key" => key}), do: Memory.forget(scope, env, key)
+  defp note(_, _, _), do: {:error, :invalid_request}
+
+  defp change(_, _, mode, _) when mode not in ~w(chat read agent isolated),
+    do: {:error, :invalid_mode}
+
+  defp change(_, _, _, dir) when not (is_nil(dir) or is_binary(dir)),
+    do: {:error, :invalid_request}
+
+  defp change(id, opts, mode, dir) do
+    env = opts[:environment]
+    current = env && Environment.info(env)
+    path = if dir, do: Path.expand(dir), else: current && current.root
+
+    cond do
+      mode == "chat" ->
+        set_mode(id, opts, mode)
+
+      !path ->
+        {:error, :workspace_required}
+
+      current && path == current.root && mode == "isolated" && current.backend == :local ->
+        isolate(id)
+
+      current && path == current.root ->
+        set_mode(id, opts, mode)
+
+      true ->
+        open_workspace(id, opts, path, mode)
+    end
+  end
+
+  defp isolate(id) do
+    with {:ok, child} <-
+           Norn.fork(id,
+             into: Tools.Family.destination("isolated"),
+             backend: :podman,
+             context: :empty
+           ) do
+      with {:ok, opts} <- Norn.settings(child),
+           {:ok, ^child} <- set_mode(child, opts, "isolated") do
+        {:ok, child}
+      else
+        err ->
+          Norn.close_environment(Norn.info(child).environment)
+          err
+      end
+    end
+  end
+
+  defp open_workspace(id, opts, path, mode) do
+    backend = if mode == "isolated", do: :podman, else: :local
+
+    with {:ok, env, created} <- workspace(path, backend) do
+      result =
+        if opts[:environment] do
+          # Never carry project instructions, host extensions or a transcript
+          # from an unrelated directory into a new workspace.
+          fresh =
+            opts
+            |> Keyword.merge(environment: env, managed_environment: true, tools: [])
+            |> Keyword.update!(:skills, &Skills.without_project/1)
+            |> Keyword.delete(:system)
+
+          with {:ok, grants} <- Access.configure(fresh, mode, opts[:memory]),
+               do: Norn.session(grants)
+        else
+          set_mode(id, Keyword.merge(opts, environment: env, managed_environment: true), mode)
+        end
+
+      if created and match?({:error, _}, result), do: Norn.close_environment(env)
+      result
+    end
+  end
+
+  defp workspace(path, backend) do
+    case Environment.open_or_create(path, backend) do
+      {:ok, env} ->
+        {:ok, env, true}
+
+      {:error, {:already_started, env}} ->
+        if Environment.info(env).backend == backend,
+          do: {:ok, env, false},
+          else: {:error, :backend_mismatch}
+
+      err ->
+        err
+    end
+  end
+
+  defp set_mode(id, opts, mode) do
+    with {:ok, grants} <- Access.configure(opts, mode, opts[:memory]), do: update(id, grants)
+  end
+
+  defp update(id, opts) do
+    with :ok <- Norn.permissions(id, opts), do: {:ok, id}
+  end
+end

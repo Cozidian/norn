@@ -1,4 +1,4 @@
-# Using Norn 0.6
+# Using Norn 0.7
 
 Build the local executable with `mix escript.build`. Use `./norn` in the checkout or put the executable on your PATH. You need Erlang/OTP 29 on the host. All commands also work through `mix norn` with Elixir 1.20.
 
@@ -61,10 +61,10 @@ id=$(./norn session new --name research --provider codex --model "$MODEL_ID")
 ./norn sessions
 ./norn watch "$id"
 ./norn ask --session "$id" "Which one should I try first?"
-./norn session attach "$id"
+./norn tui --session "$id"
 ```
 
-Use the same ID from another terminal. `attach` displays the transcript, follows a running turn and accepts new prompts. `/quit` leaves that client. `watch` follows a single run. `submit` returns the run ID immediately. If a turn is already running, the session reports `busy`. Use `./norn cancel "$id"` from another terminal to interrupt it.
+In a service session, Ctrl-D or /quit detaches the TUI. Reconnect with the same command to view completed turns and follow an active run. If an approval is pending, Norn displays it with the original request ID. Esc cancels the current run. A standalone invocation without a service session exits with its local runtime. For line input use `./norn session attach "$id"`. It displays the transcript, follows a running turn and accepts new prompts. `/quit` leaves that client. `watch` follows a single run. `submit` returns the run ID immediately. If a turn is already running, the session reports `busy`. Use `./norn cancel "$id"` from another terminal to interrupt it.
 
 ```sh
 ./norn session info "$id"
@@ -91,7 +91,40 @@ The default Linux runtime directory is `~/.local/share/norn/runtime`, subject to
 
 ### Client protocol
 
-Use a local stream socket. Send one UTF-8 JSON object followed by a newline per connection. Messages are limited to 8 MiB. A response can contain multiple `event` lines followed by a final `ok` or `error` line. The command dispatcher is in [server.ex](lib/norn/server.ex). A small Python client can list sessions.
+The runtime owns the session state. Clients send commands and display snapshots and events. The Elixir API supports both an embedded runtime and a same-user service.
+
+~~~elixir
+# Use :local for a session in this BEAM instance.
+endpoint = {:socket, Norn.Journal.root()}
+{:ok, snapshot} = Norn.Client.command(endpoint, id, "info")
+{:ok, subscription} = Norn.Client.submit(endpoint, id, %{
+  "prompt" => "Summarize this file",
+  "files" => ["draft.md"],
+  "skills" => []
+})
+# Receive {:norn, id, subscription, event} until {:finished, result}.
+# To leave early, call Norn.Client.detach(endpoint, id, subscription).
+~~~
+
+The socket and embedded clients use the same [command handlers](lib/norn/runtime.ex). An operation that changes the active session returns its ID. Use that ID for subsequent calls.
+
+| Operation | Request fields and result |
+|---|---|
+| info, sessions, children | Session snapshot with effective permissions, live conversations or direct forks |
+| permissions | Pass mode and optionally workspace. Returns the selected session ID. Changing directories starts a new conversation after the initial workspace grant. |
+| files | Workspace-relative choices for attachments |
+| memory, notes, remember, forget | Toggle recall with enabled, list notes, save scope/key/text or remove scope/key |
+| new_session, branch, fork | Supply provider and model for a fresh conversation, an optional turn for a branch or into for a directory copy |
+| diff, merge | Pass child from the parent or use the child as the session ID. Merge requires paths and the live parent's current write grants. |
+| submit, ask | Pass prompt and optional arrays of indexed skill names in skills and workspace-relative paths in files |
+| watch, allow, deny, cancel | Follow an active run, resolve a request by its ID or stop a run |
+
+On the CLI, repeat --skill NAME and --file PATH with ask or submit and --session ID. Selections apply to one turn. The service validates them before starting inference.
+
+Each streamed event carries a type and run ID. Events include selected skills and files, note counts, model progress, text deltas, tool starts and results, approvals and their resolution, usage and context compaction. The final response carries the answer or error. A late watcher gets a pending approval plus subsequent events. Earlier deltas are not replayed. Use the transcript and journal for prior activity.
+
+
+Use a local stream socket. Send one UTF-8 JSON object followed by a newline per connection. Messages are limited to 8 MiB. A response can contain multiple `event` lines followed by a final `ok` or `error` line. The socket transport is in [server.ex](lib/norn/server.ex). A small Python client can list sessions.
 
 ```python
 import json, os, socket

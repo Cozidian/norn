@@ -47,8 +47,10 @@ defmodule Norn.TUI.View do
         do: "  ·  " <> String.replace_prefix(s.root, System.user_home!() <> "/", "~/"),
         else: "  ·  @ to open here"
 
+    brand = if s.endpoint == :local, do: "◈ NORN", else: "◈ NORN · service"
+
     top = [
-      {:brand, split("◈ NORN   #{model}", stats, w)},
+      {:brand, split("#{brand}   #{model}", stats, w)},
       {:dim, s.access <> if(s.config[:memory], do: "  ·  Memory on", else: "") <> workspace},
       {:dim, rule(w)}
     ]

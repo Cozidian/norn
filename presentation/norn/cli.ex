@@ -4,6 +4,7 @@ defmodule Norn.CLI do
 
   @help """
   norn [tui] [--provider NAME] [--workspace DIR] [--write] [--approve]
+  norn tui --session ID
   norn ask [PROMPT] [--provider NAME --model ID] [--stream] [--image FILE]
   norn chat [--plain] [--profile NAME] [--workspace DIR] [--write] [--podman --shell]
   norn start | serve | status | stop
@@ -12,7 +13,7 @@ defmodule Norn.CLI do
   norn session open ID [--workspace DIR] [--write]
   norn session branch ID [--turn N] | session fork ID DIR [--podman]
   norn session diff ID | session merge ID FILE ...
-  norn ask --session ID [PROMPT] | submit --session ID [PROMPT]
+  norn ask --session ID [--skill NAME] [--file PATH] [PROMPT] | submit --session ID [PROMPT]
   norn watch ID | cancel ID | allow ID REQUEST | deny ID REQUEST
   norn logs ID [--follow] | stats ID | history [ID] | tools [--mcp SERVER.json]
   norn team PLAN.json
@@ -49,7 +50,7 @@ defmodule Norn.CLI do
     do: ProviderCLI.run(args)
 
   def run(["skills" | args]) do
-    with {:ok, flags, words} <- Options.parse(args),
+    with {:ok, flags, words} <- Norn.Arguments.parse(args),
          {:ok, flags} <- Options.config(flags),
          {:ok, skills} <- Norn.Skills.configure(flags) do
       case words do
@@ -67,7 +68,7 @@ defmodule Norn.CLI do
   end
 
   def run(["memory" | args]) do
-    with {:ok, flags, words} <- Options.parse(args),
+    with {:ok, flags, words} <- Norn.Arguments.parse(args),
          true <- Map.drop(flags, ["workspace"]) == %{},
          {:ok, env} <-
            if(flags["workspace"], do: Norn.environment(flags["workspace"]), else: {:ok, nil}) do
@@ -124,7 +125,7 @@ defmodule Norn.CLI do
     do: options(args, fn opts -> remote(%{op: "open", id: id, options: opts}) end)
 
   def run(["session", "branch", id | args]) do
-    case Options.parse(args) do
+    case Norn.Arguments.parse(args) do
       {:ok, opts, []} -> remote(%{op: "branch", id: id, name: opts["name"], turn: opts["turn"]})
       _ -> {:error, :invalid_options}
     end
@@ -178,10 +179,11 @@ defmodule Norn.CLI do
   end
 
   def run([cmd | args]) when cmd in ["ask", "run", "submit"] do
-    with {:ok, flags, words} <- Options.parse(args),
+    with {:ok, flags, words} <- Norn.Arguments.parse(args),
          {:ok, prompt} <- input(words) do
       cond do
-        flags["session"] && Map.keys(Map.drop(flags, ["session", "stream"])) != [] ->
+        flags["session"] &&
+            Map.keys(Map.drop(flags, ["session", "stream", "skill", "file"])) != [] ->
           {:error, "A running session already has its own configuration."}
 
         flags["session"] ->
@@ -189,10 +191,15 @@ defmodule Norn.CLI do
             %{
               op: if(cmd == "submit", do: "submit", else: "ask"),
               id: flags["session"],
-              prompt: prompt
+              prompt: prompt,
+              skills: Map.get(flags, "skill", []),
+              files: Map.get(flags, "file", [])
             },
             flags["stream"]
           )
+
+        flags["file"] ->
+          {:error, "Use --file with --session ID."}
 
         cmd == "submit" ->
           {:error, :session_required}
@@ -212,7 +219,7 @@ defmodule Norn.CLI do
   defp history, do: Path.join(Journal.root(), "history")
 
   defp options(args, fun) do
-    with {:ok, flags, rest} <- Options.parse(args),
+    with {:ok, flags, rest} <- Norn.Arguments.parse(args),
          true <- rest == [],
          {:ok, opts} <- Options.config(flags) do
       fun.(opts)
@@ -261,9 +268,9 @@ defmodule Norn.CLI do
       {:norn, ^id, ^run, {:approval, key, name, args}} ->
         decision =
           if match?({:ok, _}, :io.columns()) do
-            IO.write(:stderr, Norn.Tools.Host.approval(name, args, key))
+            IO.write(:stderr, Norn.Feedback.approval(name, args, key))
             line = IO.gets("")
-            Norn.Tools.Host.decision(name, key, if(is_binary(line), do: String.trim(line)))
+            Norn.Feedback.decision(name, key, if(is_binary(line), do: String.trim(line)))
           else
             :deny
           end

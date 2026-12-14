@@ -70,11 +70,10 @@ Matched instructions and guides can be sent to the selected provider. Use `--no-
 ./norn start
 id=$(./norn session new --name research --provider codex --model MODEL_ID)
 ./norn submit --session "$id" "Draft a five-point research plan"
-./norn watch "$id"
-./norn session attach "$id"
+./norn tui --session "$id"
 ```
 
-Reconnect using the same ID in another terminal. Use `./norn sessions` to list sessions and `./norn stop` to stop the service. On first access after a restart, Norn restores the transcript and marks unfinished work as interrupted. Regrant tools and workspaces explicitly.
+Use Ctrl-D to detach, then run the same `./norn tui --session "$id"` command in another terminal. The service keeps the session and pending approvals alive. Use `./norn session attach "$id"` for line input. Use `./norn sessions` to list sessions and `./norn stop` to stop the service. On first access after a restart, Norn restores the transcript and marks unfinished work as interrupted. Regrant tools and workspaces explicitly.
 
 **Local history is enabled by default.** Private journals can include prompts and file contents. Pass `--ephemeral` to a local `ask` or `chat` to skip storage. Read the [runtime guide](RUNTIME.md) for storage paths, session sharing, branches, permissions, MCP, profiles, budgets and multi-agent jobs.
 
@@ -125,7 +124,7 @@ To try an installed game skill, choose Directory and enter a path such as `~/Gam
 | `/switch ID` | Return to a conversation |
 | `/fork /new/path` | Copy the current conversation and workspace into a new environment |
 | `/save /outside/project/work.norn.json` | Save the completed conversation to a new file |
-| `/quit` | Exit this runtime |
+| `/quit` | Leave the terminal. A service session continues running. |
 
 Open a checkpoint with `mix norn --provider PROVIDER --model MODEL_ID --resume /outside/project/work.norn.json`. Supply the workspace and tool grants again. The checkpoint contains conversation data, including system instructions, tool arguments and file contents the model saw. **Keep checkpoints private and outside the workspace.** The next prompt sends that history to your chosen provider. Only open trusted checkpoints.
 
@@ -204,7 +203,7 @@ end
 
 Extensions are trusted Elixir code running on the host. Tools may also use typed JSON schemas. Use the [environment API](lib/norn/environment.ex) to route file operations to the selected backend.
 
-## Scope of 0.6
+## Scope of 0.7
 
 - Each session accepts one active prompt. Each environment serializes its operations. External editors and other runtimes can still change files.
 - Norn's model loop allows 12 model calls by default and up to 16 tools per response. The number of model calls is configurable with `max_steps:`. Codex manages its own loop. Inspect the actual results before relying on an answer.
@@ -213,10 +212,17 @@ Extensions are trusted Elixir code running on the host. Tools may also use typed
 - Use trusted local directories. The file tools reject absolute paths, parent traversal and symlink components. This cannot defend against another process racing to change a path. A local fork separates edits but shares host privileges.
 - The background runtime serves clients on a private Unix socket. All clients run within the same local user trust boundary.
 
+## Runtime and clients
+
+The OTP application in [lib/](lib) runs by itself. Sessions own permissions, approval requests, run state and merge checks. [Norn.Runtime](lib/norn/runtime.ex) handles commands for both local clients and the Unix socket service. [Norn.Client](lib/norn/client.ex) lets Elixir clients subscribe to either runtime. See the [client protocol](RUNTIME.md#client-protocol) for examples.
+
+The [presentation directory](presentation) contains the TUI, line terminal, CLI, Mix task and prompt formatting. CI compiles and tests the runtime without this directory. [Architecture tests](test/architecture_test.exs) also inspect compiled dependencies in the full build.
+
 ## Development
 
 ```sh
 mix format --check-formatted
+MIX_ENV=core mix test --warnings-as-errors
 mix compile --warnings-as-errors
 mix test --warnings-as-errors
 mix escript.build

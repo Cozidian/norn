@@ -1,6 +1,6 @@
 defmodule Norn.AccessTest do
   use ExUnit.Case
-  alias Norn.{Options, Memory, Tools}
+  alias Norn.{Options, Memory}
   @moduletag :tmp_dir
 
   defmodule Probe do
@@ -70,11 +70,10 @@ defmodule Norn.AccessTest do
     assert {:ok, "Created note"} =
              decide(id, "create_file", %{path: "note", content: "Yes"}, :allow)
 
-    assert Tools.Host.decision("bash", "key", "y") == :deny
-    assert Tools.Host.decision("bash", "key", "allow key") == :allow
     assert {:ok, "Error: :denied"} = decide(id, "bash", %{command: "touch denied"}, :deny)
     refute File.exists?(Path.join(c.root, "denied"))
     assert {:ok, "Yes\nexit status 0"} = decide(id, "bash", %{command: "cat note"}, :allow)
+    assert Norn.info(id).command_count == 1
     {:ok, read} = Norn.Access.configure(opts, "read", false)
     assert :ok = Norn.permissions(id, read)
     assert {:ok, "Error: :unknown_tool"} = TestModel.ask(id, "bash", %{command: "pwd"})
@@ -170,5 +169,53 @@ defmodule Norn.AccessTest do
     assert {:ok, "Error: :denied"} = TestModel.ask(id, "bash", %{command: "pwd"})
     assert {:ok, "Error: :denied"} = TestModel.ask(id, "memory_search", %{query: ""})
     refute_received {:norn, _, _, {:approval, _, _, _}}
+  end
+
+  test "only the direct writable parent can accept changes, including an explicit deny", c do
+    {id, _} = session(c.root, "agent", %{"policy" => %{"apply_patch" => "deny"}})
+    path = Path.join(c.tmp_dir, "child")
+    {:ok, child} = Norn.fork(id, into: path)
+    env = Norn.info(child).environment
+    on_exit(fn -> if Process.alive?(env), do: Norn.close_environment(env) end)
+    File.write!(Path.join(path, "added"), "new")
+    assert {:ok, [%{state: :created}]} = Norn.diff(id, child)
+    assert {:error, :parent_read_only} = Norn.merge(id, child, ["added"])
+    assert {:error, :parent_read_only} = Norn.merge(child, ["added"])
+    assert {:error, :denied} = Norn.Environment.changes(env, ["added"])
+    assert {:error, :not_a_child} = Norn.import_changes(id, child, env, ["added"])
+    refute File.exists?(Path.join(c.root, "added"))
+  end
+
+  test "a new session and memory changes use the actual fork grants", c do
+    previous = Application.get_env(:norn, :providers, %{})
+    Application.put_env(:norn, :providers, Map.put(previous, "probe", Probe))
+    on_exit(fn -> Application.put_env(:norn, :providers, previous) end)
+    {:ok, env} = Norn.environment(c.root)
+    on_exit(fn -> if Process.alive?(env), do: Norn.close_environment(env) end)
+
+    {:ok, id} =
+      Norn.session(model: Probe, mode: "agent", environment: env, store: Norn.Journal.store())
+
+    path = Path.join(c.tmp_dir, "fork")
+    {:ok, child} = Norn.fork(id, into: path)
+    fork = Norn.info(child).environment
+    on_exit(fn -> if Process.alive?(fork), do: Norn.close_environment(fork) end)
+    assert {:ok, ^child} = Norn.Runtime.command(child, "memory", %{"enabled" => true})
+    assert "memory_search" in Norn.info(child).tools
+    refute "bash" in Norn.info(child).tools
+
+    assert {:ok, other} =
+             Norn.Runtime.command(child, "new_session", %{
+               "provider" => "probe",
+               "model" => "test"
+             })
+
+    assert Norn.info(other).environment == fork
+    assert Norn.info(other).permissions == Norn.info(child).permissions
+    assert {:ok, ^other} = Norn.Runtime.command(other, "permissions", %{"mode" => "read"})
+    assert {:ok, ^other} = Norn.memory(other, false)
+    assert {:ok, ^other} = Norn.memory(other, true)
+    refute "create_file" in Norn.info(other).tools
+    assert Norn.info(other).permissions["memory_write"] == :deny
   end
 end

@@ -1,6 +1,6 @@
 defmodule Norn.SkillsTest do
   use ExUnit.Case, async: true
-  alias Norn.{Options, Skills}
+  alias Norn.Skills
   @moduletag :tmp_dir
 
   defmodule Probe do
@@ -159,7 +159,7 @@ defmodule Norn.SkillsTest do
   test "pinned names and paths can read listed guides but cannot traverse or use child symlinks",
        c do
     file = Path.join([Enum.at(c.dirs, 2), "desktop", "SKILL.md"])
-    {:ok, flags, []} = Options.parse(["--skill", "other", "--skill", file])
+    flags = %{"skill" => ["other", file]}
     {:ok, skills} = Skills.configure(Map.merge(c.flags, flags))
     assert skills.pinned == ["other", "desktop"]
     {:ok, id} = Norn.session(model: TestModel, skills: skills)
@@ -272,8 +272,6 @@ defmodule Norn.SkillsTest do
       Skills.configure(Map.merge(flags, %{"skills" => false, "skill" => "desktop"}))
 
     assert [%{name: "desktop"}] = Skills.select(explicit, "unrelated")
-    assert {:ok, flags, []} = Options.parse(["--no-skills"])
-    assert flags["skills"] == false
   end
 
   test "manual frontmatter, invalid manifests and missing guides are handled locally", c do

@@ -94,13 +94,7 @@ defmodule Norn.TUI.Input do
 
   defp decode(<<_, rest::binary>>, keys), do: decode(rest, keys)
 
-  # Strip terminal controls, including C1 and bidi overrides, before display.
-  def clean(text) do
-    text
-    |> String.replace_invalid()
-    |> String.replace("\t", "  ")
-    |> String.replace(~r/[\x00-\x09\x0B-\x1F\x7F-\x9F\x{202A}-\x{202E}\x{2066}-\x{2069}]/u, "")
-  end
+  defdelegate clean(text), to: Norn.Feedback
 
   # The cursor sits between the two strings. Move by grapheme, not byte.
   def edit({left, right}, :left) do

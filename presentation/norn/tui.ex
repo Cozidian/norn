@@ -8,21 +8,21 @@ defmodule Norn.TUI do
   end
 
   def start(flags) do
-    store = unless flags["ephemeral"], do: Path.join(Norn.Journal.root(), "history")
-
-    with true <- available?(),
-         {:ok, config, owned} <- Norn.Options.build(Map.put_new(flags, "stream", true), store) do
-      try do
-        setup =
-          !Enum.any?(~w(workspace share mode host_command mcp delegate resume image), &flags[&1])
-
-        raw(fn -> run(State.init(config, flags["resume"], setup)) end)
-      after
-        if owned && Process.alive?(owned), do: Norn.close_environment(owned)
-      end
+    if available?() do
+      with {:ok, state} <- init(flags), do: raw(fn -> run(state) end)
     else
-      false -> {:error, "The TUI needs a terminal. Use norn chat --plain or norn ask."}
-      error -> error
+      {:error, "The TUI needs a terminal. Use norn chat --plain or norn ask."}
+    end
+  end
+
+  defp init(%{"session" => id}), do: State.connect(id, Norn.Journal.root())
+
+  defp init(flags) do
+    with {:ok, config} <- Norn.Client.prepare(flags) do
+      setup =
+        !Enum.any?(~w(workspace share mode host_command mcp delegate resume image), &flags[&1])
+
+      {:ok, State.init(config, flags["resume"], setup)}
     end
   end
 

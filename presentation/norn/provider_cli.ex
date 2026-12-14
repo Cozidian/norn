@@ -43,7 +43,7 @@ defmodule Norn.ProviderCLI do
   def run(["login", "codex", "--device"]), do: codex_login(true)
 
   def run(["login", "google", "--oauth", file]) do
-    with :ok <- Norn.GoogleAuth.login(file) do
+    with :ok <- Norn.GoogleAuth.login(file, IO.stream()) do
       IO.puts("Set NORN_GOOGLE_PROJECT to the billing project ID to use Google OAuth.")
     end
   end
@@ -75,7 +75,7 @@ defmodule Norn.ProviderCLI do
     end
   end
 
-  def run(["logout", "google", "--oauth"]), do: Norn.GoogleAuth.logout()
+  def run(["logout", "google", "--oauth"]), do: Norn.GoogleAuth.logout(IO.stream())
 
   def run(["logout", provider])
       when provider in ["openai", "google", "anthropic", "openrouter"] do
@@ -226,6 +226,14 @@ defmodule Norn.ProviderCLI do
       "Codex returned no final answer. Check the model with norn models codex and your sign-in with norn providers."
 
   def error(:missing_model), do: "Select a model with norn tui or supply --model ID."
+  def error(:runtime_unavailable), do: "Runtime unavailable. Run norn start."
+
+  def error(:incompatible_service),
+    do: "Restart the older Norn service with norn stop and norn start after current runs finish."
+
+  def error(:parent_read_only), do: "Choose a writable parent to merge changes."
+  def error("parent_read_only"), do: error(:parent_read_only)
+  def error("cancelled"), do: "Cancelled"
   def error(:invalid_mode), do: "Choose chat, read, agent or isolated."
   def error(:incompatible_mode), do: "The selected tools conflict with this permission mode."
 

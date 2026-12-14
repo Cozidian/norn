@@ -1,0 +1,53 @@
+defmodule Norn.CLITest do
+  use ExUnit.Case
+  import ExUnit.CaptureIO
+  alias Norn.Journal
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: tmp} do
+    previous = Application.get_env(:norn, :providers, %{})
+    Application.put_env(:norn, :providers, %{"test" => TestModel})
+    on_exit(fn -> Application.put_env(:norn, :providers, previous) end)
+    %{root: Path.join(tmp, "runtime")}
+  end
+
+  test "flags preserve repeated choices and workspace-relative attachments" do
+    assert {:ok, flags, []} =
+             Norn.Arguments.parse(
+               ~w(--skill one --skill two --no-skills --host-command printf --host-command true --file docs/a --file b)
+             )
+
+    assert flags == %{
+             "skill" => ["one", "two"],
+             "skills" => false,
+             "host_command" => ["printf", "true"],
+             "file" => ["docs/a", "b"]
+           }
+  end
+
+  test "provider errors offer recovery steps" do
+    assert Norn.ProviderCLI.error(:invalid_scope) =~ "--use-existing"
+    assert Norn.ProviderCLI.error(:codex_model_unavailable) =~ "/model"
+  end
+
+  test "piped prompts preserve newlines and report a failed run", %{root: root} do
+    previous = System.get_env("NORN_HOME")
+    System.put_env("NORN_HOME", root)
+
+    on_exit(fn ->
+      if previous, do: System.put_env("NORN_HOME", previous), else: System.delete_env("NORN_HOME")
+    end)
+
+    assert capture_io("first\nsecond\n", fn ->
+             assert :ok = Norn.CLI.run(~w(ask --provider test --model offline))
+           end) == "first\nsecond\n"
+
+    [id] = Journal.list(Path.join(root, "history"))
+
+    assert {:ok, %{history: [%{content: "first\nsecond"}, _]}} =
+             Journal.restore(Path.join(root, "history"), id)
+
+    assert {:error, :context_limit} =
+             Norn.CLI.run(~w(ask --provider test --model offline --context-bytes 1 test))
+  end
+end

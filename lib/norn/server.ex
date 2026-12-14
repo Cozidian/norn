@@ -3,7 +3,7 @@ defmodule Norn.Server do
   Same-user Unix socket service. One newline-delimited JSON request per connection.
   The listener owns no session. A dropped client never owns or cancels a run.
   """
-  alias Norn.Journal
+  alias Norn.{Journal, Protocol, Runtime}
 
   @options [
     :binary,
@@ -94,24 +94,30 @@ defmodule Norn.Server do
     try do
       with {:ok, line} <- :gen_tcp.recv(sock, 0, 10_000),
            {:ok, %{"op" => op} = q} <- JSON.decode(line) do
-        result = dispatch(q, store, fn event -> send_line(sock, %{event: event}) end)
+        if op in ["watch", "ask"], do: :inet.setopts(sock, active: :once)
+
+        result =
+          dispatch(q, store, fn event ->
+            if send_line(sock, %{event: event}) != :ok, do: throw(:disconnected)
+          end)
 
         reply =
           case result do
             {:ok, value} -> %{ok: value}
             :ok -> %{ok: true}
-            {:error, reason} -> %{error: Norn.ProviderCLI.error(reason)}
+            {:error, reason} -> %{error: Protocol.error(reason)}
           end
 
         send_line(sock, reply)
         if op == "stop", do: send(parent, :stop)
       else
-        _ -> send_line(sock, %{error: "Invalid request"})
+        _ -> send_line(sock, %{error: "invalid_request"})
       end
     rescue
-      _ -> send_line(sock, %{error: "Invalid request or session unavailable"})
+      _ -> send_line(sock, %{error: "invalid_request"})
     catch
-      :exit, _ -> send_line(sock, %{error: "Session unavailable"})
+      :throw, :disconnected -> :ok
+      :exit, _ -> send_line(sock, %{error: "session_unavailable"})
     after
       :gen_tcp.close(sock)
     end
@@ -127,7 +133,7 @@ defmodule Norn.Server do
         :gen_tcp.close(sock)
       end
     else
-      {:error, _} -> {:error, "Runtime unavailable. Run norn start."}
+      {:error, _} -> {:error, :runtime_unavailable}
     end
   end
 
@@ -228,81 +234,63 @@ defmodule Norn.Server do
     end
   end
 
-  defp action(%{"op" => "info"}, id, _) do
-    info = Norn.info(id)
-    env = if info.environment, do: Norn.Environment.info(info.environment)
-
-    {:ok,
-     info |> Map.drop([:last]) |> Map.put(:environment, env) |> Map.put(:error, reason(info.last))}
+  defp action(%{"op" => "ask"} = q, id, emit) do
+    with {:ok, _} <- Norn.attach(id),
+         {:ok, run} <- Runtime.command(id, "submit", q),
+         do: watch(id, run, emit)
   end
 
-  defp action(%{"op" => "cancel"}, id, _), do: Norn.cancel(id)
-
-  defp action(%{"op" => "close"}, id, _), do: Norn.close(id)
-
-  defp action(%{"op" => "branch"} = q, id, _) do
-    opts = if q["turn"], do: [turn: q["turn"]], else: []
-    Norn.branch(id, Keyword.put(opts, :name, q["name"]))
-  end
-
-  defp action(%{"op" => "fork", "into" => path} = q, id, _) do
-    Norn.fork(id, if(q["podman"], do: [into: path, backend: :podman], else: [into: path]))
-  end
-
-  defp action(%{"op" => "diff"}, id, _), do: Norn.diff(id)
-  defp action(%{"op" => "merge", "paths" => paths}, id, _), do: Norn.merge(id, paths)
-
-  defp action(%{"op" => choice, "request" => key}, id, _) when choice in ["allow", "deny"],
-    do: Norn.decide(id, key, if(choice == "allow", do: :allow, else: :deny))
-
-  defp action(%{"op" => "submit", "prompt" => p}, id, _) when is_binary(p), do: Norn.submit(id, p)
-
-  defp action(%{"op" => "ask", "prompt" => p}, id, emit) when is_binary(p) do
-    with {:ok, _} <- Norn.attach(id), {:ok, run} <- Norn.submit(id, p), do: watch(id, run, emit)
-  end
-
-  defp action(%{"op" => "watch"}, id, emit) do
+  defp action(%{"op" => "watch"} = q, id, emit) do
     case Norn.attach(id) do
-      {:ok, %{active: %{id: run}}} -> watch(id, run, emit)
-      {:ok, %{last: last}} -> last || {:ok, ""}
-      err -> err
+      {:ok, %{active: %{id: run}, approval: approval}} ->
+        if q["run"] && q["run"] != run do
+          {:error, :stale_run}
+        else
+          if approval do
+            emit.(wire(run, {:approval, approval.id, approval.name, approval.arguments}))
+          end
+
+          watch(id, run, emit)
+        end
+
+      {:ok, %{last: last}} ->
+        last || {:ok, ""}
+
+      err ->
+        err
     end
   end
 
-  defp action(_, _, _), do: {:error, :invalid_request}
+  defp action(%{"op" => op} = q, id, _), do: Runtime.command(id, op, q)
+
+  defp wire(run, event), do: Map.put(Protocol.event(event), :run, run)
 
   defp watch(id, run, emit) do
     receive do
       {:norn, ^id, ^run, {:finished, result}} ->
         result
 
-      {:norn, ^id, ^run, {:delta, text}} ->
-        emit.(%{delta: text})
-        watch(id, run, emit)
-
-      {:norn, ^id, ^run, {:approval, key, name, args}} ->
-        emit.(%{request: key, name: name, arguments: args})
-        watch(id, run, emit)
-
-      {:norn, ^id, ^run, {:tool_started, name, _}} ->
-        emit.(%{tool: name})
+      {:norn, ^id, ^run, event} ->
+        emit.(wire(run, event))
         watch(id, run, emit)
 
       {:norn, ^id, nil, :closed} ->
         {:error, :session_closed}
 
-      _ ->
-        watch(id, run, emit)
+      {:tcp_closed, _} ->
+        {:error, :disconnected}
+
+      {:tcp_error, _, _} ->
+        {:error, :disconnected}
+
+      {:tcp, _, _} ->
+        {:error, :invalid_request}
     after
       2000 ->
         case Norn.info(id) do
           %{active: %{id: ^run}} -> watch(id, run, emit)
-          %{last: result} -> result || {:error, :interrupted}
           _ -> {:error, :interrupted}
         end
     end
   end
-
-  defp reason({:error, r}), do: Norn.ProviderCLI.error(r)
-  defp reason(_), do: nil
 end

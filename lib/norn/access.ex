@@ -4,6 +4,57 @@ defmodule Norn.Access do
   @modes ~w(chat read agent isolated)
   @always_ask ~w(bash run_host_command memory_write memory_forget create_environment)
   @writes ~w(create_file apply_patch replace_text create_document copy_skill_asset)
+
+  def permissions(config) do
+    Map.new(config.catalog, fn {name, _} -> {name, action(config, name)} end)
+  end
+
+  # Update only the memory capabilities under the session lock. Never
+  # rebuild other grants from a stale snapshot after another client changes mode.
+  def memory(%{store: nil}, _), do: {:error, :ephemeral_memory}
+  def memory(%{mode: "chat"}, _), do: {:error, :chat_has_no_tools}
+
+  def memory(config, enabled) do
+    base = Map.reject(config.catalog, fn {_, {mod, _}} -> mod == Tools.Memory end)
+    {:ok, extra} = Norn.Tool.catalog(if(enabled, do: [Tools.Memory], else: []))
+
+    if Enum.all?(Map.keys(extra), &(not Map.has_key?(base, &1))) do
+      {:ok, %{config | catalog: Map.merge(base, extra), memory: enabled}}
+    else
+      {:error, :duplicate_tool}
+    end
+  end
+
+  def writable?(config) do
+    config.mode not in ["chat", "read"] and is_pid(config.environment) and
+      Enum.all?(["create_file", "apply_patch"], fn name ->
+        match?({Tools.Write, _}, config.catalog[name]) and action(config, name) != :deny
+      end)
+  end
+
+  # Derive follow-up sessions from effective grants, never a cached client
+  # configuration. In particular a fork has already lost host and MCP grants.
+  def settings(config, history) do
+    [
+      model: config.model,
+      environment: config.environment,
+      tools: config.catalog |> Map.values() |> Enum.map(&elem(&1, 0)) |> Enum.uniq(),
+      mode: config.mode,
+      memory: config.memory,
+      policy: config.policy,
+      skills: config.skills,
+      stream: config.stream,
+      store: config.store,
+      managed_environment: config.managed_environment,
+      system: Enum.find_value(history, fn m -> if m.role == :system, do: m.content end),
+      max_steps: config.max_steps,
+      timeout: config.limits.timeout,
+      context_bytes: config.limits.context,
+      max_tokens: config.limits.tokens,
+      max_cost: config.limits.cost
+    ]
+  end
+
   def defaults(opts) do
     # An explicit SDK tool list can narrow a mode. Never recreate a host
     # grant stripped from a fork when starting a new chat in that fork.

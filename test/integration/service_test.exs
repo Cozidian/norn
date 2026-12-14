@@ -1,6 +1,5 @@
 defmodule Norn.ServiceTest do
   use ExUnit.Case, async: false
-  import ExUnit.CaptureIO
   alias Norn.{Server, Journal}
 
   defmodule Streaming do
@@ -158,27 +157,134 @@ defmodule Norn.ServiceTest do
     stop(root, task)
   end
 
-  test "piped prompts preserve newlines and report a failed run", %{root: root} do
-    previous = System.get_env("NORN_HOME")
-    System.put_env("NORN_HOME", root)
-
-    on_exit(fn ->
-      if previous, do: System.put_env("NORN_HOME", previous), else: System.delete_env("NORN_HOME")
-    end)
-
-    assert capture_io("first\nsecond\n", fn ->
-             assert :ok = Norn.CLI.run(~w(ask --provider test --model offline))
-           end) == "first\nsecond\n"
-
-    [id] = Journal.list(Path.join(root, "history"))
-
-    assert {:ok, %{history: [%{content: "first\nsecond"}, _]}} =
-             Journal.restore(Path.join(root, "history"), id)
-
-    assert {:error, :context_limit} =
-             Norn.CLI.run(~w(ask --provider test --model offline --context-bytes 1 test))
-
+  test "per-turn files, skills and full tool events survive the wire", %{root: root} do
     task = start(root)
+    dir = Path.join(root, "docs")
+    File.mkdir!(dir)
+    File.write!(Path.join(dir, "memo.md"), "sample text")
+    skills = Path.join(root, "skills")
+    File.mkdir_p!(Path.join(skills, "manual"))
+
+    File.write!(Path.join([skills, "manual", "SKILL.md"]), """
+    ---
+    name: manual
+    description: Example
+    disable-model-invocation: true
+    ---
+    Use this skill.
+    """)
+
+    opts = %{
+      provider: "test",
+      model: "offline",
+      workspace: dir,
+      mode: "agent",
+      skill_dirs: [skills]
+    }
+
+    {:ok, id} = Server.request(%{op: "new", options: opts}, root)
+    query = %{op: "ask", id: id, prompt: "inspect", files: ["memo.md"], skills: ["manual"]}
+    assert {:ok, echoed} = Server.request(query, root, &send(self(), &1))
+    assert echoed =~ "sample text"
+
+    assert_received %{
+      "type" => "skills_selected",
+      "skills" => [%{"name" => "manual"}],
+      "run" => run
+    }
+
+    assert_received %{"type" => "files_selected", "paths" => ["memo.md"], "run" => ^run}
+    assert {:error, "unknown_skill"} = Server.request(%{query | skills: ["unknown"]}, root)
+
+    assert {:error, "invalid_attachments"} =
+             Server.request(%{query | op: "submit", files: "bad"}, root)
+
+    assert {:ok, "inspect"} = Server.request(%{op: "ask", id: id, prompt: "inspect"}, root)
+    read = "call:" <> JSON.encode!(["read_file", %{path: "memo.md"}])
+
+    assert {:ok, "sample text"} =
+             Server.request(%{op: "ask", id: id, prompt: read}, root, &send(self(), &1))
+
+    assert_received %{
+      "type" => "tool_started",
+      "tool" => "read_file",
+      "arguments" => %{"path" => "memo.md"}
+    }
+
+    assert_received %{
+      "type" => "tool_finished",
+      "name" => "read_file",
+      "ok" => true,
+      "output" => "sample text"
+    }
+
+    stop(root, task)
+  end
+
+  test "a disconnected client can recover the same approval and finish a run", %{root: root} do
+    task = start(root)
+    endpoint = {:socket, root}
+    opts = %{provider: "test", model: "offline", skills: false}
+    {:ok, id} = Server.request(%{op: "new", options: opts}, root)
+    dir = Path.join(root, "project")
+
+    assert {:ok, ^id} =
+             Norn.Client.command(endpoint, id, "permissions", %{
+               "workspace" => dir,
+               "mode" => "agent"
+             })
+
+    prompt = "call:" <> JSON.encode!(["create_file", %{path: "sample", content: "hello"}])
+    {:ok, sub} = Norn.Client.submit(endpoint, id, %{"prompt" => prompt})
+    assert_receive {:norn, ^id, ^sub, {:approval, key, "create_file", _}}, 2000
+    Norn.Client.detach(endpoint, id, sub)
+
+    {:ok, %{active: %{id: run}, approval: %{id: ^key}}} =
+      Norn.Client.command(endpoint, id, "info")
+
+    {:ok, client} = Norn.Client.watch(endpoint, id, run)
+    assert_receive {:norn, ^id, ^client, {:approval, ^key, "create_file", _}}, 2000
+    assert :ok = Norn.Client.command(endpoint, id, "allow", %{"request" => key})
+    assert_receive {:norn, ^id, ^client, {:approval_resolved, ^key, _}}, 2000
+
+    assert_receive {:norn, ^id, ^client,
+                    {:tool_finished, "create_file", {:ok, "Created sample"}}},
+                   2000
+
+    assert_receive {:norn, ^id, ^client, {:finished, {:ok, "Created sample"}}}, 2000
+    assert File.read!(Path.join(dir, "sample")) == "hello"
+
+    assert {:error, "stale_request"} =
+             Norn.Client.command(endpoint, id, "allow", %{"request" => key})
+
+    stop(root, task)
+  end
+
+  test "SDK and socket imports honor the parent even after a downgrade", %{root: root} do
+    task = start(root)
+    dir = Path.join(root, "work")
+    fork = Path.join(root, "alternative")
+    File.mkdir!(dir)
+    opts = %{provider: "test", model: "offline", workspace: dir, mode: "agent", skills: false}
+    {:ok, parent} = Server.request(%{op: "new", options: opts}, root)
+    {:ok, other} = Norn.branch(parent)
+    {:ok, child} = Server.request(%{op: "fork", id: parent, into: fork}, root)
+    File.write!(Path.join(fork, "note"), "example")
+    assert {:ok, [%{"id" => ^child}]} = Server.request(%{op: "children", id: parent}, root)
+    assert {:ok, ^parent} = Server.request(%{op: "permissions", id: parent, mode: "read"}, root)
+    assert {:error, :not_a_child} = Norn.merge(other, child, ["note"])
+    assert {:error, :parent_read_only} = Norn.merge(child, ["note"])
+
+    assert {:error, "parent_read_only"} =
+             Server.request(%{op: "merge", id: child, paths: ["note"]}, root)
+
+    refute File.exists?(Path.join(dir, "note"))
+    assert {:ok, ^parent} = Norn.Runtime.command(parent, "permissions", %{"mode" => "agent"})
+
+    assert {:ok, ["note"]} =
+             Server.request(%{op: "merge", id: parent, child: child, paths: ["note"]}, root)
+
+    assert File.read!(Path.join(dir, "note")) == "example"
     stop(root, task)
   end
 end

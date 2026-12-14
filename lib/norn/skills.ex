@@ -173,6 +173,12 @@ defmodule Norn.Skills do
 
   def list(s), do: s.entries |> Map.values() |> Enum.sort_by(& &1.name)
 
+  # A client needs names and matching metadata, never local skill paths or bodies.
+  def index(s) do
+    entries = for e <- list(s), do: Map.take(e, [:name, :description, :scope, :manual])
+    %{entries: entries, pinned: s.pinned, automatic: s.automatic}
+  end
+
   defp words(s) do
     s
     |> String.downcase()

@@ -2,15 +2,18 @@ defmodule Norn.GoogleAuth do
   @moduledoc "Optional Google OAuth via gcloud with a separate application-default credentials directory."
   @scopes "https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/generative-language.retriever"
 
-  def login(file) do
-    interactive(["login", "--client-id-file=" <> Path.expand(file), "--scopes=" <> @scopes])
+  def login(file, output \\ "") do
+    interactive(
+      ["login", "--client-id-file=" <> Path.expand(file), "--scopes=" <> @scopes],
+      output
+    )
   end
 
-  def logout, do: interactive(["revoke", "--quiet"])
+  def logout(output \\ ""), do: interactive(["revoke", "--quiet"], output)
 
-  defp interactive(args) do
+  defp interactive(args, output) do
     with {:ok, cmd, env} <- configuration() do
-      case System.cmd(cmd, ["auth", "application-default" | args], env: env, into: IO.stream()) do
+      case System.cmd(cmd, ["auth", "application-default" | args], env: env, into: output) do
         {_, 0} -> :ok
         _ -> {:error, :google_auth_failed}
       end

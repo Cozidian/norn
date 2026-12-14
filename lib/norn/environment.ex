@@ -43,8 +43,9 @@ defmodule Norn.Environment do
     do: GenServer.call(pid, {:execute, operation, args}, :infinity)
 
   def snapshot(pid, path), do: GenServer.call(pid, {:snapshot, Path.expand(path)}, :infinity)
-  def track(pid, parent), do: GenServer.call(pid, {:track, parent}, :infinity)
+  def track(pid, parent, owner), do: GenServer.call(pid, {:track, parent, owner}, :infinity)
   def changes(pid, paths), do: GenServer.call(pid, {:changes, paths}, :infinity)
+
   @doc false
   def lease(pid), do: GenServer.call(pid, :lease, :infinity)
   def close(pid), do: GenServer.stop(pid)
@@ -66,11 +67,14 @@ defmodule Norn.Environment do
 
   def handle_call(:info, _from, state), do: {:reply, Map.take(state, [:root, :backend]), state}
 
-  def handle_call({:track, parent}, _, s) do
-    {:reply, :ok, Map.put(s, :fork, {parent, Norn.Changes.baseline(s.root)})}
+  def handle_call({:track, _, _}, _, %{fork: _} = s), do: {:reply, {:error, :already_tracked}, s}
+
+  def handle_call({:track, parent, owner}, _, s) do
+    {:reply, :ok, Map.put(s, :fork, {parent, owner, Norn.Changes.baseline(s.root)})}
   end
 
-  def handle_call({:changes, paths}, _, %{fork: {parent, base}} = s) do
+  def handle_call({:changes, paths}, {caller, _}, %{fork: {parent, owner, base}} = s)
+      when caller == owner or paths == :all do
     result =
       try do
         GenServer.call(parent, {:compare, s.root, base, paths}, :infinity)
@@ -81,13 +85,14 @@ defmodule Norn.Environment do
     case result do
       {:ok, updated} when is_list(paths) ->
         refreshed = Norn.Changes.refresh(base, s.root, updated)
-        {:reply, result, %{s | fork: {parent, refreshed}}}
+        {:reply, result, %{s | fork: {parent, owner, refreshed}}}
 
       _ ->
         {:reply, result, s}
     end
   end
 
+  def handle_call({:changes, _}, _, %{fork: _} = s), do: {:reply, {:error, :denied}, s}
   def handle_call({:changes, _}, _, s), do: {:reply, {:error, :not_forked}, s}
 
   def handle_call({:compare, child, base, paths}, _, s),

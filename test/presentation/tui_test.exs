@@ -17,7 +17,11 @@ defmodule Norn.TUITest do
   setup %{tmp_dir: dir} do
     previous = Application.get_env(:norn, :providers, %{})
     Application.put_env(:norn, :providers, Map.put(previous, "test-tui", Fake))
-    on_exit(fn -> Application.put_env(:norn, :providers, previous) end)
+
+    on_exit(fn ->
+      Application.put_env(:norn, :providers, previous)
+      for id <- Norn.sessions(), do: Norn.close(id)
+    end)
 
     skill = Path.join(dir, "tabletop")
     File.mkdir!(skill)
@@ -149,7 +153,11 @@ defmodule Norn.TUITest do
     end
 
     File.ln_s!("folder", Path.join(c.tmp_dir, "link"))
-    assert Menu.files(c.tmp_dir).rows == [{"folder/with spaces", ""}, {"tabletop/SKILL.md", ""}]
+    {:ok, env} = Norn.environment(c.tmp_dir)
+    on_exit(fn -> Norn.close_environment(env) end)
+    {:ok, id} = Norn.session(model: TestModel, environment: env, mode: "read")
+    {:ok, paths} = Norn.Runtime.command(id, "files")
+    assert Menu.files(paths).rows == [{"folder/with spaces", ""}, {"tabletop/SKILL.md", ""}]
   end
 
   test "opening files needs consent without a workspace and literal @@ cancels discovery", c do
@@ -166,6 +174,17 @@ defmodule Norn.TUITest do
     assert s.draft == {"@", ""}
     assert is_nil(s.job) and is_nil(s.menu)
     State.key(s, :quit)
+  end
+
+  test "command approvals require the exact ticket and edit previews strip controls" do
+    for name <- ["bash", "run_host_command"] do
+      assert Norn.Feedback.decision(name, "key", "y") == :deny
+      assert Norn.Feedback.decision(name, "key", "allow another") == :deny
+      assert Norn.Feedback.decision(name, "key", "allow key") == :allow
+    end
+
+    args = %{"path" => "example", "content" => "\e[2Jexample"}
+    refute Norn.Feedback.approval("create_file", args, "key") =~ "\e"
   end
 
   test "pending permissions never accept a short approval for host commands", c do
@@ -196,5 +215,22 @@ defmodule Norn.TUITest do
     assert render(s, {80, 24}) =~ "Hei"
     assert length(elem(View.frame(s, {10, 5}, 0, true), 0)) == 5
     State.key(s, :quit)
+  end
+
+  test "a denied Bash grant is visible and quit only detaches", c do
+    {:ok, env} = Norn.environment(c.tmp_dir)
+    on_exit(fn -> Norn.close_environment(env) end)
+
+    {:ok, config} =
+      c.config
+      |> Keyword.merge(environment: env, policy: %{"bash" => :deny})
+      |> Norn.Access.configure("agent", false)
+
+    s = State.init(config, nil) |> loaded() |> keys("\r")
+    assert s.access =~ "no Bash"
+    refute s.access =~ "+ Bash"
+    id = s.id
+    :quit = State.key(s, :quit)
+    assert %{id: ^id, mode: "agent"} = Norn.info(id)
   end
 end

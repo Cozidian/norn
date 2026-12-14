@@ -23,7 +23,7 @@ defmodule Norn.TUI.Menu do
     {"save", "Save conversation to FILE"},
     {"usage", "Token counts, costs and limits"},
     {"help", "Show keyboard shortcuts"},
-    {"quit", "Exit Norn"}
+    {"quit", "Leave terminal · service sessions continue"}
   ]
 
   @providers %{
@@ -90,26 +90,14 @@ defmodule Norn.TUI.Menu do
     new(:skills, "Skills · next turn", rows)
   end
 
-  def files(root) do
+  def files(paths), do: new(:files, "Workspace files · UTF-8 text", Enum.map(paths, &{&1, ""}))
+
+  def sessions(items, current) do
     rows =
-      root
-      |> Norn.Workspace.paths(skip: ~w(node_modules _build deps .venv .cache))
-      |> Stream.reject(&String.match?(&1, ~r/[\p{Cc}\p{Cf}]/u))
-      |> Enum.take(5_000)
-      |> Enum.sort()
-      |> Enum.map(&{&1, ""})
-
-    new(:files, "Workspace files · UTF-8 text", rows)
-  end
-
-  def sessions(ids, current) do
-    rows =
-      for id <- ids, %{selection: s, history: h} <- [Norn.info(id)] do
-        count = Enum.count(h, &(&1.role == :user))
-
-        {id,
-         "#{s.provider} / #{s.model} · #{count} turns" <>
-           if(id == current, do: " · current", else: "")}
+      for item <- items do
+        {item.id,
+         "#{item.provider} / #{item.model} · #{item.turns} turns" <>
+           if(item.id == current, do: " · current", else: "")}
       end
 
     new(:sessions, "Conversations", rows)

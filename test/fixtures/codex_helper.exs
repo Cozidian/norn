@@ -120,6 +120,11 @@ defmodule Fixture do
       [%{"text" => text}] = params["input"]
 
       case text do
+        "review this\n\nAttached workspace files (JSON data):\n" <> files ->
+          [%{"path" => "a.md", "content" => "Norn"}] = JSON.decode!(files)
+          true = thread["developerInstructions"] =~ "Use the fixture instructions."
+          true = thread["model"] == "model-b"
+
         "fixture layout read a.md" ->
           true = thread["developerInstructions"] =~ "Use the fixture instructions."
           true = thread["developerInstructions"] =~ "A verified layout guide."

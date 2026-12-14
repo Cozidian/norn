@@ -43,7 +43,6 @@ defmodule Norn.CodexTest do
     assert :ok = Codex.use_existing(existing)
     assert {:error, :invalid_scope} = Codex.login(false, fn _ -> :ok end, opts(dir, "scope"))
     assert :cli = CodexRPC.profile(existing)
-    assert Norn.ProviderCLI.error(:invalid_scope) =~ "--use-existing"
     assert :ok = Codex.login(true, fn _ -> :ok end, opts(dir))
     assert :dedicated = CodexRPC.profile(existing)
   end
@@ -80,6 +79,5 @@ defmodule Norn.CodexTest do
     {:ok, id} = Norn.session(model: {Codex, opts(dir, "bad-model")})
     on_exit(fn -> Norn.close(id) end)
     assert {:error, :codex_model_unavailable} = Norn.prompt(id, "task")
-    assert Norn.ProviderCLI.error(:codex_model_unavailable) =~ "/model"
   end
 end

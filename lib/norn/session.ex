@@ -20,6 +20,7 @@ defmodule Norn.Session do
       history: history,
       env_ref: if(config.environment, do: Process.monitor(config.environment)),
       run: nil,
+      command_count: 0,
       approval: nil,
       observers: %{},
       usage: (recovered && recovered.usage) || Norn.Usage.new(),
@@ -59,17 +60,42 @@ defmodule Norn.Session do
   @impl true
   def handle_call(:info, _, s), do: {:reply, snapshot(s), s}
 
-  def handle_call({:permissions, env, mode, memory, catalog}, _, s) do
+  def handle_call(:settings, _, %{run: nil} = s),
+    do: {:reply, {:ok, Norn.Access.settings(s.config, s.history)}, s}
+
+  def handle_call(:settings, _, s), do: {:reply, {:error, :busy}, s}
+
+  def handle_call({:memory, _}, _, %{run: run} = s) when not is_nil(run),
+    do: {:reply, {:error, :busy}, s}
+
+  def handle_call({:memory, enabled}, _, s) do
+    case Norn.Access.memory(s.config, enabled) do
+      {:ok, config} -> {:reply, {:ok, s.id}, %{s | config: config}}
+      err -> {:reply, err, s}
+    end
+  end
+
+  def handle_call({:permissions, env, mode, memory, catalog, managed}, _, s) do
     cond do
       s.run != nil ->
         {:reply, {:error, :busy}, s}
 
-      s.config.environment != env and
-          (s.config.environment != nil or s.config.managed_environment == true) ->
+      s.config.environment != env and s.config.environment != nil ->
         {:reply, {:error, :different_workspace}, s}
 
       true ->
-        config = %{s.config | mode: mode, catalog: catalog, memory: memory, environment: env}
+        managed = s.config.managed_environment || (s.env_ref == nil and managed == true)
+        if managed && env && !s.env_ref, do: :ok = Norn.Environment.lease(env)
+
+        config = %{
+          s.config
+          | mode: mode,
+            catalog: catalog,
+            memory: memory,
+            environment: env,
+            managed_environment: managed
+        }
+
         monitor = s.env_ref || if(env, do: Process.monitor(env))
         {:reply, :ok, %{s | config: config, env_ref: monitor}}
     end
@@ -89,6 +115,44 @@ defmodule Norn.Session do
   def handle_call(:branch, _, %{run: nil} = s), do: {:reply, {:ok, s.config, s.history}, s}
   def handle_call(:branch, _, s), do: {:reply, {:error, :busy}, s}
 
+  # Calls travel from child to ancestor only. Serialize the import with both
+  # sessions, so a permission downgrade cannot race a write to the parent.
+  def handle_call({:changes, expected, paths}, _, s) do
+    origin = s.config.origin
+    env = s.config.environment
+
+    result =
+      cond do
+        expected != nil and origin != expected -> {:error, :not_a_child}
+        s.run -> {:error, :busy}
+        !env -> {:error, :no_environment}
+        !origin -> {:error, :not_forked}
+        paths == :all -> Norn.Environment.changes(env, paths)
+        true -> Norn.import_changes(origin, s.id, env, paths)
+      end
+
+    {:reply, result, s}
+  end
+
+  def handle_call({:import, child, child_env, paths}, {caller, _}, s) do
+    result =
+      cond do
+        Registry.lookup(Norn.Registry, {:offspring, s.id, child}) != [{caller, nil}] ->
+          {:error, :not_a_child}
+
+        s.run ->
+          {:error, :busy}
+
+        !Norn.Access.writable?(s.config) ->
+          {:error, :parent_read_only}
+
+        true ->
+          Norn.Environment.changes(child_env, paths)
+      end
+
+    {:reply, result, s}
+  end
+
   # An approved create_environment tool runs inside this session's own
   # task. Other clients must still wait for the current turn to finish.
   def handle_call({:fork, _}, {pid, _}, %{run: %{task: task}} = s) when task.pid != pid,
@@ -102,7 +166,7 @@ defmodule Norn.Session do
 
     result =
       with :ok <- Norn.Environment.snapshot(env, path),
-           do: {:ok, s.config, s.history, Norn.Environment.info(env).backend}
+           do: {:ok, s.config, s.history, Norn.Environment.info(env).backend, self()}
 
     {:reply, result, s}
   end
@@ -112,6 +176,7 @@ defmodule Norn.Session do
 
   def handle_call({:decision, key, choice}, _, %{approval: %{id: key} = a} = s) do
     record(s, "permission", %{name: a.name, request: key, action: choice})
+    notify(s, {:approval_resolved, key, choice})
     GenServer.reply(a.from, choice)
     {:reply, :ok, %{s | approval: nil}}
   end
@@ -182,7 +247,7 @@ defmodule Norn.Session do
       start: System.monotonic_time(:millisecond)
     }
 
-    state = %{s | run: run}
+    state = %{s | run: run, command_count: 0}
     record(state, "started", %{prompt: text})
 
     task =
@@ -204,6 +269,15 @@ defmodule Norn.Session do
   end
 
   defp publish(s, event) do
+    s =
+      case event do
+        {:tool_started, name, _} when name in ["bash", "run_command", "run_host_command"] ->
+          %{s | command_count: s.command_count + 1}
+
+        _ ->
+          s
+      end
+
     state =
       case Journal.metric(event) do
         nil ->
@@ -314,11 +388,13 @@ defmodule Norn.Session do
       origin: s.config.origin,
       mode: s.config.mode,
       memory: s.config.memory,
-      permissions:
-        Map.new(s.config.catalog, fn {name, _} -> {name, Norn.Access.action(s.config, name)} end),
+      permissions: Norn.Access.permissions(s.config),
+      persistent: not is_nil(s.config.store),
+      skill_index: Norn.Skills.index(s.config.skills),
       environment: s.config.environment,
       selection: Norn.Providers.describe(s.config.model),
       usage: s.usage,
+      command_count: s.command_count,
       history: s.history,
       last: s.last,
       tools: Map.keys(s.config.catalog),

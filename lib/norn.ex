@@ -216,12 +216,23 @@ defmodule Norn do
   @doc "Get the session's tool names, environment pid, completed history and active run."
   def info(id), do: call(id, :info)
 
+  @doc "Toggle automatic recall for a persistent, idle session."
+  def memory(id, enabled) when is_boolean(enabled), do: call(id, {:memory, enabled})
+
+  @doc false
+  def settings(id), do: call(id, :settings)
+
   @doc "Change the tool grants of an idle local session, keeping its workspace and history."
   def permissions(id, opts) do
     with :ok <- check_environment(opts[:environment]),
          {:ok, opts} <- Norn.Access.defaults(opts),
          {:ok, catalog} <- Tool.catalog(Keyword.fetch!(opts, :tools)),
-         do: call(id, {:permissions, opts[:environment], opts[:mode], opts[:memory], catalog})
+         do:
+           call(
+             id,
+             {:permissions, opts[:environment], opts[:mode], opts[:memory], catalog,
+              opts[:managed_environment]}
+           )
   end
 
   @doc "Live direct workspace forks. Branches sharing a workspace are separate conversations."
@@ -252,9 +263,9 @@ defmodule Norn do
     context = Keyword.get(opts, :context, :inherit)
 
     with true <- context in [:inherit, :empty],
-         {:ok, config, history, backend} <- call(id, {:fork, into}),
+         {:ok, config, history, backend, owner} <- call(id, {:fork, into}),
          {:ok, env} <- environment(into, backend: Keyword.get(opts, :backend, backend)) do
-      :ok = Environment.track(env, config.environment)
+      :ok = Environment.track(env, config.environment, owner)
 
       messages =
         if context == :inherit, do: history, else: Enum.filter(history, &(&1.role == :system))
@@ -281,19 +292,19 @@ defmodule Norn do
   end
 
   @doc "Preview file changes in a live workspace fork."
-  def diff(id), do: changes(id, :all)
+  def diff(id), do: call(id, {:changes, nil, :all})
+
+  @doc "Preview a direct child's changes from the given parent."
+  def diff(parent, child), do: call(child, {:changes, parent, :all})
 
   @doc "Fast-forward explicitly selected changed text files in a live fork."
-  def merge(id, paths) when is_list(paths), do: changes(id, paths)
+  def merge(id, paths) when is_list(paths), do: call(id, {:changes, nil, paths})
 
-  defp changes(id, paths) do
-    case info(id) do
-      %{environment: nil} -> {:error, :no_environment}
-      %{environment: pid, active: nil} -> Environment.changes(pid, paths)
-      %{active: _} -> {:error, :busy}
-      err -> err
-    end
-  end
+  @doc "Import a direct child's files under the live parent's current write grants."
+  def merge(parent, child, paths) when is_list(paths), do: call(child, {:changes, parent, paths})
+
+  @doc false
+  def import_changes(parent, child, env, paths), do: call(parent, {:import, child, env, paths})
 
   @doc "Stop a session. Its workspace and other sessions remain available."
   def close(id) do
