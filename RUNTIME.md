@@ -178,6 +178,7 @@ An active snapshot includes elapsed milliseconds, model steps, tool counts, eigh
 | Operation | Request fields and result |
 |---|---|
 | info, sessions, children | Session snapshot with effective permissions, live conversations or direct forks |
+| context | Last working transcript size, session limits, provider and usage without message contents |
 | saved, resume, rename | Browse saved history, reopen a target ID or set a name of up to 80 characters |
 | subscribe | Snapshot followed by session events across multiple turns, including finished, queue and steered |
 | transcript | Optional before cursor. Returns a dialogue page with source turn numbers and a cursor for earlier messages. |
@@ -366,7 +367,9 @@ Place personal defaults in `$NORN_HOME/config.json`. Use `./norn start` then `./
 
 The built-in profiles are `developer`, `writer` and `analyst`. Custom profile values override defaults. CLI flags take precedence. Keep credentials in the [provider's designated storage](PROVIDERS.md). Avoid granting writes or shell access globally.
 
-`--context-bytes` bounds the working text transcript. Older complete turns are pruned, with brief excerpts retained when they fit. Long tool results may be clipped. Instructions and the active turn must fit. This is a byte budget for the working text, excluding attachments, provider-specific replay blocks and tool definitions. Full history stays available for replay.
+`/context` shows the latest working transcript size, shortened results, omitted messages and session budgets. In service mode run `./norn context ID`. The SDK exposes the same report as `Norn.info(id, history: :none).context` and sends `{:context, report}` before each model step. A report is available after the first input fits. It survives journal recovery. The TUI header shows the percentage when at least 80% of the byte budget is in use.
+
+`--context-bytes` defaults to 196608. It measures the encoded JSON of Norn's portable messages, including attached text. Image data, provider-specific replay blocks and tool schemas are separate. Provider token counts can differ. Norn keeps instructions, the active request, corrections and tool call IDs together. Large tool results share the remaining space and carry a clipping notice. When needed Norn omits older turns as units and includes brief dialogue excerpts if they fit. The original history stays intact. If the required text alone is too large, remove attachments or use a shorter prompt.
 
 `--max-tokens` and `--max-cost` check reported cumulative tokens and USD cost before each subsequent model call. A single call can cross the limit. If a required measurement is missing, Norn blocks the next call. Each session has its own counters. Codex manages its internal loop and reports usage at turn boundaries. `--max-steps` limits Norn-managed loops, defaulting to 12. `--timeout` caps a turn in milliseconds, defaulting to 360000. Provider timeouts may be shorter. Interrupting local work cannot guarantee an upstream service stopped billing.
 

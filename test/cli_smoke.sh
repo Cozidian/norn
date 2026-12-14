@@ -41,6 +41,12 @@ session="$(./norn session new --provider codex --model fixture --workspace "$wor
 ./norn submit --session "$session" "fixture layout read a.md"
 test "$(./norn watch "$session")" = Norn
 ./norn stats "$session" | grep -q '"read_file":1'
+./norn context "$session" | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+assert 0 < data["context"]["bytes"] <= data["limits"]["context"]
+assert data["usage"]["totals"]["total_tokens"] == 30
+assert "history" not in data and "tools" not in data'
 ./norn transcript "$session" | python3 -c '
 import json, sys
 p = json.load(sys.stdin)

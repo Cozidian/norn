@@ -22,6 +22,7 @@ defmodule Norn.TUI.State do
             root: nil,
             access: "",
             usage: nil,
+            model_context: nil,
             skills: %Norn.Skills{},
             draft: {"", ""},
             drafts: %{},
@@ -290,6 +291,7 @@ defmodule Norn.TUI.State do
         config: [mode: info.mode, memory: info.memory, persistent: info.persistent],
         skills: skills,
         usage: info.usage,
+        model_context: info.context,
         grants: info.permissions,
         access: access(info),
         root: root,
@@ -727,6 +729,7 @@ defmodule Norn.TUI.State do
     Ctrl-R  search prompts to recall, revise or branch    /handoff  copy dialogue
     /run COMMAND  request a background job    /jobs  inspect and stop jobs
     /changes  inspect a text edit    u  review undo
+    /context  message budget and limits    /usage  provider reports
     Select a skill or file again to remove it. /clear removes all selections.
     /workspace DIR   /permissions   /tools   /memory
     /fork DIR   /environments   /diff   /merge CHILD_ID PATH
@@ -818,7 +821,20 @@ defmodule Norn.TUI.State do
   defp command(s, "diff"), do: environments(s, :diff)
   defp command(s, "diff " <> id), do: diff(s, id)
   defp command(s, "merge " <> args), do: merge(s, args)
-  defp command(s, "usage"), do: log(s, :event, ProviderCLI.usage(s.usage))
+
+  defp command(s, cmd) when cmd in ["context", "usage"] do
+    case request(s, "context") do
+      {:ok, info} ->
+        text =
+          if cmd == "usage", do: ProviderCLI.usage(info.usage), else: ProviderCLI.context(info)
+
+        log(%{s | scroll: 0}, :event, text)
+
+      {:error, reason} ->
+        fail(s, reason)
+    end
+  end
+
   defp command(s, "new"), do: open(s, s.selection.provider, s.selection.model)
   defp command(s, "branch"), do: switch(s, request(s, "branch"))
 
@@ -1079,6 +1095,24 @@ defmodule Norn.TUI.State do
     do: %{s | approval: nil, preview: nil, decision: {"", ""}}
 
   defp progress(s, {:steered, _, prompt}), do: log(s, :user, prompt)
+
+  defp progress(s, {:context, report}) do
+    previous = s.model_context
+    s = %{s | model_context: report}
+
+    if (report.omitted > 0 or report.clipped > 0) and
+         (is_nil(previous) or
+            {previous.omitted, previous.clipped} != {report.omitted, report.clipped}) do
+      log(
+        s,
+        :event,
+        "Context · #{report.omitted} messages omitted · #{report.clipped} results clipped · /context"
+      )
+    else
+      s
+    end
+  end
+
   defp progress(s, {:usage, report}), do: %{s | usage: Norn.Usage.add(s.usage, report)}
 
   defp progress(s, {:agent_progress, text}), do: log(s, :event, text)

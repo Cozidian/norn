@@ -577,4 +577,35 @@ defmodule Norn.ServiceTest do
     assert :ok = Norn.Client.unsubscribe(sub)
     stop(root, task)
   end
+
+  test "context reports stay consistent across events, metadata, budgets and recovery", %{
+    root: root
+  } do
+    task = start(root)
+    endpoint = {:socket, root}
+    opts = %{provider: "test", model: "offline", context_bytes: 550, max_tokens: 12, max_steps: 5}
+    assert {:ok, id} = Server.request(%{op: "new", options: opts}, root)
+
+    assert {:ok, %{context: nil, limits: %{tokens: 12, steps: 5}}, handle} =
+             Norn.Client.subscribe(endpoint, id)
+
+    assert {:ok, "hello"} = Server.request(%{op: "ask", id: id, prompt: "hello"}, root)
+    assert_receive {:norn, ^id, _, {:context, %{limit: 550, clipped: 0} = report}}, 1000
+    assert report.bytes == byte_size(JSON.encode!([%{role: :user, content: "hello"}]))
+
+    assert {:ok, %{context: ^report, usage: %{reports: 1}} = data} =
+             Norn.Client.command(endpoint, id, "context")
+
+    refute Map.has_key?(data, :history)
+    Norn.Client.unsubscribe(handle)
+    assert {:ok, true} = Server.request(%{op: "close", id: id}, root)
+
+    assert {:ok, %{context: ^report, limits: %{context: 550, tokens: 12}}} =
+             Norn.Client.command(endpoint, id, "info", %{"history" => "none"})
+
+    assert {:error, "unreported_usage tokens"} =
+             Server.request(%{op: "ask", id: id, prompt: "again"}, root)
+
+    stop(root, task)
+  end
 end

@@ -10,6 +10,11 @@ defmodule Norn.Protocol do
   def error({:run_crashed, _}), do: "run_crashed"
   def error({:attachment, path, reason}), do: "attachment #{inspect(path)} #{error(reason)}"
   def error({:conflict, path}), do: "conflict #{inspect(path)}"
+
+  def error({reason, field})
+      when reason in [:budget_exhausted, :unreported_usage] and field in [:tokens, :cost],
+      do: "#{reason} #{field}"
+
   def error(reason) when is_tuple(reason) and tuple_size(reason) > 0, do: error(elem(reason, 0))
   def error(_), do: "failed"
 
@@ -44,6 +49,7 @@ defmodule Norn.Protocol do
     do: %{type: "tool_finished", name: name, ok: false, output: error(reason)}
 
   def event({:usage, report}), do: %{type: "usage", report: report}
+  def event({:context, report}), do: %{type: "context", report: report}
 
   def event(event) do
     case Norn.Journal.metric(event) do

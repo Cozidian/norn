@@ -11,7 +11,7 @@ defmodule Norn.CLI do
   norn start | serve | status | stop
   norn session new [--name NAME] [--share ID] [--workspace DIR]
   norn sessions | session attach ID | session info ID [--recent] | session close ID
-  norn transcript ID [BEFORE]
+  norn transcript ID [BEFORE] | context ID
   norn session open ID [--workspace DIR] [--write]
   norn session branch ID [--turn N] | session fork ID DIR [--podman]
   norn handoff ID PROVIDER MODEL [--turn N]
@@ -136,6 +136,7 @@ defmodule Norn.CLI do
   end
 
   def run(["transcript", id]), do: remote(%{op: "transcript", id: id})
+  def run(["context", id]), do: remote(%{op: "context", id: id})
 
   def run(["transcript", id, before]) do
     case Integer.parse(before) do
@@ -417,8 +418,8 @@ defmodule Norn.CLI do
 
           prompt ->
             result =
-              if prompt == "/usage",
-                do: remote(%{op: "info", id: id, history: "none"}),
+              if prompt in ["/usage", "/context"],
+                do: remote(%{op: "context", id: id}),
                 else: remote(%{op: "ask", id: id, prompt: prompt}, true)
 
             if match?({:error, _}, result), do: IO.puts(:stderr, inspect(result))

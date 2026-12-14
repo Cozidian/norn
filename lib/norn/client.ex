@@ -229,6 +229,7 @@ defmodule Norn.Client do
 
   defp decode_event(%{"type" => "memory_loaded"} = e), do: {:memory_loaded, e["count"]}
   defp decode_event(%{"type" => "compacted"} = e), do: {:compacted, e["omitted_messages"]}
+  defp decode_event(%{"type" => "context"} = e), do: {:context, Norn.Context.decode(e["report"])}
 
   defp decode_event(%{"type" => "usage"} = e),
     do: {:usage, fields(e["report"], @usage_fields ++ [:limits])}
@@ -276,8 +277,23 @@ defmodule Norn.Client do
     |> Map.put(:messages, messages(data["messages"]))
   end
 
-  defp decode("info", data) do
+  defp decode("context", data) do
     usage = data["usage"]
+
+    %{
+      context: Norn.Context.decode(data["context"]),
+      limits: fields(data["limits"], ~w(context steps timeout cost tokens)a),
+      selection: fields(data["selection"], [:provider, :model, :kind]),
+      usage: %{
+        reports: usage["reports"],
+        totals: fields(usage["totals"], @usage_fields),
+        coverage: fields(usage["coverage"], @usage_fields),
+        limits: usage["limits"]
+      }
+    }
+  end
+
+  defp decode("info", data) do
     index = data["skill_index"]
 
     entries =
@@ -290,22 +306,16 @@ defmodule Norn.Client do
       data,
       ~w(id name origin mode memory persistent permissions tools skills error command_count)a
     )
+    |> Map.merge(decode("context", data))
     |> Map.merge(%{
       environment: fields(data["environment"], [:root, :backend]),
-      selection: fields(data["selection"], [:provider, :model, :kind]),
       history: messages(data["history"]),
       history_window: fields(data["history_window"], [:before, :total, :turns, :clipped]),
       active: active(data["active"]),
       jobs: decode("jobs", data["jobs"] || []),
       queue: decode("queue", data["queue"]),
       approval: fields(data["approval"], [:id, :name, :arguments]),
-      skill_index: %{entries: entries, pinned: index["pinned"], automatic: index["automatic"]},
-      usage: %{
-        reports: usage["reports"],
-        totals: fields(usage["totals"], @usage_fields),
-        coverage: fields(usage["coverage"], @usage_fields),
-        limits: usage["limits"]
-      }
+      skill_index: %{entries: entries, pinned: index["pinned"], automatic: index["automatic"]}
     })
   end
 

@@ -41,9 +41,10 @@ defmodule Norn.Loop do
   end
 
   defp fit(messages, limit, emit) do
-    case Norn.Context.fit(messages, limit) do
-      {:ok, context, n} ->
-        if n > 0, do: emit.({:compacted, n})
+    case Norn.Context.project(messages, limit) do
+      {:ok, context, report} ->
+        emit.({:context, report})
+        if report.omitted > 0, do: emit.({:compacted, report.omitted})
         context
 
       {:error, reason} ->

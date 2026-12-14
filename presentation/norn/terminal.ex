@@ -16,7 +16,7 @@ defmodule Norn.Terminal do
         IO.puts("Norn · #{selection.provider} · #{selection.model} · #{id}")
 
         IO.puts(
-          "Commands  /new  /branch  /fork DIR  /sessions  /switch ID  /usage  /skills  /cancel  /save FILE  /quit"
+          "Commands  /new  /branch  /fork DIR  /sessions  /switch ID  /usage  /context  /skills  /cancel  /save FILE  /quit"
         )
 
         loop(id, Keyword.delete(config, :image))
@@ -170,7 +170,12 @@ defmodule Norn.Terminal do
   end
 
   defp command("/usage", id, _) do
-    IO.puts(ProviderCLI.usage(Norn.info(id).usage))
+    IO.puts(ProviderCLI.usage(Norn.info(id, history: :none).usage))
+    id
+  end
+
+  defp command("/context", id, _) do
+    IO.puts(ProviderCLI.context(Norn.info(id, history: :none)))
     id
   end
 

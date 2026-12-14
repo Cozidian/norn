@@ -150,7 +150,8 @@ defmodule Norn.Journal do
     with {:ok, [%{"type" => "opened", "version" => 1} = header | rest]} <- events(dir, id) do
       init = %{
         header: header,
-        history: Norn.Checkpoint.messages(header["messages"]),
+        history: Enum.reverse(Norn.Checkpoint.messages(header["messages"])),
+        context: nil,
         queue: Norn.Inbox.new(),
         jobs: [],
         usage: Norn.Usage.new(),
@@ -158,7 +159,8 @@ defmodule Norn.Journal do
         last: nil
       }
 
-      {:ok, Enum.reduce(rest, init, &apply_event/2)}
+      restored = Enum.reduce(rest, init, &apply_event/2)
+      {:ok, Map.update!(restored, :history, &Enum.reverse/1)}
     else
       _ -> {:error, :invalid_journal}
     end
@@ -169,6 +171,9 @@ defmodule Norn.Journal do
   end
 
   defp apply_event(%{"type" => "renamed", "name" => name}, s), do: put_in(s.header["name"], name)
+
+  defp apply_event(%{"type" => "model_started"} = e, s),
+    do: %{s | context: Norn.Context.decode(e["context"])}
 
   defp apply_event(%{"type" => "queued", "item" => item}, s),
     do: %{s | queue: Norn.Inbox.restore(s.queue, item)}
@@ -215,7 +220,7 @@ defmodule Norn.Journal do
 
     %{
       s
-      | history: s.history ++ delta,
+      | history: Enum.reverse(delta, s.history),
         pending: nil,
         last: last,
         queue: Norn.Inbox.settle(s.queue, e["ok"])

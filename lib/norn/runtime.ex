@@ -14,6 +14,11 @@ defmodule Norn.Runtime do
          do: {:ok, describe(s)}
   end
 
+  def command(id, "context", _) do
+    with %{} = s <- Norn.info(id, history: :none),
+         do: {:ok, Map.take(s, [:context, :limits, :usage, :selection])}
+  end
+
   def command(id, "transcript", q) do
     case Map.get(q, "scope", "dialogue") do
       "dialogue" -> Norn.transcript(id, q["before"])

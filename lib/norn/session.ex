@@ -28,6 +28,7 @@ defmodule Norn.Session do
       command_count: 0,
       approval: nil,
       observers: %{},
+      context: recovered && recovered.context,
       usage: (recovered && recovered.usage) || Norn.Usage.new(),
       last: recovered && recovered.last
     }
@@ -397,6 +398,11 @@ defmodule Norn.Session do
     end
   end
 
+  def handle_call({:event, id, {:context, report}}, _, %{run: %{id: id}} = s) do
+    notify(s, {:context, report})
+    {:reply, :ok, %{s | context: report}}
+  end
+
   def handle_call({:event, id, event}, _, %{run: %{id: id}} = s) do
     if event == :model_started do
       case Norn.Context.budget(s.usage, s.config.limits) do
@@ -557,6 +563,10 @@ defmodule Norn.Session do
         nil ->
           s
 
+        {"model_started", fields} ->
+          record(s, "model_started", Map.put(fields, :context, s.context))
+          s
+
         {type, fields} ->
           record(s, type, fields)
 
@@ -567,7 +577,8 @@ defmodule Norn.Session do
           end
       end
 
-    unless event == {:usage, %{}}, do: notify(state, event)
+    # Empty reports count towards coverage and must reach subscribers too.
+    notify(state, event)
 
     case event do
       {:usage, report} -> {:reply, :ok, %{state | usage: Norn.Usage.add(s.usage, report)}}
@@ -719,6 +730,8 @@ defmodule Norn.Session do
       skill_index: Norn.Skills.index(s.config.skills),
       environment: s.config.environment,
       selection: Norn.Providers.describe(s.config.model),
+      context: s.context,
+      limits: s.config.limits,
       usage: s.usage,
       queue: s.queue,
       jobs: JobSet.list(s.jobs),

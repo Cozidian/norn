@@ -508,4 +508,25 @@ defmodule Norn.TUITest do
     assert List.first(s.log) == {:user, "/quit"}
     State.key(s, :quit)
   end
+
+  test "the context view shows actual bytes and unreported usage without submitting a prompt",
+       c do
+    config = Keyword.merge(c.config, context_bytes: 600, max_steps: 7)
+    s = State.init(config, nil) |> loaded() |> keys("\r")
+    assert render(keys(s, "/context\r")) =~ "No model input yet"
+    assert {:ok, _} = Norn.prompt(s.id, "short")
+    report = keys(s, "/context\r") |> render({110, 30})
+    assert report =~ "/ 600 bytes"
+    assert report =~ "7 steps"
+    assert report =~ "unknown / uncapped · 0 of 1 reports"
+    assert Norn.info(s.id).usage.reports == 1
+
+    s = State.event(s, {:norn, s.id, "abc", {:started, "review"}})
+    r = %{limit: 600, bytes: 580, omitted: 2, clipped: 1, recap: false}
+    s = State.event(s, {:norn, s.id, "abc", {:context, r}})
+    assert render(s, {100, 25}) =~ "96% context"
+    assert render(s) =~ "2 messages omitted"
+    assert Norn.ProviderCLI.error("budget_exhausted tokens") =~ "token budget"
+    assert Norn.ProviderCLI.error({:unreported_usage, :cost}) =~ "cost usage"
+  end
 end

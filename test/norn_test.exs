@@ -46,7 +46,9 @@ defmodule NornTest do
     assert_receive :ready
     {:ok, ref} = Norn.submit(id, "test")
     assert_receive {:norn, ^id, ^ref, {:started, "test"}}
+    assert_receive {:norn, ^id, ^ref, {:context, %{omitted: 0, clipped: 0}}}
     assert_receive {:norn, ^id, ^ref, :model_started}
+    assert_receive {:norn, ^id, ^ref, {:usage, %{}}}
     assert_receive {:norn, ^id, ^ref, {:finished, {:ok, "test"}}}
     assert {^ref, {:ok, "test"}} = Task.await(watcher)
     :ok = Norn.detach(id)

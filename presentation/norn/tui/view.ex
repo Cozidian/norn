@@ -45,6 +45,15 @@ defmodule Norn.TUI.View do
     tokens = s.usage && s.usage.totals[:total_tokens]
     stats = if tokens, do: "#{tokens} tokens", else: s.id || "new session"
 
+    stats =
+      case s.model_context do
+        %{bytes: used, limit: cap} when is_integer(cap) and cap > 0 and used * 5 >= cap * 4 ->
+          "#{div(100 * used, cap)}% context  ·  " <> stats
+
+        _ ->
+          stats
+      end
+
     workspace =
       if s.root,
         do: "  ·  " <> String.replace_prefix(s.root, System.user_home!() <> "/", "~/"),

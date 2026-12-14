@@ -33,6 +33,7 @@ defmodule Norn.TUI.Menu do
     {"fork", "Copy conversation and files to DIR"},
     {"save", "Save conversation to FILE"},
     {"usage", "Token counts, costs and limits"},
+    {"context", "Message budget, clipped results and session limits"},
     {"help", "Show keyboard shortcuts"},
     {"quit", "Leave terminal · service sessions continue"}
   ]

@@ -135,6 +135,7 @@ To try an installed game skill, choose Directory and enter a path such as `~/Gam
 | `/new` | Start an independent conversation in the current environment |
 | `/new openrouter MODEL_ID` | Share files and tool grants with a new conversation using a different provider |
 | `/usage` | Inspect reported token counts, cost and rate limits for this session |
+| `/context` | Check the last input size, clipped results, omitted messages and budgets |
 | `/switch ID` | Return to a conversation |
 | `/fork /new/path` | Copy the current conversation and workspace into a new environment |
 | `/save /outside/project/work.norn.json` | Save the completed conversation to a new file |

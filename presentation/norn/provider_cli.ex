@@ -182,6 +182,43 @@ defmodule Norn.ProviderCLI do
     end
   end
 
+  def context(%{context: report, limits: limits, usage: usage, selection: model}) do
+    window =
+      if report do
+        recap = if report.recap, do: "included", else: "none"
+
+        "#{report.bytes} / #{report.limit || "unlimited"} bytes · last model input\n" <>
+          "#{report.omitted} older messages omitted · #{report.clipped} tool results clipped · excerpts #{recap}"
+      else
+        "No model input yet · #{limits.context || "unlimited"} bytes available"
+      end
+
+    loop =
+      if to_string(model.kind) == "agent",
+        do: "Provider manages steps",
+        else: "#{limits.steps} steps"
+
+    deadline = if limits.timeout, do: "#{limits.timeout} ms per turn", else: "no turn deadline"
+    tokens = budget(usage, :total_tokens, limits.tokens)
+    cost = budget(usage, :cost_usd, limits.cost)
+
+    """
+    Context · #{model.provider} / #{model.model}
+    #{window}
+    Norn measures message JSON. Images, replay blocks and tool schemas are separate.
+    #{loop} · #{deadline}
+    Session tokens   #{tokens}
+    Session USD      #{cost}
+    """
+    |> String.trim_trailing()
+  end
+
+  defp budget(usage, key, cap) do
+    count = Map.get(usage.coverage, key, 0)
+    amount = Map.get(usage.totals, key, if(usage.reports == 0, do: 0, else: "unknown"))
+    "#{amount} / #{cap || "uncapped"} · #{count} of #{usage.reports} reports"
+  end
+
   def usage(%{reports: 0}), do: "No usage reports yet."
 
   def usage(usage) do
@@ -299,6 +336,28 @@ defmodule Norn.ProviderCLI do
   def error(:invalid_turn), do: "Choose a completed turn from /history."
   def error(:context_limit), do: "context_limit · Shorten the prompt or remove files."
 
+  def error(:step_limit),
+    do: "Step limit reached. Check /context and review completed actions before continuing."
+
+  def error(:timeout), do: "Timed out. Check completed actions before retrying."
+
+  for {field, label} <- [tokens: "token", cost: "cost"] do
+    def error({:budget_exhausted, unquote(field)}),
+      do: unquote("Session #{label} budget reached. Check /context.")
+
+    def error({:unreported_usage, unquote(field)}),
+      do:
+        unquote(
+          "Provider did not report #{label} usage. Norn cannot verify the configured budget. Check /context."
+        )
+
+    def error(unquote("budget_exhausted #{field}")),
+      do: error({:budget_exhausted, unquote(field)})
+
+    def error(unquote("unreported_usage #{field}")),
+      do: error({:unreported_usage, unquote(field)})
+  end
+
   def error({:connection_failed, provider}),
     do: "Could not reach #{provider}. Check your connection or local service."
 
@@ -315,7 +374,7 @@ defmodule Norn.ProviderCLI do
   # Known wire errors share the same advice as the embedded runtime.
   for code <- ~w(parent_read_only busy stale_run idle unknown_item queue_full queue_too_large
                  steering_in_flight steer_text_only superseded_by_steering stale_request
-                 workspace_required invalid_attachments context_limit codex_login_required
+                 workspace_required invalid_attachments context_limit step_limit timeout codex_login_required
                  job_limit jobs_running job_finished unknown_job unknown_edit job_unavailable tool_only message_too_large
                  invalid_session_name ephemeral_history denied preview_unavailable no_change
                  text_not_found ambiguous_match unknown_skill unknown_tool empty_transcript invalid_turn
