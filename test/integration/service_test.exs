@@ -725,4 +725,30 @@ defmodule Norn.ServiceTest do
     assert File.read!(file) == bytes
     stop(root, task)
   end
+
+  test "a burst of reconnecting readers sees the same session snapshot", %{root: root} do
+    task = start(root)
+    opts = %{"provider" => "test", "model" => "offline", "skills" => false}
+    assert {:ok, id} = Server.request(%{op: "new", options: opts}, root)
+    assert :ok = Norn.pause_queue(id)
+    assert {:ok, run} = Norn.enqueue(id, "next")
+
+    readers =
+      for _ <- 1..24 do
+        Task.async(fn ->
+          receive do
+            :connect -> Norn.Client.events({:socket, root}, id) |> Enum.take(1)
+          end
+        end)
+      end
+
+    for reader <- readers, do: send(reader.pid, :connect)
+
+    for result <- Task.await_many(readers, 5000) do
+      assert [{:snapshot, %{id: ^id, queue: %{paused: true, items: [%{id: ^run}]}}}] = result
+    end
+
+    assert %{active: nil, history: []} = Norn.info(id)
+    stop(root, task)
+  end
 end

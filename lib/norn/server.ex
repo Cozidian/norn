@@ -21,13 +21,17 @@ defmodule Norn.Server do
   defp listen(root) do
     path = socket(root)
 
-    case :gen_tcp.listen(0, [{:ifaddr, {:local, path}} | @options]) do
+    # A reconnect burst may arrive before the accept loop has started the
+    # first supervised handler. Keep pending connects queued in the kernel.
+    listen_options = [{:ifaddr, {:local, path}}, {:backlog, 128} | @options]
+
+    case :gen_tcp.listen(0, listen_options) do
       {:error, :eaddrinuse} ->
         case connect(root) do
           {:error, :econnrefused} ->
             with {:ok, %{type: :other}} <- File.lstat(path),
                  :ok <- File.rm(path),
-                 do: :gen_tcp.listen(0, [{:ifaddr, {:local, path}} | @options])
+                 do: :gen_tcp.listen(0, listen_options)
 
           {:ok, sock} ->
             :gen_tcp.close(sock)
