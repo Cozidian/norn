@@ -1,6 +1,7 @@
 {
   "options": {"provider": "codex", "model": "MODEL_ID", "timeout": 120000},
   "max_concurrency": 2,
+  "timeout_ms": 240000,
   "jobs": [
     {"id": "outline", "prompt": "Outline a one-page guide to sharing a workspace."},
     {"id": "review", "prompt": "List three common mistakes when sharing a workspace."},

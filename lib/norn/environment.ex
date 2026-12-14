@@ -37,7 +37,14 @@ defmodule Norn.Environment do
     end
   end
 
-  def info(pid), do: GenServer.call(pid, :info, :infinity)
+  # Immutable metadata is available even while a shell command holds the
+  # environment's serialized execution slot. No file operations bypass it.
+  def info(pid) do
+    case Registry.lookup(Norn.Registry, {:workspace, pid}) do
+      [{^pid, info}] -> info
+      [] -> GenServer.call(pid, :info, :infinity)
+    end
+  end
 
   def execute(pid, operation, args),
     do: GenServer.call(pid, {:execute, operation, args}, :infinity)
@@ -54,21 +61,41 @@ defmodule Norn.Environment do
   def changes(pid, paths), do: GenServer.call(pid, {:changes, paths}, :infinity)
 
   @doc false
-  def lease(pid), do: GenServer.call(pid, :lease, :infinity)
-  def close(pid), do: GenServer.stop(pid)
+  def lease(pid, managed \\ true), do: GenServer.call(pid, {:lease, managed == true}, :infinity)
+
+  def close(pid) do
+    GenServer.stop(pid)
+  catch
+    :exit, {:noproc, _} -> :ok
+  end
 
   @impl true
   def init({root, backend}) do
     result = if backend == :podman, do: Podman.open(root), else: {:ok, nil}
 
     case result do
-      {:ok, port} -> {:ok, %{root: root, backend: backend, port: port, leases: MapSet.new()}}
-      {:error, reason} -> {:stop, reason}
+      {:ok, port} ->
+        {:ok, _} =
+          Registry.register(Norn.Registry, {:workspace, self()}, %{root: root, backend: backend})
+
+        {:ok, %{root: root, backend: backend, port: port, auto_close: nil, leases: MapSet.new()}}
+
+      {:error, reason} ->
+        {:stop, reason}
     end
   end
 
   @impl true
-  def handle_call(:lease, {pid, _}, s) do
+  # The first owner chooses the workspace lifetime. A client joining an
+  # externally managed workspace cannot take ownership of it. Every client
+  # sharing an auto-closing workspace, even an SDK reader, keeps it alive.
+  def handle_call({:lease, managed}, from, %{auto_close: nil} = s) do
+    handle_call({:lease, managed}, from, %{s | auto_close: managed})
+  end
+
+  def handle_call({:lease, _}, _, %{auto_close: false} = s), do: {:reply, :ok, s}
+
+  def handle_call({:lease, _}, {pid, _}, s) do
     {:reply, :ok, %{s | leases: MapSet.put(s.leases, Process.monitor(pid))}}
   end
 

@@ -97,4 +97,46 @@ defmodule Norn.EnvironmentTest do
     assert {:error, :eexist} = Norn.fork(c.id, into: c.tmp_dir)
     assert {:error, :symlink} = Norn.fork(c.id, into: Path.join(c.root, "escape/copy"))
   end
+
+  test "a newly joined managed chat cannot take over the SDK workspace", c do
+    File.write!(Path.join(c.root, "existing"), "still here")
+    {:ok, chat} = Norn.session(model: TestModel)
+
+    assert {:ok, ^chat} =
+             Norn.Runtime.command(chat, "permissions", %{"mode" => "read", "workspace" => c.root})
+
+    assert Norn.info(chat).environment == c.env
+    :ok = Norn.close(chat)
+    assert {:ok, "still here"} = ask(c.id, "read_file", %{path: "existing"})
+    :ok = Norn.close(c.id)
+    assert Environment.info(c.env).root == Path.expand(c.root)
+    assert Process.alive?(c.env)
+  end
+
+  test "a reader holds an auto-closing workspace after the original chat leaves", c do
+    path = Path.join(c.tmp_dir, "shared")
+    File.mkdir!(path)
+    File.write!(Path.join(path, "hello"), "shared")
+    {:ok, env} = Norn.environment(path)
+    ref = Process.monitor(env)
+    {:ok, owner} = Norn.session(model: TestModel, environment: env, managed_environment: true)
+    {:ok, reader} = Norn.session(model: TestModel, environment: env, tools: [Tools.Read])
+    assert :ok = Norn.close(owner)
+    assert {:ok, "shared"} = ask(reader, "read_file", %{path: "hello"})
+    assert :ok = Norn.close(reader)
+    assert_receive {:DOWN, ^ref, _, _, :normal}, 1000
+    assert :ok = Norn.close_environment(env)
+  end
+
+  test "subscribing to a busy workspace never waits on its command mailbox", c do
+    :ok = :sys.suspend(c.env)
+
+    try do
+      caller = Task.async(fn -> Norn.Client.subscribe(:local, c.id, history: :recent) end)
+      assert {:ok, %{environment: %{backend: :local, root: root}}, _} = Task.await(caller, 1000)
+      assert root == Path.expand(c.root)
+    after
+      :sys.resume(c.env)
+    end
+  end
 end

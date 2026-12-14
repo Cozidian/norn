@@ -48,6 +48,7 @@ defmodule Norn.Access do
   def settings(config, history) do
     [
       model: config.model,
+      owner: config.owner,
       environment: config.environment,
       tools: config.catalog |> Map.values() |> Enum.map(&elem(&1, 0)) |> Enum.uniq(),
       mode: config.mode,
@@ -85,13 +86,17 @@ defmodule Norn.Access do
     end
   end
 
-  def interactive?(opts) do
-    config = %{mode: opts[:mode], policy: opts[:policy] || %{}}
+  def interactive?(%{catalog: _, policy: policy} = config) do
+    :ask in Map.values(policy) or :ask in Map.values(permissions(config))
+  end
 
-    Enum.any?(config.policy, fn {_, v} -> v == :ask end) or
-      Enum.any?(opts[:tools] || [], fn mod ->
-        Enum.any?(Norn.Tool.discover(mod), &(action(config, &1.name) == :ask))
-      end)
+  def interactive?(opts) when is_list(opts) do
+    with {:ok, opts} <- defaults(opts),
+         {:ok, catalog} <- Norn.Tool.catalog(opts[:tools] || []) do
+      interactive?(%{catalog: catalog, mode: opts[:mode], policy: opts[:policy] || %{}})
+    else
+      _ -> true
+    end
   end
 
   def action(config, name) do

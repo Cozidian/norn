@@ -145,7 +145,7 @@ The foreground version of `start` is `serve`. The service uses a private Unix so
 The default Linux runtime directory is `~/.local/share/norn/runtime`, subject to XDG settings. Override it with an absolute `NORN_HOME` shared by your clients. Use a private directory with mode `0700` outside the workspace. The runtime stores plaintext JSONL files with mode `0600`. They can contain instructions, prompts, file contents, actions and replies. Provider credentials and temporary response blocks are excluded from the stored configuration. Anything you put into a prompt or tool result can still appear in a journal.
 
 - Service sessions live in `sessions/`. Restart the service and use the original ID. First access restores history, recorded usage and limits. An unfinished turn is marked interrupted. Review tool records and the workspace before retrying. A recorded start without a result means the outcome is unknown. No model call or action is replayed.
-- Recovery starts with no tools or workspace. To grant them again, use `./norn session open "$id" --workspace /path/to/project` before attaching. Close an already loaded session first. Closing the last client leaves the session live. Explicitly closing the last session using a workspace also closes its environment. Files remain.
+- Recovery starts with no tools or workspace. To grant them again, use `./norn session open "$id" --workspace /path/to/project` before attaching. Close an already loaded session first. Closing the last client leaves the session live. The first session determines workspace lifetime. Managed workspaces stay open until their last session exits, including any SDK readers. A workspace first used by a manually managed SDK session stays open until its owner calls `Norn.close_environment/1`. Files remain.
 - Local `ask` and `chat` store independent journals in `history/`. List them with `./norn history` and inspect one with `./norn history ID`. Export a checkpoint using `./norn history export ID /private/path/copy.norn.json`, then use `--resume /private/path/copy.norn.json` with fresh model and tool settings. `--ephemeral` disables local journaling. The service always journals. Team jobs and SDK sessions are in memory unless an SDK caller supplies `store:`.
 - The SDK exposes `Norn.recover(id, store: dir)`, `Norn.branch(id, turn: n)`, `Norn.Journal.events(dir, id)` and `Norn.Journal.stats(dir, id)`. Use one runtime per store. Custom providers must be available when reopening. An explicit model tuple may be supplied again.
 - Full logs remain on disk until removed. Keep private backups, and stop the runtime before removing journals. Recovery reads one session's log into memory.
@@ -376,4 +376,18 @@ The built-in profiles are `developer`, `writer` and `analyst`. Custom profile va
 
 For a planned workflow, edit [examples/team.json](examples/team.json) and run `./norn team examples/team.json`. This runs three jobs with a real provider. The two independent jobs can run concurrently. Only the editor sees the two results. Use trusted plan files. Each job may override `provider`, `model` and `system`. The plan's top-level `options` select shared workspace grants. Jobs requiring interactive approval are rejected. Each job uses separate accounting.
 
-The SDK provides `Norn.Team.run/2` with per-job session options for private or shared environments. The scheduler validates the graph before dispatch, limits plans to 32 jobs and allows 1–8 simultaneous jobs. Results are passed as explicit dependencies, limited to 128 KiB per receiving job. A failed stage stops dependent work. Each child is supervised and closed after its turn.
+The SDK provides `Norn.Team.run/2` with per-job session options for private or shared environments. The scheduler validates the graph, providers and effective grants before dispatch. It accepts 1–32 jobs and 1–8 simultaneous workers. Each dependent job can start as soon as its own inputs are ready and a slot is free. Inputs are limited to 128 KiB per receiving job. A failure stops the group, including outstanding siblings. Dispatched operations can still finish.
+
+Use `timeout_ms` at the top level of a plan for an overall deadline. The SDK equivalent is `timeout:` in milliseconds on the team. A job's own timeout still applies.
+
+~~~elixir
+jobs = [
+  %{id: "outline", prompt: "Draft an outline", options: [model: model]},
+  %{id: "review", prompt: "Review the outline", depends_on: ["outline"], options: [model: model]}
+]
+{:ok, task} = Norn.Team.async(jobs, max_concurrency: 2, timeout: 120_000, notify: self())
+# Optionally call Norn.Team.cancel(task) while work is under way.
+result = Task.await(task, :infinity)
+~~~
+
+An optional observer receives `{:norn_team, task_pid, event}` with events such as `{:started, job_id, session_id}`, `{:finished, job_id}`, `:complete` or `{:stopped, reason}`. Intermediate answers stay with the coordinator and their named dependants. The caller receives all results on success. A caller exit stops its coordinator. Workers monitor the coordinator and close even if it crashes. For independent SDK sessions, `Norn.session(model: model, owner: self())` opts into the same lifetime rule. Ordinary sessions continue after callers disconnect.

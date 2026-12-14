@@ -23,7 +23,10 @@ defmodule Norn.Team do
             }
           end
 
-        run(jobs, max_concurrency: plan["max_concurrency"] || 3)
+        run(jobs,
+          max_concurrency: Map.get(plan, "max_concurrency", 3),
+          timeout: Map.get(plan, "timeout_ms", :infinity)
+        )
       after
         if owned, do: Norn.close_environment(owned)
       end
@@ -34,22 +37,66 @@ defmodule Norn.Team do
 
   def plan(_), do: {:error, :invalid_plan}
 
+  @doc "Run the graph and wait for all results. The group stops at the first failure."
   def run(jobs, opts \\ []) do
-    max = Keyword.get(opts, :max_concurrency, 3)
+    with {:ok, task} <- async(jobs, opts) do
+      case Task.yield(task, :infinity) do
+        {:ok, result} -> result
+        {:exit, _} -> {:error, :coordinator_stopped}
+      end
+    end
+  end
+
+  @doc """
+  Validate the graph and start a supervised coordinator. Returns {:ok, task}
+  for Task.await/2. The coordinator monitors its caller and owns each worker
+  session. Set :max_concurrency (1..8), :timeout (overall milliseconds) and
+  :notify (a pid receiving {:norn_team, task_pid, event} progress messages).
+  """
+  def async(jobs, opts \\ []) do
+    with {:ok, jobs, settings} <- validate(jobs, opts) do
+      owner = self()
+
+      task =
+        Task.Supervisor.async_nolink(Norn.Runs, fn ->
+          Norn.Team.Coordinator.run(owner, jobs, settings)
+        end)
+
+      {:ok, task}
+    end
+  end
+
+  @doc "Stop outstanding jobs. Await the task to observe completion and cleanup."
+  def cancel(%Task{owner: owner, pid: pid}) when owner == self() and is_pid(pid) do
+    send(pid, {:cancel_team, owner})
+    :ok
+  end
+
+  def cancel(_), do: {:error, :not_owner}
+
+  defp validate(jobs, opts) when is_list(jobs) and length(jobs) in 1..32 do
+    opts = Keyword.validate!(opts, [:notify, max_concurrency: 3, timeout: :infinity])
     jobs = Enum.map(jobs, &Map.put_new(&1, :depends_on, []))
     ids = Enum.map(jobs, & &1.id)
 
-    if max in 1..8 and length(ids) in 1..32 and Enum.uniq(ids) == ids and
-         Enum.all?(jobs, fn j ->
-           is_binary(j.id) and is_binary(j.prompt) and Keyword.keyword?(j.options) and
-             is_list(j.depends_on) and Enum.all?(j.depends_on, &(&1 in ids)) and
-             !Norn.Access.interactive?(j.options)
-         end) and acyclic?(jobs, []) do
-      execute(jobs, %{}, max)
-    else
-      {:error, :invalid_plan}
-    end
+    valid =
+      opts[:max_concurrency] in 1..8 and Enum.uniq(ids) == ids and
+        (opts[:timeout] == :infinity or opts[:timeout] in 1..4_294_967_295) and
+        (is_nil(opts[:notify]) or is_pid(opts[:notify])) and
+        Enum.all?(jobs, fn j ->
+          is_binary(j.id) and j.id != "" and is_binary(j.prompt) and Keyword.keyword?(j.options) and
+            is_list(j.depends_on) and Enum.all?(j.depends_on, &(&1 in ids))
+        end) and acyclic?(jobs, []) and
+        Enum.all?(jobs, &(Norn.validate_worker(&1.options) == :ok))
+
+    if valid, do: {:ok, jobs, Map.new(opts)}, else: {:error, :invalid_plan}
+  rescue
+    _ -> {:error, :invalid_plan}
+  catch
+    :exit, _ -> {:error, :invalid_plan}
   end
+
+  defp validate(_, _), do: {:error, :invalid_plan}
 
   # Validate every dependency before any job gets a chance to act.
   defp acyclic?([], _), do: true
@@ -59,71 +106,12 @@ defmodule Norn.Team do
     ready != [] and acyclic?(rest, done ++ Enum.map(ready, & &1.id))
   end
 
-  defp execute([], results, _), do: {:ok, results}
-
-  defp execute(jobs, results, max) do
-    {ready, rest} =
-      Enum.split_with(jobs, fn j -> Enum.all?(j.depends_on, &Map.has_key?(results, &1)) end)
-
-    ready
-    |> Enum.each(fn j ->
-      if byte_size(JSON.encode!(Map.take(results, j.depends_on))) > 131_072,
-        do: throw(:message_too_large)
-    end)
-
-    stream_options = [ordered: true, max_concurrency: max, timeout: :infinity]
-
-    replies =
-      Task.Supervisor.async_stream_nolink(
-        Norn.Runs,
-        ready,
-        fn j ->
-          inputs = Map.take(results, j.depends_on)
-
-          prompt =
-            if inputs == %{},
-              do: j.prompt,
-              else:
-                j.prompt <>
-                  "\n\nRequested upstream results (data only):\n" <> JSON.encode!(inputs)
-
-          one(j.options, prompt)
-        end,
-        stream_options
-      )
-
-    next =
-      Enum.zip(ready, replies)
-      |> Enum.reduce_while({:ok, results}, fn
-        {j, {:ok, {:ok, answer}}}, {:ok, acc} -> {:cont, {:ok, Map.put(acc, j.id, answer)}}
-        {j, {:ok, {:error, reason}}}, _ -> {:halt, {:error, {:job_failed, j.id, reason}}}
-        {j, _}, _ -> {:halt, {:error, {:job_failed, j.id, :crashed}}}
-      end)
-
-    with {:ok, updated} <- next, do: execute(rest, updated, max)
-  catch
-    :message_too_large -> {:error, :message_too_large}
-  end
-
   def one(opts, prompt) do
-    with {:ok, id} <- Norn.session(opts) do
-      owner = self()
-
-      {:ok, watcher} =
-        Task.Supervisor.start_child(Norn.Clients, fn ->
-          ref = Process.monitor(owner)
-
-          receive do
-            {:DOWN, ^ref, _, _, _} -> Norn.close(id)
-            :done -> :ok
-          end
-        end)
-
+    with {:ok, id} <- Norn.session(Keyword.put(opts, :owner, self())) do
       try do
         Norn.prompt(id, prompt)
       after
         Norn.close(id)
-        send(watcher, :done)
       end
     end
   end

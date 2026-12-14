@@ -19,9 +19,12 @@ defmodule Norn do
   Options include :environment, :tools, :system, :policy, :name, :stream,
   :store (a private directory), :context_bytes, :max_tokens, :max_cost,
   :timeout (milliseconds), :image (data URL) and :max_steps (default 12).
+  Pass :owner to close a session when that process exits. By default,
+  sessions live independently of callers and subscribers.
   """
   @session_keys [
     :environment,
+    :owner,
     :provider,
     :model,
     :system,
@@ -181,6 +184,32 @@ defmodule Norn do
     do: call(id, {:decision, request, decision})
 
   defp open_session(opts, history, recovery \\ nil) do
+    with {:ok, config} <- configuration(opts), do: start(config, history, recovery)
+  end
+
+  @doc false
+  def validate_worker(opts) do
+    with {:ok, config} <- configuration(Keyword.validate!(opts, @session_keys)) do
+      {provider, _} = config.model
+
+      cond do
+        Norn.Access.interactive?(config) ->
+          {:error, :approval_required}
+
+        !Code.ensure_loaded?(provider) ->
+          {:error, :invalid_provider}
+
+        function_exported?(provider, :chat, 3) or function_exported?(provider, :chat_stream, 4) or
+            function_exported?(provider, :run, 5) ->
+          :ok
+
+        true ->
+          {:error, :invalid_provider}
+      end
+    end
+  end
+
+  defp configuration(opts) do
     env = Keyword.get(opts, :environment)
     steps = Keyword.get(opts, :max_steps, 12)
 
@@ -195,6 +224,7 @@ defmodule Norn do
     policy = Keyword.get(opts, :policy, %{})
 
     with :ok <- validate_limits(limits, policy),
+         :ok <- check_owner(opts[:owner]),
          {:ok, model} <- resolve_model(opts[:provider], opts[:model]),
          true <- is_integer(steps) and steps > 0,
          :ok <- check_environment(env),
@@ -203,6 +233,7 @@ defmodule Norn do
          {:ok, catalog} <- Tool.catalog(Keyword.get(opts, :tools, [])) do
       config = %{
         model: model,
+        owner: opts[:owner],
         environment: env,
         catalog: catalog,
         skills: skills,
@@ -220,12 +251,19 @@ defmodule Norn do
         image: opts[:image]
       }
 
-      start(config, history, recovery)
+      {:ok, config}
     else
       false -> {:error, :invalid_max_steps}
       error -> error
     end
   end
+
+  defp check_owner(nil), do: :ok
+
+  defp check_owner(pid) when is_pid(pid) and node(pid) == node(),
+    do: if(Process.alive?(pid), do: :ok, else: {:error, :owner_down})
+
+  defp check_owner(_), do: {:error, :invalid_owner}
 
   defp validate_limits(limits, policy) do
     cond do

@@ -19,6 +19,7 @@ defmodule Norn.Session do
       config: config,
       history: history,
       env_ref: if(config.environment, do: Process.monitor(config.environment)),
+      owner_ref: if(config.owner, do: Process.monitor(config.owner)),
       run: nil,
       queue: if(recovered, do: Inbox.settle(recovered.queue, false), else: Inbox.new()),
       jobs: if(recovered, do: recovered.jobs, else: []),
@@ -38,8 +39,8 @@ defmodule Norn.Session do
 
     case result do
       :ok ->
-        if config.managed_environment && config.environment,
-          do: :ok = Norn.Environment.lease(config.environment)
+        if config.environment,
+          do: :ok = Norn.Environment.lease(config.environment, config.managed_environment)
 
         if recovered && recovered.pending do
           delta = Journal.interrupted(recovered.pending)
@@ -106,7 +107,7 @@ defmodule Norn.Session do
 
       true ->
         managed = s.config.managed_environment || (s.env_ref == nil and managed == true)
-        if managed && env && !s.env_ref, do: :ok = Norn.Environment.lease(env)
+        if env && !s.env_ref, do: :ok = Norn.Environment.lease(env, managed)
 
         config = %{
           s.config
@@ -599,6 +600,7 @@ defmodule Norn.Session do
   end
 
   def handle_info({:DOWN, ref, _, _, _}, %{env_ref: ref} = s), do: {:stop, :normal, s}
+  def handle_info({:DOWN, ref, _, _, _}, %{owner_ref: ref} = s), do: {:stop, :normal, s}
 
   def handle_info({:DOWN, ref, _, _, reason}, %{run: %{task: %{ref: ref}}} = s),
     do: {:noreply, finish(s, {:error, {:run_crashed, reason}}, Journal.interrupted(s.run))}
