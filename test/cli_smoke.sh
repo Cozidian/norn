@@ -41,6 +41,12 @@ session="$(./norn session new --provider codex --model fixture --workspace "$wor
 ./norn submit --session "$session" "fixture layout read a.md"
 test "$(./norn watch "$session")" = Norn
 ./norn stats "$session" | grep -q '"read_file":1'
+./norn transcript "$session" | python3 -c '
+import json, sys
+p = json.load(sys.stdin)
+assert p["turns"] == 1 and p["before"] is None
+assert [m["role"] for m in p["messages"]] == ["user","assistant"]'
+./norn session info "$session" --recent | grep -q '"history_window"'
 ./norn stop
 for i in {1..100}; do
   if [ ! -S "$NORN_HOME/norn.sock" ]; then break; fi

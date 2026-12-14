@@ -1,6 +1,7 @@
 defmodule Norn.TUI.View do
   @moduledoc false
-  alias Norn.TUI.{Input, Jobs}
+  alias Norn.TUI.{Conversation, Input, Jobs, Text}
+  import Norn.TUI.Text, only: [single: 1, split: 3, clip: 2, width: 1, wrap: 2]
 
   @styles %{
     brand: "1;36",
@@ -8,7 +9,7 @@ defmodule Norn.TUI.View do
     dim: "90",
     user: "1;35",
     assistant: "36",
-    event: "90",
+    event: "0",
     error: "1;31",
     inserted: "32",
     removed: "31",
@@ -56,7 +57,7 @@ defmodule Norn.TUI.View do
 
     top = [
       {:brand, split("#{brand}   #{model}#{identity}", stats, w)},
-      {:dim, s.access <> if(s.config[:memory], do: "  ·  Memory on", else: "") <> workspace},
+      {:normal, s.access <> if(s.config[:memory], do: "  ·  Memory on", else: "") <> workspace},
       {:dim, rule(w)}
     ]
 
@@ -118,7 +119,9 @@ defmodule Norn.TUI.View do
 
         s.run || s.job ->
           spinner = Enum.at(~w(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏), rem(tick, 10))
-          {:brand, spinner <> if(s.job, do: " Loading choices…", else: " Working…")}
+
+          {:brand,
+           spinner <> if(s.job, do: " Loading choices…", else: " " <> Conversation.status(s))}
 
         true ->
           nil
@@ -159,7 +162,7 @@ defmodule Norn.TUI.View do
           nil
       end
 
-    {top, Enum.reject([attention, queue, status, {:dim, hint}], &is_nil/1)}
+    {top, Enum.reject([attention, queue, status, {:normal, hint}], &is_nil/1)}
   end
 
   defp body(%{menu: %{kind: {:edit, _}, detail: edit}} = s, w, height) do
@@ -316,7 +319,7 @@ defmodule Norn.TUI.View do
     room = max(0, height - length(context))
 
     rows =
-      if s.log == [] and s.partial == "" and is_nil(s.approval),
+      if s.log == [] and s.activity.partial == "" and is_nil(s.approval),
         do: welcome(w, room),
         else: transcript(s, w, room)
 
@@ -359,7 +362,17 @@ defmodule Norn.TUI.View do
   defp change_style(_), do: :normal
 
   defp transcript(s, w, room) do
-    entries = if s.partial == "", do: s.log, else: [{:assistant, s.partial} | s.log]
+    entries =
+      cond do
+        s.activity.partial == "" ->
+          s.log
+
+        s.activity.clipped ->
+          [{:assistant, "[earlier streaming text clipped]\n" <> s.activity.partial} | s.log]
+
+        true ->
+          [{:assistant, s.activity.partial} | s.log]
+      end
 
     entries =
       if s.approval, do: [{:warn, s.preview || elem(s.approval, 2)} | entries], else: entries
@@ -379,11 +392,27 @@ defmodule Norn.TUI.View do
         header = if label, do: [{:normal, ""}, {role, label}], else: []
         style = if label == nil or role in [:warn, :error], do: role, else: :normal
 
+        visible = Text.tail(text, room + s.scroll)
+        visible = if byte_size(visible) == byte_size(text), do: prefix <> visible, else: visible
+
         rows =
-          for line <- wrap(Input.clean(prefix <> text), w) do
-            if role == :warn and change_style(line) in [:inserted, :removed],
-              do: {change_style(line), line},
-              else: {style, line}
+          for line <- wrap(Input.clean(visible), w) do
+            cond do
+              role == :warn and change_style(line) in [:inserted, :removed] ->
+                {change_style(line), line}
+
+              role == :assistant and String.starts_with?(line, ["# ", "## ", "### "]) ->
+                {:title, line}
+
+              role == :assistant and String.starts_with?(line, ["~~~", "```"]) ->
+                {:assistant, line}
+
+              role == :event and String.starts_with?(line, "· ✓") ->
+                {:inserted, line}
+
+              true ->
+                {style, line}
+            end
           end
 
         Enum.reverse(header ++ rows)
@@ -454,41 +483,4 @@ defmodule Norn.TUI.View do
 
   defp pad(lines, n),
     do: Enum.take(lines, n) ++ List.duplicate({:normal, ""}, max(0, n - length(lines)))
-
-  defp single(text), do: text |> Input.clean() |> String.replace("\n", "↵")
-
-  defp split(left, right, w) do
-    gap = w - width(left) - width(right)
-    if gap > 1, do: left <> String.duplicate(" ", gap) <> right, else: left
-  end
-
-  defp wrap(text, w), do: String.split(text, "\n") |> Enum.flat_map(&chunks(&1, w, []))
-
-  defp chunks(text, w, acc) do
-    {line, rest} = cut(text, w)
-
-    if rest == "" or line == "",
-      do: Enum.reverse([line | acc]),
-      else: chunks(rest, w, [line | acc])
-  end
-
-  defp width(text), do: text |> String.graphemes() |> Enum.sum_by(&cells/1)
-  defp cells(<<cp::utf8, _::binary>>) when cp < 128, do: 1
-  defp cells(<<cp::utf8, _::binary>>), do: :prim_tty.npwcwidth(cp)
-
-  defp clip(text, w), do: elem(cut(text, w), 0)
-
-  defp cut(text, w) do
-    rest = skip(text, w)
-    {binary_part(text, 0, byte_size(text) - byte_size(rest)), rest}
-  end
-
-  defp skip("", _), do: ""
-  defp skip(text, n) when n <= 0, do: text
-
-  defp skip(text, n) do
-    {char, rest} = String.next_grapheme(text)
-    size = cells(char)
-    if size > n, do: text, else: skip(rest, n - size)
-  end
 end

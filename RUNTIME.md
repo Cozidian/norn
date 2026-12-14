@@ -146,11 +146,19 @@ endpoint = {:socket, Norn.Journal.root()}
 
 The socket and embedded clients use the same [command handlers](lib/norn/runtime.ex). An operation that changes the active session returns its ID. Use that ID for subsequent calls.
 
+For long conversations, call `Norn.Client.subscribe(endpoint, id, history: :recent)`. You get up to 160 dialogue messages and 256 KiB of message text without tool bodies or system instructions. Individual messages over 128 KiB show a marked excerpt. The source history stays intact. Use `snapshot.history_window.before` to fetch the previous page with `Norn.transcript(id, cursor)` until the cursor is nil. Cursors remain valid as new turns arrive. Select `history: :none` for a status check or omit the option for the full transcript.
+
+Use `./norn session info ID --recent`, `./norn transcript ID` and `./norn transcript ID BEFORE` for bounded CLI queries. The terminal fetches recent dialogue on attach. Scroll with PgUp or use `/earlier` to load earlier pages. Move between lines of a multiline draft with ↑ and ↓. Use Ctrl-← and Ctrl-→ to move by word.
+
+An active snapshot includes elapsed milliseconds, model steps, tool counts, eight recent tool outcomes, the latest progress update and up to 64 KiB of provisional response text. Earlier streaming text may be clipped. The final answer replaces it. Provisional text stays in the live session.
+
 | Operation | Request fields and result |
 |---|---|
 | info, sessions, children | Session snapshot with effective permissions, live conversations or direct forks |
 | saved, resume, rename | Browse saved history, reopen a target ID or set a name of up to 80 characters |
 | subscribe | Snapshot followed by session events across multiple turns, including finished, queue and steered |
+| transcript | Optional before cursor. Returns a dialogue page with source turn numbers and a cursor for earlier messages. |
+| proposal, edits, edit, undo | Preview a pending request or review recent text changes. Pass request for a proposal or edit for a recorded change. |
 | enqueue, steer | Prompt with optional files and skills for enqueue or an optional target run for steer |
 | queue, pause_queue, resume_queue, clear_queue, dequeue | Inspect or control pending turns. Pass item to dequeue. |
 | invoke | Supply a registered tool name and an arguments object. Returns a run ID. The usual policy and approval checks apply. |

@@ -1,7 +1,7 @@
 defmodule Norn.Session do
   @moduledoc false
   use GenServer, restart: :temporary
-  alias Norn.{Directory, Edits, Inbox, JobSet, Journal}
+  alias Norn.{Activity, Directory, Edits, Inbox, JobSet, Journal, Transcript}
 
   def start_link({id, _, _, _} = args) do
     GenServer.start_link(__MODULE__, args,
@@ -63,7 +63,10 @@ defmodule Norn.Session do
   end
 
   @impl true
-  def handle_call(:info, _, s), do: {:reply, snapshot(s), s}
+  def handle_call({:info, mode}, _, s), do: {:reply, snapshot(s, mode), s}
+
+  def handle_call({:transcript, before}, _, s),
+    do: {:reply, Transcript.page(s.history, before), s}
 
   def handle_call({:rename, name}, _, s) do
     record(s, "renamed", %{name: name})
@@ -120,13 +123,13 @@ defmodule Norn.Session do
     end
   end
 
-  def handle_call(:attach, {pid, _}, s) do
+  def handle_call({:attach, mode}, {pid, _}, s) do
     observers = Map.put_new_lazy(s.observers, pid, fn -> Process.monitor(pid) end)
-    {:reply, {:ok, snapshot(s)}, %{s | observers: observers}}
+    {:reply, {:ok, snapshot(s, mode)}, %{s | observers: observers}}
   end
 
-  def handle_call(:monitor, from, s) do
-    {:reply, {:ok, info}, s} = handle_call(:attach, from, s)
+  def handle_call({:monitor, mode}, from, s) do
+    {:reply, {:ok, info}, s} = handle_call({:attach, mode}, from, s)
     {:reply, {:ok, info, self()}, s}
   end
 
@@ -507,6 +510,7 @@ defmodule Norn.Session do
       from: from,
       prompt: text,
       tool: tool,
+      activity: Activity.new(),
       job_grant: nil,
       model_started: false,
       sending: nil,
@@ -536,6 +540,8 @@ defmodule Norn.Session do
   end
 
   defp publish(s, event) do
+    s = update_in(s.run.activity, &Activity.observe(&1, event))
+
     s =
       case event do
         {:tool_started, name, _} when name in ["bash", "run_command", "run_host_command"] ->
@@ -571,7 +577,7 @@ defmodule Norn.Session do
   @impl true
   def handle_info({:stream, id, event}, %{run: %{id: id}} = s) do
     notify(s, event)
-    {:noreply, s}
+    {:noreply, update_in(s.run.activity, &Activity.observe(&1, event))}
   end
 
   def handle_info({:deadline, id}, %{run: %{id: id}} = s), do: {:noreply, stop_run(s, :timeout)}
@@ -685,7 +691,21 @@ defmodule Norn.Session do
     for pid <- Map.keys(s.observers), do: send(pid, {:norn, s.id, run, event})
   end
 
-  defp snapshot(s) do
+  defp active(nil, _), do: nil
+
+  defp active(run, mode) do
+    %{
+      id: run.id,
+      prompt: if(mode == :all, do: run.prompt, else: Transcript.excerpt(run.prompt)),
+      tool: run.tool,
+      elapsed_ms: System.monotonic_time(:millisecond) - run.start,
+      activity: run.activity
+    }
+  end
+
+  defp snapshot(s, mode) do
+    {history, window} = Transcript.window(s.history, mode)
+
     %{
       id: s.id,
       name: s.config.name,
@@ -701,12 +721,13 @@ defmodule Norn.Session do
       queue: s.queue,
       jobs: JobSet.list(s.jobs),
       command_count: s.command_count,
-      history: s.history,
+      history: history,
+      history_window: window,
       last: s.last,
       tools: Map.keys(s.config.catalog),
       skills: Enum.map(Norn.Skills.list(s.config.skills), & &1.name),
       approval: s.approval && Map.take(s.approval, [:id, :name, :arguments]),
-      active: s.run && Map.take(s.run, [:id, :prompt, :tool])
+      active: active(s.run, mode)
     }
   end
 end

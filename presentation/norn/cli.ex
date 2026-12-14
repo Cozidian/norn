@@ -10,7 +10,8 @@ defmodule Norn.CLI do
   norn chat [--plain] [--profile NAME] [--workspace DIR] [--write] [--podman --shell]
   norn start | serve | status | stop
   norn session new [--name NAME] [--share ID] [--workspace DIR]
-  norn sessions | session attach ID | session info ID | session close ID
+  norn sessions | session attach ID | session info ID [--recent] | session close ID
+  norn transcript ID [BEFORE]
   norn session open ID [--workspace DIR] [--write]
   norn session branch ID [--turn N] | session fork ID DIR [--podman]
   norn session diff ID | session merge ID FILE ...
@@ -119,6 +120,15 @@ defmodule Norn.CLI do
   end
 
   def run(["sessions"]), do: remote(%{op: "list"})
+  def run(["transcript", id]), do: remote(%{op: "transcript", id: id})
+
+  def run(["transcript", id, before]) do
+    case Integer.parse(before) do
+      {cursor, ""} when cursor >= 0 -> remote(%{op: "transcript", id: id, before: cursor})
+      _ -> {:error, :invalid_cursor}
+    end
+  end
+
   def run(["resume"]), do: Norn.TUI.start(%{"resume_history" => nil})
   def run(["resume", id]), do: Norn.TUI.start(%{"resume_history" => id})
   def run(["session", "rename", id, name]), do: remote(%{op: "rename", id: id, name: name})
@@ -150,6 +160,10 @@ defmodule Norn.CLI do
   def run([op, id]) when op in ["cancel", "watch"], do: remote(%{op: op, id: id}, op == "watch")
   def run([op, id, key]) when op in ["allow", "deny"], do: remote(%{op: op, id: id, request: key})
   def run(["session", "attach", id]), do: attach(id)
+
+  def run(["session", "info", id, "--recent"]),
+    do: remote(%{op: "info", id: id, history: "recent"})
+
   def run(["session", op, id]) when op in ["info", "close", "diff"], do: remote(%{op: op, id: id})
   def run(["session", "merge", id | paths]), do: remote(%{op: "merge", id: id, paths: paths})
 
@@ -365,7 +379,7 @@ defmodule Norn.CLI do
   end
 
   defp attach(id) do
-    with {:ok, data} <- Server.request(%{op: "info", id: id}) do
+    with {:ok, data} <- Server.request(%{op: "info", id: id, history: "recent"}) do
       for %{"role" => role, "content" => text} <- data["history"],
           role in ["user", "assistant"],
           text != "",
@@ -389,7 +403,7 @@ defmodule Norn.CLI do
           prompt ->
             result =
               if prompt == "/usage",
-                do: remote(%{op: "info", id: id}),
+                do: remote(%{op: "info", id: id, history: "none"}),
                 else: remote(%{op: "ask", id: id, prompt: prompt}, true)
 
             if match?({:error, _}, result), do: IO.puts(:stderr, inspect(result))

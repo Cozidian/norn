@@ -399,4 +399,62 @@ defmodule Norn.TUITest do
     assert keys(s, "/changes\r").notice =~ "No text edits"
     State.key(s, :quit)
   end
+
+  test "grapheme and word movement preserve multiline drafts without triggering history" do
+    draft = {"start\n日本\nfour", "th"}
+    assert {"start\n日本", "\nfourth"} = Input.vertical(draft, :up)
+    assert {"start\n日本\nfo", "urth"} = Input.vertical({"start\n日本", "\nfourth"}, :down)
+    assert {"text", "\nmore"} = Input.vertical({"text", "\nmore"}, :up)
+    assert {"one ", "å🇳🇴 three"} = Input.edit({"one å🇳🇴 ", "three"}, :word_left)
+    assert {"one å🇳🇴", " three"} = Input.edit({"one", " å🇳🇴 three"}, :word_right)
+    assert {"", ""} = Input.edit({"  ", ""}, :word)
+    s = %State{draft: draft, history: [{"old", []}]}
+    assert State.key(s, :up).recall == nil
+    assert State.key(s, :down).draft == draft
+
+    assert {[:word_left, :word_right, :word_left, :word_right], ""} =
+             Input.decode("\e[1;5D\e[1;5C\eb\ef")
+  end
+
+  test "line tails agree with full rendering across block and Unicode boundaries" do
+    alias Norn.TUI.Text
+    long = String.duplicate("å界 ", 1000)
+    text = Enum.join([long, long, "", "last", long, "終わり", ""], "\n")
+
+    for n <- 1..10 do
+      assert Text.tail(text, n) == text |> String.split("\n") |> Enum.take(-n) |> Enum.join("\n")
+    end
+
+    assert Text.wrap("🤝abc", 1) == ["…", "a", "b", "c"]
+    assert Text.wrap("ábc界", 2) == ["áb", "c", "界"]
+    assert Text.wrap("abcdef", 3) == ["abc", "def"]
+  end
+
+  test "returning to a streaming session shows activity, earlier pages and no extra request", c do
+    history =
+      for i <- 1..90 do
+        [%{role: :user, content: "request #{i}"}, %{role: :assistant, content: "answer #{i}"}]
+      end
+
+    file = Path.join(c.tmp_dir, "checkpoint")
+    :ok = Norn.Checkpoint.save(file, List.flatten(history))
+    {:ok, id} = Norn.resume(file, model: TestModel)
+    {:ok, _} = Norn.attach(id)
+    {:ok, run} = Norn.submit(id, "wait")
+    assert_receive {:norn, ^id, ^run, :model_started}, 1000
+    :ok = Norn.detach(id)
+    s = State.init(c.config, nil) |> loaded() |> keys("\r/switch #{id}\r")
+    assert length(s.log) == 161
+    assert s.started
+    assert render(s) =~ "Thinking"
+    assert render(s) =~ "step 1"
+    assert s.older == 20
+    s = keys(s, "/earlier\r")
+    assert s.older == nil
+    assert length(s.log) == 181
+    assert List.last(s.log) == {:user, "request 1"}
+    assert Norn.info(id).active.id == run
+    :ok = Norn.cancel(id)
+    State.key(s, :quit)
+  end
 end

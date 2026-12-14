@@ -5,10 +5,11 @@ defmodule Norn.Server do
   """
   alias Norn.{Journal, Protocol, Runtime}
 
+  @packet_size 8_388_608
   @options [
     :binary,
     packet: :line,
-    packet_size: 8_388_608,
+    packet_size: @packet_size,
     active: false,
     send_timeout: 5000,
     send_timeout_close: true
@@ -123,7 +124,21 @@ defmodule Norn.Server do
     end
   end
 
-  defp send_line(sock, value), do: :gen_tcp.send(sock, [JSON.encode_to_iodata!(value), "\n"])
+  defp send_line(sock, value) do
+    line = [JSON.encode_to_iodata!(value), "\n"]
+
+    cond do
+      IO.iodata_length(line) <= @packet_size ->
+        :gen_tcp.send(sock, line)
+
+      is_map_key(value, :event) or is_map_key(value, :ok) ->
+        :gen_tcp.send(sock, [JSON.encode!(%{error: "message_too_large"}), "\n"])
+        {:error, :message_too_large}
+
+      true ->
+        {:error, :message_too_large}
+    end
+  end
 
   def request(query, root \\ Journal.root(), on_event \\ fn _ -> :ok end, owner \\ nil) do
     with {:ok, sock} <- connect(root) do
@@ -177,7 +192,7 @@ defmodule Norn.Server do
   defp dispatch(%{"op" => "list"}, store, _) do
     rows =
       for id <- Journal.list(store) do
-        case Norn.info(id) do
+        case Norn.info(id, history: :none) do
           %{} = s ->
             Map.take(s, [:id, :name, :active, :approval, :selection, :tools])
 
@@ -211,7 +226,7 @@ defmodule Norn.Server do
 
   defp dispatch(%{"op" => "open", "id" => id, "options" => opts}, store, _) do
     with true <- Journal.exists?(store, id),
-         {:error, :not_found} <- Norn.info(id) do
+         {:error, :not_found} <- Norn.info(id, history: :none) do
       Norn.Options.open(
         opts |> Map.put_new("stream", true) |> Map.put(:managed_environment, true),
         store,
@@ -260,13 +275,14 @@ defmodule Norn.Server do
   end
 
   defp action(%{"op" => "ask"} = q, id, emit) do
-    with {:ok, _} <- Norn.attach(id),
+    with {:ok, _} <- Norn.attach(id, history: :none),
          {:ok, run} <- Runtime.command(id, "submit", q),
          do: watch(id, run, emit)
   end
 
   defp action(%{"op" => "subscribe"} = q, id, emit) do
-    with {:ok, snapshot, ref} <- Norn.monitor(id) do
+    with {:ok, mode} <- Norn.Transcript.mode(q["history"]),
+         {:ok, snapshot, ref} <- Norn.monitor(id, history: mode) do
       if q["activity"] == true, do: Norn.Directory.watch(id)
       emit.(%{type: "snapshot", info: Runtime.describe(snapshot)})
       follow(id, ref, emit)
@@ -274,7 +290,7 @@ defmodule Norn.Server do
   end
 
   defp action(%{"op" => "watch"} = q, id, emit) do
-    case Norn.attach(id) do
+    case Norn.attach(id, history: :none) do
       {:ok, %{active: %{id: run}, approval: approval}} ->
         if q["run"] && q["run"] != run do
           {:error, :stale_run}
@@ -343,7 +359,7 @@ defmodule Norn.Server do
         {:error, :invalid_request}
     after
       2000 ->
-        case Norn.info(id) do
+        case Norn.info(id, history: :none) do
           %{active: %{id: ^run}} -> watch(id, run, emit)
           _ -> {:error, :interrupted}
         end

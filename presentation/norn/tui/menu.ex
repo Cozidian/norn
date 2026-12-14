@@ -23,6 +23,7 @@ defmodule Norn.TUI.Menu do
     {"steer", "Correct an active run   Tab"},
     {"cancel", "Stop the active run   Esc"},
     {"sessions", "Switch live conversations   Ctrl-S"},
+    {"earlier", "Load older messages in this conversation"},
     {"resume", "Open a saved conversation"},
     {"rename", "Name this conversation"},
     {"new", "Fresh conversation · same workspace"},

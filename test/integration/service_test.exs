@@ -488,4 +488,93 @@ defmodule Norn.ServiceTest do
     :ok = Norn.Client.unsubscribe(sub)
     stop(root, task)
   end
+
+  defmodule PausedStream do
+    def chat(_, _, _), do: raise("streaming expected")
+
+    def chat_stream(_, _, opts, emit) do
+      emit.("Already visible")
+      send(opts[:owner], {:waiting, self()})
+
+      receive do
+        :continue ->
+          emit.(" and complete")
+          {:ok, "Already visible and complete"}
+      end
+    end
+  end
+
+  test "late subscribers see the current stream once and receive the remainder", %{root: root} do
+    task = start(root)
+
+    {:ok, id} =
+      Norn.session(model: {PausedStream, owner: self()}, store: Path.join(root, "sessions"))
+
+    {:ok, _} = Norn.attach(id, history: :none)
+    {:ok, run} = Norn.submit(id, "Explain")
+    assert_receive {:norn, ^id, ^run, {:delta, "Already visible"}}, 1000
+    assert_receive {:waiting, worker}, 1000
+    :ok = Norn.detach(id)
+    {:ok, snapshot, sub} = Norn.Client.subscribe({:socket, root}, id, history: :recent)
+    assert snapshot.active.id == run
+    assert snapshot.active.elapsed_ms >= 0
+    assert snapshot.active.activity.steps == 1
+    assert snapshot.active.activity.partial == "Already visible"
+    refute_received {:norn, ^id, ^run, {:delta, "Already visible"}}
+    send(worker, :continue)
+    assert_receive {:norn, ^id, ^run, {:delta, " and complete"}}, 1000
+    assert_receive {:norn, ^id, ^run, {:finished, {:ok, "Already visible and complete"}}}, 1000
+    assert Norn.info(id).active == nil
+
+    assert {:ok, %{history: []}} =
+             Norn.Client.command({:socket, root}, id, "info", %{"history" => "none"})
+
+    assert {:ok, %{messages: [%{turn: 1, role: "user"}, %{turn: 1, role: "assistant"}]}} =
+             Norn.Client.command({:socket, root}, id, "transcript")
+
+    :ok = Norn.Client.unsubscribe(sub)
+    stop(root, task)
+  end
+
+  test "the service can reconnect to a transcript larger than one socket packet", %{root: root} do
+    task = start(root)
+    file = Path.join(root, "large.json")
+    chunk = String.duplicate("Z", 256 * 1024)
+
+    turns =
+      for n <- 1..33 do
+        [
+          %{role: :user, content: "inspect #{n}"},
+          %{
+            role: :assistant,
+            content: "",
+            calls: [%{name: "read_file", arguments: %{"path" => "sample"}}]
+          },
+          %{role: :tool, name: "read_file", content: chunk},
+          %{role: :assistant, content: "complete #{n}"}
+        ]
+      end
+
+    :ok = Norn.Checkpoint.save(file, List.flatten(turns))
+    assert File.stat!(file).size > 8 * 1024 * 1024
+    {:ok, id} = Norn.resume(file, model: TestModel, store: Path.join(root, "sessions"))
+    endpoint = {:socket, root}
+    assert {:error, "message_too_large"} = Norn.Client.command(endpoint, id, "info")
+    assert {:ok, snapshot, sub} = Norn.Client.subscribe(endpoint, id, history: :recent)
+    assert length(snapshot.history) == 66
+    assert snapshot.history_window.turns == 33
+    assert snapshot.history_window.total == 132
+    assert List.last(snapshot.history).content == "complete 33"
+    assert :erlang.external_size(snapshot) < 64_000
+
+    assert {:error, "invalid_history_mode"} =
+             Norn.Client.command(endpoint, id, "info", %{"history" => 42})
+
+    assert {:error, "invalid_cursor"} =
+             Norn.Client.command(endpoint, id, "transcript", %{"before" => 1000})
+
+    assert length(Norn.info(id).history) == 132
+    assert :ok = Norn.Client.unsubscribe(sub)
+    stop(root, task)
+  end
 end

@@ -309,18 +309,32 @@ defmodule Norn do
   def resume_queue(id), do: call(id, :resume_queue)
 
   @doc "Return a snapshot and subscribe the caller to {:norn, session_id, run_ref, event} messages."
-  def attach(id), do: call(id, :attach)
+  def attach(id, opts \\ []), do: snapshot(id, :attach, opts)
 
   @doc "Subscribe with a monitor for abrupt session exits. The observer owns the reference."
-  def monitor(id) do
-    with {:ok, info, pid} <- call(id, :monitor), do: {:ok, info, Process.monitor(pid)}
+  def monitor(id, opts \\ []) do
+    with {:ok, info, pid} <- snapshot(id, :monitor, opts), do: {:ok, info, Process.monitor(pid)}
   end
 
   @doc "Unsubscribe this caller without interrupting a run."
   def detach(id), do: call(id, :detach)
 
-  @doc "Get the session's tool names, environment pid, completed history and active run."
-  def info(id), do: call(id, :info)
+  @doc """
+  Inspect the session's grants, completed history and active run. Pass
+  history: :recent to get a bounded dialogue page or :none to skip history.
+  The same options apply to attach/2 and monitor/2.
+  """
+  def info(id, opts \\ []), do: snapshot(id, :info, opts)
+
+  defp snapshot(id, operation, opts) do
+    case Keyword.get(opts, :history, :all) do
+      mode when mode in [:all, :recent, :none] -> call(id, {operation, mode})
+      _ -> {:error, :invalid_history_mode}
+    end
+  end
+
+  @doc "Get a page of dialogue before a snapshot's history_window.before cursor."
+  def transcript(id, before \\ nil), do: call(id, {:transcript, before})
 
   @doc "Give a session a searchable name. The name survives journal recovery."
   def rename(id, name) when is_binary(name) do

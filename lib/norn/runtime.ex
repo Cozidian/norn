@@ -8,9 +8,13 @@ defmodule Norn.Runtime do
 
   def command(id, op, args \\ %{})
 
-  def command(id, "info", _) do
-    with %{} = s <- Norn.info(id), do: {:ok, describe(s)}
+  def command(id, "info", q) do
+    with {:ok, mode} <- Norn.Transcript.mode(q["history"]),
+         %{} = s <- Norn.info(id, history: mode),
+         do: {:ok, describe(s)}
   end
+
+  def command(id, "transcript", q), do: Norn.transcript(id, q["before"])
 
   def command(id, "permissions", %{"mode" => mode} = q) when is_binary(mode) do
     with {:ok, opts} <- Norn.settings(id) do
@@ -22,7 +26,7 @@ defmodule Norn.Runtime do
     do: Norn.memory(id, enabled)
 
   def command(id, op, q) when op in ["notes", "remember", "forget"] do
-    case Norn.info(id) do
+    case Norn.info(id, history: :none) do
       %{persistent: false} -> {:error, :ephemeral_memory}
       %{environment: env} -> note(op, env, q)
       err -> err
@@ -30,7 +34,7 @@ defmodule Norn.Runtime do
   end
 
   def command(id, "files", _) do
-    case Norn.info(id) do
+    case Norn.info(id, history: :none) do
       %{permissions: %{"read_file" => action, "list_files" => list}, environment: env}
       when action != :deny and list != :deny and is_pid(env) ->
         paths =
@@ -115,7 +119,7 @@ defmodule Norn.Runtime do
   def command(id, "jobs", _), do: Norn.jobs(id)
 
   def command(id, "start_job", %{"command" => cmd}) when is_binary(cmd) do
-    with %{tools: tools} <- Norn.info(id) do
+    with %{tools: tools} <- Norn.info(id, history: :none) do
       name = if "start_container_job" in tools, do: "start_container_job", else: "start_job"
       Norn.invoke(id, name, %{"command" => cmd})
     end

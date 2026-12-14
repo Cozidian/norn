@@ -34,7 +34,9 @@ defmodule Norn.Tools.Family do
   end
 
   def describe(parent) do
-    for id <- Norn.children(parent), %{environment: env} = info <- [Norn.info(id)], is_pid(env) do
+    for id <- Norn.children(parent),
+        %{environment: env} = info <- [Norn.info(id, history: :none)],
+        is_pid(env) do
       status =
         cond do
           info.approval -> "approval"

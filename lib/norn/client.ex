@@ -46,11 +46,12 @@ defmodule Norn.Client do
   per session per caller. Monitor handle.ref for disconnects. Use command/4
   for submit, enqueue and steering while subscribed. With activity: true,
   :sessions_changed events indicate a change to the live directory.
+  Use history: :recent for a bounded dialogue page or :none to skip history.
   """
   def subscribe(endpoint, id, opts \\ [])
 
   def subscribe(:local, id, opts) do
-    with {:ok, info, ref} <- Norn.monitor(id) do
+    with {:ok, info, ref} <- Norn.monitor(id, Keyword.take(opts, [:history])) do
       watch = if opts[:activity], do: Norn.Directory.watch(id)
       {:ok, Runtime.describe(info), %{id: id, ref: ref, task: nil, watch: watch}}
     end
@@ -68,7 +69,12 @@ defmodule Norn.Client do
         end
 
         Server.request(
-          %{"id" => id, "op" => "subscribe", "activity" => opts[:activity] == true},
+          %{
+            "id" => id,
+            "op" => "subscribe",
+            "activity" => opts[:activity] == true,
+            "history" => opts[:history]
+          },
           root,
           on_event,
           Process.monitor(owner)
@@ -119,7 +125,7 @@ defmodule Norn.Client do
   end
 
   def submit(:local, id, params) do
-    with {:ok, _} <- Norn.attach(id) do
+    with {:ok, _} <- Norn.attach(id, history: :none) do
       case Runtime.command(id, "submit", params) do
         {:ok, run} ->
           {:ok, run}
@@ -134,7 +140,7 @@ defmodule Norn.Client do
   def submit({:socket, root}, id, params), do: relay(root, id, Map.put(params, "op", "ask"))
 
   def watch(:local, id, run) do
-    case Norn.attach(id) do
+    case Norn.attach(id, history: :none) do
       {:ok, %{active: %{id: ^run}, approval: approval}} ->
         if approval,
           do:
@@ -235,6 +241,41 @@ defmodule Norn.Client do
     for key <- keys, k = Atom.to_string(key), Map.has_key?(map, k), into: %{}, do: {key, map[k]}
   end
 
+  defp activity(nil), do: Norn.Activity.new()
+
+  defp activity(data) do
+    fields(data, ~w(steps calls current progress partial clipped omitted)a)
+    |> Map.put(:recent, Enum.map(data["recent"] || [], &fields(&1, [:name, :ok])))
+  end
+
+  defp active(nil), do: nil
+
+  defp active(data) do
+    fields(data, [:id, :prompt, :tool, :elapsed_ms])
+    |> Map.put(:activity, activity(data["activity"]))
+  end
+
+  defp messages(list) do
+    for m <- list,
+        do:
+          fields(m, [
+            :role,
+            :content,
+            :name,
+            :calls,
+            :call_id,
+            :failed,
+            :steering,
+            :turn,
+            :clipped
+          ])
+  end
+
+  defp decode("transcript", data) do
+    fields(data, [:before, :total, :turns, :clipped])
+    |> Map.put(:messages, messages(data["messages"]))
+  end
+
   defp decode("info", data) do
     usage = data["usage"]
     index = data["skill_index"]
@@ -245,10 +286,6 @@ defmodule Norn.Client do
         |> Map.put(:scope, if(e["scope"] == "project", do: :project, else: :user))
       end
 
-    history =
-      for m <- data["history"],
-          do: fields(m, [:role, :content, :name, :calls, :call_id, :failed, :steering])
-
     fields(
       data,
       ~w(id name origin mode memory persistent permissions tools skills error command_count)a
@@ -256,8 +293,9 @@ defmodule Norn.Client do
     |> Map.merge(%{
       environment: fields(data["environment"], [:root, :backend]),
       selection: fields(data["selection"], [:provider, :model, :kind]),
-      history: history,
-      active: fields(data["active"], [:id, :prompt, :tool]),
+      history: messages(data["history"]),
+      history_window: fields(data["history_window"], [:before, :total, :turns, :clipped]),
+      active: active(data["active"]),
       jobs: decode("jobs", data["jobs"] || []),
       queue: decode("queue", data["queue"]),
       approval: fields(data["approval"], [:id, :name, :arguments]),

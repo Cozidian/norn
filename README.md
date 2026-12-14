@@ -124,9 +124,10 @@ To try an installed game skill, choose Directory and enter a path such as `~/Gam
 | `@` or `/files` | Select a text file under the workspace root |
 | `/clear` | Remove pending skill and file selections |
 | Esc or `/cancel` | Interrupt a running turn |
-| ↑ and ↓ | Recall prompts or navigate a picker |
+| ↑ and ↓ | Recall prompts, move between draft lines or navigate a picker |
+| Ctrl-← and Ctrl-→ | Move one word at a time |
 | Alt-Enter | Insert a newline |
-| PgUp and PgDn | Scroll the conversation |
+| PgUp and PgDn | Scroll the conversation, loading earlier dialogue as needed |
 | `/help` | Show keyboard shortcuts |
 | `/branch` | Copy the conversation in its current environment |
 | `/new` | Start an independent conversation in the current environment |

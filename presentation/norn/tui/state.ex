@@ -1,7 +1,7 @@
 defmodule Norn.TUI.State do
   @moduledoc false
   alias Norn.{Client, ProviderCLI, Providers}
-  alias Norn.TUI.{Input, Jobs, Menu, Review}
+  alias Norn.TUI.{Conversation, Input, Jobs, Menu, Review}
 
   defstruct config: nil,
             resume: nil,
@@ -37,7 +37,9 @@ defmodule Norn.TUI.State do
             run: nil,
             approval: nil,
             preview: nil,
-            partial: "",
+            activity: Norn.Activity.new(),
+            started: nil,
+            older: nil,
             history: [],
             recall: nil
 
@@ -74,7 +76,7 @@ defmodule Norn.TUI.State do
   end
 
   defp connect_to(s, id) do
-    with {:ok, info, sub} <- Client.subscribe(s.endpoint, id, activity: true),
+    with {:ok, info, sub} <- Client.subscribe(s.endpoint, id, activity: true, history: :recent),
          do: {:ok, selected(%{s | subscription: sub}, info)}
   end
 
@@ -156,7 +158,7 @@ defmodule Norn.TUI.State do
   def event(%{id: id} = s, {:norn, id, _, {:renamed, name}}), do: %{s | name: name}
 
   def event(%{id: id} = s, {:norn, id, _, :settings_changed}) do
-    case request(s, "info") do
+    case request(s, "info", %{"history" => "none"}) do
       {:ok, info} ->
         updated = project(s, info)
         %{updated | usage: s.usage, queue: s.queue, commands: s.commands, jobs: s.jobs}
@@ -180,18 +182,18 @@ defmodule Norn.TUI.State do
   end
 
   def event(%{id: id} = s, {:norn, id, run, {:action_started, name}}),
-    do: %{s | run: run, action: name, commands: 0, partial: "", notice: nil}
+    do: Conversation.start(s, run, name)
 
   def event(%{id: id} = s, {:norn, id, run, {:started, prompt}}) do
     if run == s.run do
       s
     else
-      log(%{s | run: run, action: nil, commands: 0, partial: "", notice: nil}, :user, prompt)
+      log(Conversation.start(s, run), :user, prompt)
     end
   end
 
   def event(%{id: id, run: ref} = s, {:norn, id, ref, event}) when not is_nil(ref),
-    do: progress(s, event)
+    do: progress(Conversation.observe(s, event), event)
 
   def event(s, _), do: s
 
@@ -204,7 +206,7 @@ defmodule Norn.TUI.State do
         approval: nil,
         preview: nil,
         decision: {"", ""},
-        partial: "",
+        activity: Norn.Activity.new(),
         notice: "Session disconnected. Use /sessions to reconnect."
     }
   end
@@ -248,7 +250,7 @@ defmodule Norn.TUI.State do
     do: %{s | menu: nil}
 
   defp switch(s, {:ok, id}) do
-    case Client.subscribe(s.endpoint, id, activity: true) do
+    case Client.subscribe(s.endpoint, id, activity: true, history: :recent) do
       {:ok, info, sub} ->
         if s.subscription, do: Client.unsubscribe(s.subscription)
         drafts = if s.id, do: Map.put(s.drafts, s.id, {s.draft, s.context}), else: s.drafts
@@ -293,38 +295,22 @@ defmodule Norn.TUI.State do
   end
 
   defp selected(s, info) do
-    messages =
-      for %{role: role, content: text} <- info.history,
-          role in [:user, :assistant, "user", "assistant"],
-          text != "",
-          do: {if(role in [:user, "user"], do: :user, else: :assistant), text}
-
-    history = for {:user, text} <- Enum.reverse(messages), do: {text, []}
+    s = s |> project(info) |> Conversation.restore(info)
 
     s = %{
-      project(s, info)
+      s
       | menu: nil,
-        log: Enum.reverse(messages),
-        history: history,
         recall: nil,
         scroll: 0,
         notice: nil,
-        partial: "",
         decision: {"", ""},
         approval: nil,
         preview: nil,
-        action: nil,
-        run: nil
+        directory_dirty: true,
+        attention: 0,
+        other_runs: 0
     }
 
-    s =
-      case info.active do
-        nil -> s
-        %{tool: name, id: run} when is_binary(name) -> %{s | action: name, run: run}
-        active -> log(%{s | run: active.id}, :user, active.prompt)
-      end
-
-    s = %{s | directory_dirty: true, attention: 0, other_runs: 0}
     if a = info.approval, do: progress(s, {:approval, a.id, a.name, a.arguments}), else: s
   end
 
@@ -365,7 +351,7 @@ defmodule Norn.TUI.State do
     :quit
   end
 
-  def key(s, :page_up), do: %{s | scroll: s.scroll + 6}
+  def key(s, :page_up), do: Conversation.page_up(s)
   def key(s, :page_down), do: %{s | scroll: max(0, s.scroll - 6)}
 
   def key(%{id: id} = s, :sessions) when not is_nil(id) do
@@ -433,8 +419,12 @@ defmodule Norn.TUI.State do
     end
   end
 
-  def key(s, :up), do: recall(s, 1)
-  def key(s, :down), do: recall(s, -1)
+  def key(s, key) when key in [:up, :down] do
+    case if(s.recall, do: :single, else: Input.vertical(s.draft, key)) do
+      :single -> recall(s, if(key == :up, do: 1, else: -1))
+      draft -> %{s | draft: draft}
+    end
+  end
 
   def key(s, :enter) do
     case String.trim(text(s)) do
@@ -736,11 +726,13 @@ defmodule Norn.TUI.State do
   defp command(s, "workspace " <> dir), do: permissions(s, Path.expand(dir))
 
   defp command(s, "tools") do
-    case request(s, "info") do
+    case request(s, "info", %{"history" => "none"}) do
       {:ok, info} -> show_tools(project(s, info))
       {:error, reason} -> fail(s, reason)
     end
   end
+
+  defp command(s, "earlier"), do: Conversation.earlier(s)
 
   defp command(s, "sessions") do
     case request(s, "sessions") do
@@ -851,7 +843,7 @@ defmodule Norn.TUI.State do
   defp memory(s, enabled), do: changed(s, request(s, "memory", %{"enabled" => enabled}))
 
   defp changed(s, {:ok, id}) when id == s.id do
-    case request(s, "info") do
+    case request(s, "info", %{"history" => "none"}) do
       {:ok, info} -> %{project(s, info) | notice: "Updated · /tools to inspect grants"}
       {:error, r} -> fail(s, r)
     end
@@ -999,7 +991,7 @@ defmodule Norn.TUI.State do
 
       {:ok, ref} ->
         s = sent(s, prompt)
-        log(%{s | run: ref, commands: 0, partial: ""}, :user, prompt)
+        log(Conversation.start(s, ref), :user, prompt)
 
       {:error, reason} ->
         fail(s, reason)
@@ -1027,8 +1019,7 @@ defmodule Norn.TUI.State do
   defp progress(s, {:steered, _, prompt}), do: log(s, :user, prompt)
   defp progress(s, {:usage, report}), do: %{s | usage: Norn.Usage.add(s.usage, report)}
 
-  defp progress(s, {:delta, text}), do: %{s | partial: s.partial <> text}
-  defp progress(s, {:agent_progress, text}), do: log(%{s | partial: ""}, :event, text)
+  defp progress(s, {:agent_progress, text}), do: log(s, :event, text)
 
   defp progress(s, {:skills_selected, items}),
     do: log(s, :event, Enum.map_join(items, "   ", &("$" <> &1.name)))
@@ -1078,7 +1069,15 @@ defmodule Norn.TUI.State do
     do: log(s, :error, "#{name} · #{ProviderCLI.error(reason)}")
 
   defp progress(%{action: name} = s, {:finished, result}) when is_binary(name) do
-    s = %{s | run: nil, action: nil, approval: nil, preview: nil, partial: "", decision: {"", ""}}
+    s = %{
+      s
+      | run: nil,
+        action: nil,
+        approval: nil,
+        preview: nil,
+        activity: Norn.Activity.new(),
+        decision: {"", ""}
+    }
 
     case result do
       {:ok, _} when name in ["start_job", "start_container_job"] -> s
@@ -1088,11 +1087,20 @@ defmodule Norn.TUI.State do
   end
 
   defp progress(s, {:finished, result}) do
-    s = %{s | run: nil, approval: nil, preview: nil, partial: "", decision: {"", ""}, notice: nil}
+    s = %{
+      s
+      | run: nil,
+        approval: nil,
+        preview: nil,
+        activity: Norn.Activity.new(),
+        decision: {"", ""},
+        notice: nil
+    }
 
     case result do
       {:ok, text} ->
-        log(s, :assistant, text) |> log(:event, "Commands started by Norn · #{s.commands}")
+        s = log(s, :assistant, text)
+        if s.commands > 0, do: log(s, :event, "Commands started by Norn · #{s.commands}"), else: s
 
       {:error, reason} when reason in [:cancelled, "cancelled"] ->
         log(s, :event, "Cancelled · ↑ recalls your prompt")

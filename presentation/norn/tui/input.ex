@@ -6,6 +6,14 @@ defmodule Norn.TUI.Input do
     "\e[B" => :down,
     "\e[C" => :right,
     "\e[D" => :left,
+    "\e[1;5D" => :word_left,
+    "\e[1;5C" => :word_right,
+    "\e[1;3D" => :word_left,
+    "\e[1;3C" => :word_right,
+    "\eb" => :word_left,
+    "\ef" => :word_right,
+    "\e\x7f" => :word,
+    "\ed" => :delete_word,
     "\eOA" => :up,
     "\eOB" => :down,
     "\eOC" => :right,
@@ -29,6 +37,8 @@ defmodule Norn.TUI.Input do
     <<3>> => :interrupt,
     <<4>> => :quit,
     <<1>> => :home,
+    <<2>> => :left,
+    <<6>> => :right,
     <<5>> => :end,
     <<21>> => :clear,
     <<23>> => :word,
@@ -108,16 +118,53 @@ defmodule Norn.TUI.Input do
     {left <> char, tail}
   end
 
+  def edit({left, right}, :word_left) do
+    keep = left |> String.reverse() |> String.replace(~r/^\s*\S*/u, "") |> String.reverse()
+    {keep, binary_part(left, byte_size(keep), byte_size(left) - byte_size(keep)) <> right}
+  end
+
+  def edit({left, right}, :word_right) do
+    tail = String.replace(right, ~r/^\s*\S*/u, "")
+    {left <> binary_part(right, 0, byte_size(right) - byte_size(tail)), tail}
+  end
+
+  def edit({left, right}, :word), do: {elem(edit({left, right}, :word_left), 0), right}
+  def edit({left, right}, :delete_word), do: {left, elem(edit({left, right}, :word_right), 1)}
+
   def edit({left, right}, :backspace), do: {elem(pop(left), 0), right}
   def edit({left, right}, :delete), do: {left, elem(String.next_grapheme(right) || {"", ""}, 1)}
   def edit({left, right}, :home), do: {"", left <> right}
   def edit({left, right}, :end), do: {left <> right, ""}
-  def edit({left, right}, :word), do: {String.replace(left, ~r/\S+\s*$/u, ""), right}
   def edit(_, :clear), do: {"", ""}
   def edit(pair, :newline), do: edit(pair, "\n")
   def edit(pair, {:paste, text}), do: edit(pair, text)
   def edit({left, right}, text) when is_binary(text), do: {left <> text, right}
   def edit(pair, _), do: pair
+
+  # Move across logical lines while composing. Single-line drafts still
+  # use the arrow keys for prompt recall, including the original unsent text.
+  def vertical({left, right} = draft, direction) do
+    {head, before} = List.pop_at(String.split(left, "\n"), -1)
+    [tail | after_lines] = String.split(right, "\n")
+    column = String.length(head)
+
+    case {direction, before, after_lines} do
+      {:up, [_ | _], _} ->
+        {line, earlier} = List.pop_at(before, -1)
+        {a, b} = String.split_at(line, column)
+        {Enum.join(earlier ++ [a], "\n"), b <> "\n" <> head <> right}
+
+      {:down, _, [line | later]} ->
+        {a, b} = String.split_at(line, column)
+        {left <> tail <> "\n" <> a, Enum.join([b | later], "\n")}
+
+      {_, [], []} ->
+        :single
+
+      _ ->
+        draft
+    end
+  end
 
   defp pop(""), do: {"", ""}
 

@@ -156,7 +156,7 @@ defmodule Norn.Options do
   end
 
   defp environment(%{"share" => id} = flags) do
-    with %{environment: env} when is_pid(env) <- Norn.info(id),
+    with %{environment: env} when is_pid(env) <- Norn.info(id, history: :none),
          %{backend: backend} <- Norn.Environment.info(env) do
       if (flags["podman"] && backend != :podman) || (flags["documents"] && backend == :podman),
         do: {:error, :backend_mismatch},

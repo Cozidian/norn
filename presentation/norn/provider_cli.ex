@@ -245,6 +245,10 @@ defmodule Norn.ProviderCLI do
   def error(:job_finished), do: "This job has already ended."
   def error(:unknown_job), do: "No such job in this session. Check /jobs."
   def error(:unknown_edit), do: "This edit is no longer available. Check /changes."
+
+  def error(:message_too_large),
+    do: "Message exceeds 8 MiB. Use norn transcript ID for paged history."
+
   def error({:conflict, path}), do: error("conflict " <> inspect(path))
   def error("conflict " <> path), do: "File changed · kept the current version of " <> path
   def error(:job_unavailable), do: "Background jobs require Bash and Python 3 on a POSIX host."
@@ -277,13 +281,20 @@ defmodule Norn.ProviderCLI do
 
   def error(:workspace_required), do: "Start with --workspace DIR to grant workspace access."
   def error(:invalid_attachments), do: "Attach at most 12 text files per turn."
+  def error({:attachment, path, :denied}), do: "Could not attach #{inspect(path)} (read denied)."
 
   def error({:attachment, path, reason}),
     do: "Could not attach #{inspect(path)} (#{error(reason)})."
 
   def error(:not_text), do: "UTF-8 text required"
   def error(:too_large), do: "file exceeds 256 KiB"
-  def error(:denied), do: "read denied"
+  def error(:denied), do: "Permission denied."
+  def error(:preview_unavailable), do: "Context requires unrestricted read access to this file."
+  def error(:no_change), do: "The proposed edit leaves the file unchanged."
+  def error(:text_not_found), do: "The expected text was absent. Read the file again."
+  def error(:ambiguous_match), do: "Several passages match. Include more surrounding text."
+  def error(:unknown_skill), do: "Unknown skill. Use /skills to see available names."
+  def error(:unknown_tool), do: "Tool unavailable. Check /tools and /permissions."
   def error(:context_limit), do: "context_limit · Shorten the prompt or remove files."
 
   def error({:connection_failed, provider}),
@@ -303,8 +314,9 @@ defmodule Norn.ProviderCLI do
   for code <- ~w(parent_read_only busy stale_run idle unknown_item queue_full queue_too_large
                  steering_in_flight steer_text_only superseded_by_steering stale_request
                  workspace_required invalid_attachments context_limit codex_login_required
-                 job_limit jobs_running job_finished unknown_job unknown_edit job_unavailable tool_only
-                 invalid_session_name ephemeral_history
+                 job_limit jobs_running job_finished unknown_job unknown_edit job_unavailable tool_only message_too_large
+                 invalid_session_name ephemeral_history denied preview_unavailable no_change
+                 text_not_found ambiguous_match unknown_skill unknown_tool
                  codex_model_unavailable codex_usage_limit codex_turn_failed)a do
     def error(unquote(Atom.to_string(code))), do: error(unquote(code))
   end
