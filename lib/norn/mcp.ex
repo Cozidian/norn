@@ -61,7 +61,7 @@ defmodule Norn.MCP do
           request(port, "initialize", %{
             protocolVersion: @version,
             capabilities: %{},
-            clientInfo: %{name: "norn", version: "0.3.0"}
+            clientInfo: %{name: "norn", version: "0.4.0"}
           })
 
         unless data["protocolVersion"] in [@version, "2025-03-26", "2024-11-05"] and

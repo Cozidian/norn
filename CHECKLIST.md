@@ -1,6 +1,6 @@
 # Runtime verification
 
-The checks below define the scope of Norn 0.3. Green means the listed behavior has been exercised. External provider availability is tracked separately.
+The checks below define the scope of Norn 0.4. Green means the listed behavior has been exercised. External provider availability is tracked separately.
 
 | Area | Verified behavior | Evidence |
 |---|---|---|
@@ -14,8 +14,8 @@ The checks below define the scope of Norn 0.3. Green means the listed behavior h
 | 🟢 Tool system | Native and external tools support discovery, typed arguments, optional fields and validation. | [Capabilities](test/capabilities_test.exs) |
 | 🟢 Coding | Literal search, numbered reads, syntax checks, atomic single-file patches and fork previews. | [Capabilities](test/capabilities_test.exs) |
 | 🟢 Documents and images | DOCX and XLSX round trips, PDF text extraction, artifact checks and image request encoding. | [Office tests](test/capabilities_test.exs), [image fixtures](test/cloud_test.exs), [manual verification](#manual-verification) |
-| 🟢 Permissions | A named action can be denied or approved once. Recovery clears capabilities. | [Approval tests](test/runtime_test.exs), [client tests](test/integration/service_test.exs) |
-| 🟢 Instructions and skills | Built-in profiles combine with explicitly selected project instructions and skill content. | [Profile tests](test/capabilities_test.exs) |
+| 🟢 Permissions | Named actions can be denied or approved once. Host programs always require a fresh decision. | [Host tests](test/host_test.exs), [client tests](test/integration/service_test.exs) |
+| 🟢 Instructions and skills | Installed skills are indexed, matched per turn and paired with linked guides. Project skills require opt-in. | [Skill tests](test/skills_test.exs), [Codex CLI fixture](test/cli_smoke.sh) |
 | 🟢 MCP | A local stdio server advertises a typed tool and accepts a validated call. | [MCP test](test/capabilities_test.exs), [fixture](test/fixtures/mcp.py) |
 | 🟢 Subagents | Supervised delegation and parallel dependency graphs with selective result sharing, deadlines and concurrency limits. | [Team tests](test/team_test.exs) |
 | 🟢 Observability | Per-run records, replay, usage, timing, interruption markers and tool counts. | [Runtime tests](test/runtime_test.exs), [CLI verification](test/cli_smoke.sh) |

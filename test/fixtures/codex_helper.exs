@@ -100,16 +100,26 @@ defmodule Fixture do
           sandbox: %{type: "readOnly", networkAccess: mode == "unsafe"}
         })
 
-        if mode != "unsafe", do: turn(mode)
+        if mode != "unsafe", do: turn(mode, params)
     end
   end
 
-  defp turn(mode) do
+  defp turn(mode, thread) do
     %{"method" => "turn/start", "id" => id, "params" => params} = read()
 
     if mode == "smoke" do
       [%{"text" => text}] = params["input"]
-      true = text in ["read a.md", "line one\nline two"]
+
+      case text do
+        "fixture layout read a.md" ->
+          true = thread["developerInstructions"] =~ "Use the fixture instructions."
+          true = thread["developerInstructions"] =~ "A verified layout guide."
+          true = Enum.any?(thread["dynamicTools"], &(&1["name"] == "norn_read_skill_resource"))
+
+        "line one\nline two" ->
+          false = thread["developerInstructions"] =~ "Use the fixture instructions."
+      end
+
       Process.sleep(500)
     end
 

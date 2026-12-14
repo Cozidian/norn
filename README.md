@@ -47,6 +47,18 @@ See the **[provider guide](PROVIDERS.md)** for login, key storage, model discove
 
 **Cloud sessions send prompts and tool results to the selected provider.** Reading a file can put its contents in the model context. Choose a workspace that can be shared with that provider.
 
+## Use installed skills
+
+The CLI discovers personal skills and selects relevant instructions for each prompt. Preview the match offline or pin a skill explicitly.
+
+```sh
+./norn skills list
+./norn skills match "Move my Omarchy bar to the bottom"
+./norn chat --provider codex --model MODEL_ID --skill omarchy
+```
+
+Matched instructions and guides can be sent to the selected provider. Use `--no-skills` to turn off automatic selection. Project skills require `--project-skills`. Loading a skill grants no host commands. See [installed skills](RUNTIME.md#installed-skills) and [approved host commands](RUNTIME.md#approved-host-commands) before enabling desktop actions.
+
 ## Run in the background
 
 ```sh
@@ -67,6 +79,7 @@ Use `./norn chat` for a standalone terminal. A workspace grants text reads, sear
 
 | In the terminal | What happens |
 | --- | --- |
+| `/skills` | List indexed skills |
 | `/cancel` | Interrupt a running turn |
 | `/branch` | Copy the conversation in its current environment |
 | `/new` | Start an independent conversation in the current environment |
@@ -129,7 +142,7 @@ podman build -t localhost/norn-worker:dev .
 mix norn --provider openrouter --model VENDOR/MODEL_ID --workspace /path/to/disposable-copy --podman --write --shell
 ```
 
-In Elixir, use `backend: :podman` when opening an environment or forking. Add `Norn.Tools.Shell` explicitly to the session's tools to grant command execution. The local backend always rejects shell calls.
+In Elixir, use `backend: :podman` when opening an environment or forking. Add `Norn.Tools.Shell` explicitly to the session's tools to grant command execution. The local workspace backend rejects container shell calls. Separately granted host programs require approval on every call.
 
 The host owns sessions and model calls. A persistent Elixir worker in each container handles workspace operations. The worker runs without external networking and mounts **the selected directory read-write**. Shell access grants arbitrary commands in that container, including changes to mounted files even without `--write`. Use a disposable fork for experiments. Keep credentials and sensitive files outside it.
 
@@ -155,7 +168,7 @@ end
 
 Extensions are trusted Elixir code running on the host. Tools may also use typed JSON schemas. Use the [environment API](lib/norn/environment.ex) to route file operations to the selected backend.
 
-## Scope of 0.3
+## Scope of 0.4
 
 - Each session accepts one active prompt. Each environment serializes its operations. External editors and other runtimes can still change files.
 - Norn's model loop allows 12 model calls by default and up to 16 tools per response. The number of model calls is configurable with `max_steps:`. Codex manages its own loop. Inspect the actual results before relying on an answer.

@@ -16,7 +16,7 @@ defmodule Norn.Terminal do
         IO.puts("Norn · #{selection.provider} · #{selection.model} · #{id}")
 
         IO.puts(
-          "Commands  /new  /branch  /fork DIR  /sessions  /switch ID  /usage  /cancel  /save FILE  /quit"
+          "Commands  /new  /branch  /fork DIR  /sessions  /switch ID  /usage  /skills  /cancel  /save FILE  /quit"
         )
 
         loop(id, Keyword.delete(config, :image))
@@ -65,7 +65,8 @@ defmodule Norn.Terminal do
                 Norn.cancel(id)
 
               run.approval ->
-                Norn.decide(id, run.approval, if(text in ["y", "Y"], do: :allow, else: :deny))
+                {name, key} = run.approval
+                Norn.decide(id, key, Norn.Tools.Host.decision(name, key, text))
 
               true ->
                 IO.puts("Running. Type /cancel to interrupt.")
@@ -105,8 +106,15 @@ defmodule Norn.Terminal do
   end
 
   defp progress({:approval, key, name, args}, run) do
-    IO.write("Allow #{name} #{inspect(args)}? [y/N] ")
-    %{run | approval: key}
+    IO.write(Norn.Tools.Host.approval(name, args, key))
+    %{run | approval: {name, key}}
+  end
+
+  defp progress({:skills_selected, skills}, run) do
+    for s <- skills,
+        do: IO.puts("  · skill " <> s.name <> if(s.guide, do: " / " <> s.guide, else: ""))
+
+    run
   end
 
   defp progress({:delta, chunk}, run) do
@@ -133,6 +141,11 @@ defmodule Norn.Terminal do
 
   defp command("/quit", _, _), do: :quit
   defp command("", id, _), do: id
+
+  defp command("/skills", id, _) do
+    IO.puts(Enum.join(Norn.info(id).skills, "\n"))
+    id
+  end
 
   defp command("/sessions", id, _) do
     for sid <- Norn.sessions() do
@@ -203,6 +216,17 @@ defmodule Norn.Terminal do
         provider: provider,
         model: model
       )
+
+    opts =
+      if opts[:environment] != config[:environment] do
+        opts
+        |> Keyword.update!(:tools, fn tools ->
+          Enum.reject(tools, &match?({Norn.Tools.Host, _}, &1))
+        end)
+        |> Keyword.update!(:skills, &Norn.Skills.without_project/1)
+      else
+        opts
+      end
 
     switch(Norn.session(opts), id)
   end

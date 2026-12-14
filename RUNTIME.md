@@ -1,4 +1,4 @@
-# Using Norn 0.3
+# Using Norn 0.4
 
 Build the local executable with `mix escript.build`. Use `./norn` in the checkout or put the executable on your PATH. You need Erlang/OTP 29 on the host. All commands also work through `mix norn` with Elixir 1.20.
 
@@ -92,11 +92,42 @@ Only a live fork with its parent environment available supports `diff` and `merg
 ```
 
 - A workspace grants listing, text reads, literal search, numbered line ranges and Elixir/JSON syntax checks. Search inspects up to 5,000 paths and returns up to 100 matches. `--write` adds file creation, unique replacement and ordered exact edits applied together to one file. No changes are made if a patch fails to match.
-- `--instructions` reads a trusted `AGENTS.md` from the explicit workspace root. `--skill` adds the contents of one selected Markdown file. Each file is limited to 64 KiB. Neither option runs scripts.
+- `--instructions` reads a trusted `AGENTS.md` from the explicit workspace root. `--skill` selects a named skill or a Markdown file. Each file is limited to 64 KiB. Neither option runs scripts.
 - `--approve` asks before every granted Norn tool. `--policy` accepts a JSON object of tool names mapped to `allow`, `deny` or `ask`. A specific name takes precedence over `*`. Policy cannot grant an absent tool. The default permits granted built-ins. A headless local request denies an action that requires confirmation.
 - For a service session, use `./norn sessions` to see pending approvals, then `./norn allow ID REQUEST` or `./norn deny ID REQUEST`. Each decision is valid for one request. SDK observers receive `{:approval, key, name, args}` and call `Norn.decide(id, key, :allow)` or `:deny`.
 - For MCP, point `--mcp` at a trusted JSON file containing an executable and arguments, such as `["/absolute/path/to/server", "--stdio"]`. Discovery **executes the server on the host**. Calls use a fresh stdio connection, with tool names prefixed by `mcp_`. MCP tools default to `ask`. This client supports tools, pagination and text results with a structured result fallback. It does not keep server state across calls.
 - Native extensions can supply a `schema` using string keys. Norn checks object fields, required and optional properties, arrays, primitive types, enums and numeric ranges. It rejects undeclared fields by default. This is a subset of JSON Schema. Validate application-specific constraints in the tool.
+
+### Installed skills
+
+The CLI indexes the names and descriptions of installed skills at session creation. Preview a match without invoking a model or executing a command.
+
+```sh
+./norn skills list
+./norn skills match "Move my Omarchy bar to the bottom"
+./norn skills match "How do I adjust Hyprland window gaps?"
+./norn ask --provider codex --model "$MODEL_ID" "Explain how to move my Omarchy bar"
+./norn chat --provider codex --model "$MODEL_ID" --skill omarchy
+```
+
+- Personal skill roots are `~/.norn/skills`, `~/.agents/skills`, `~/.codex/skills` and `~/.claude/skills` in precedence order. An entry is a direct child directory containing `SKILL.md`. If multiple roots supply the same name, the first wins. User skill directories can be symlinks to installed packages. Hidden directories are skipped.
+- To trust project instructions, add `--project-skills`. This gives `.agents/skills` in the explicit workspace or current directory priority. Project skill directories must be real directories. Only enable this for projects you trust. Use `skill_dirs` in the JSON defaults or a profile to replace the personal search roots with a list of absolute paths.
+- The front matter must contain a name and description. The reader supports plain or quoted scalars and indented descriptions using `>` or `|`. The header must end within the first 8 KiB. `disable-model-invocation: true` makes a skill manual. Each instruction file or guide is limited to 64 KiB of UTF-8 text.
+- A local keyword match selects at most one automatic skill per prompt, favoring an exact name. Pin one or more skills by repeating `--skill NAME` or `--skill /path/to/SKILL.md`. Pinning named skills replaces automatic selection. Plain Markdown files supplied explicitly still work as static instructions. Use `--no-skills` to disable automatic selection or `/skills` to list indexed names during local chat.
+- Matched instructions and at most one relevant linked guide go to the selected provider for that turn. Other referenced guides can be read with `read_skill_resource`. Only relative Markdown links to `.md` or `.txt` files within the skill folder are eligible. Absolute paths, parent traversal and symlinks inside the skill are refused. The directory remains separate from the working project. No file tools or command permissions are necessary for matching.
+- A `skills_selected` event records names and chosen guides. Automatic instruction text is transient. Explicitly requested tool results, user messages and model responses may still contain guide text in the journal. Use `--ephemeral` for private local work. Reopen a service session with `session open` to select skills again after recovery. For the Elixir SDK, opt in with `Norn.session(model: model, skills: :auto)` or pass the catalog returned by `Norn.Skills.configure/1`.
+
+### Approved host commands
+
+By default a skill can give advice without changing your computer. To let it propose calls to a specific installed program, open a trusted local session.
+
+```sh
+./norn chat --provider codex --model "$MODEL_ID" --skill omarchy --host-command omarchy
+```
+
+Repeat `--host-command PROGRAM` to grant additional executables. The program resolves to an absolute path at session creation. Norn shows the exact program and argument list before every call. In the local terminal, type `allow REQUEST_ID` using the displayed ID to approve once. Press Enter to deny. In service mode, review `./norn sessions` and use `./norn allow SESSION_ID REQUEST_ID` or `./norn deny SESSION_ID REQUEST_ID`. A policy may deny a command. An `allow` policy still requires a fresh approval. Non-interactive one-shot requests deny approval prompts.
+
+**Host programs run with your OS permissions in your home directory.** They can access files, other programs, desktop services and the network. The workspace boundary does not constrain them. Choose trusted commands, inspect every argument and avoid approving shell interpreters or programs that accept arbitrary scripts. A single program can perform many actions. Sensitive arguments and captured output may enter the transcript. The tool passes arguments directly, without shell interpolation, using GNU `timeout` for a 15-second deadline. Output is limited to 64 KiB. A cancellation or timeout cannot undo a completed action. The tool is unavailable in Podman and `--share` sessions. Workspace forks and journal recovery drop the grant.
 
 ### Documents and images
 

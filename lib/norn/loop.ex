@@ -2,6 +2,7 @@ defmodule Norn.Loop do
   @moduledoc false
 
   def run(config, history, prompt, emit) do
+    {config, history} = Norn.Skills.prepare(config, history, prompt, emit)
     specs = config.catalog |> Enum.sort() |> Enum.map(fn {_, {_, spec}} -> spec end)
     input = %{role: :user, content: prompt}
     input = if config.image, do: Map.put(input, :image, config.image), else: input

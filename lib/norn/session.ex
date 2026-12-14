@@ -100,7 +100,9 @@ defmodule Norn.Session do
   def handle_call({:decision, _, _}, _, s), do: {:reply, {:error, :stale_request}, s}
 
   def handle_call({:event, id, {:authorize, name, args}}, from, %{run: %{id: id}} = s) do
-    case Map.get(s.config.policy, name, Map.get(s.config.policy, "*", :allow)) do
+    action = Map.get(s.config.policy, name, Map.get(s.config.policy, "*", :allow))
+
+    case Norn.Tools.Host.policy(name, action) do
       :ask ->
         key = Journal.id()
         record(s, "approval_requested", %{name: name, request: key, arguments: args})
@@ -290,6 +292,7 @@ defmodule Norn.Session do
       history: s.history,
       last: s.last,
       tools: Map.keys(s.config.catalog),
+      skills: Enum.map(Norn.Skills.list(s.config.skills), & &1.name),
       approval: s.approval && Map.delete(s.approval, :from),
       active: s.run && Map.take(s.run, [:id, :prompt])
     }

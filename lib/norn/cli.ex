@@ -15,7 +15,9 @@ defmodule Norn.CLI do
   norn watch ID | cancel ID | allow ID REQUEST | deny ID REQUEST
   norn logs ID [--follow] | stats ID | history [ID] | tools [--mcp SERVER.json]
   norn team PLAN.json
-  Options: --skill FILE --instructions --delegate --approve --policy JSON --documents
+  norn skills [list | match PROMPT] [--project-skills] [--workspace DIR]
+  Options: --skill NAME_OR_FILE --no-skills --project-skills --host-command PROGRAM
+           --instructions --delegate --approve --policy JSON --documents
            --max-tokens N --max-cost USD --max-steps N --context-bytes N
            --timeout MS --ephemeral --resume CHECKPOINT
   """
@@ -40,6 +42,24 @@ defmodule Norn.CLI do
 
   def run([cmd | _] = args) when cmd in ["providers", "models", "login", "logout", "quota"],
     do: ProviderCLI.run(args)
+
+  def run(["skills" | args]) do
+    with {:ok, flags, words} <- Options.parse(args),
+         {:ok, flags} <- Options.config(flags),
+         {:ok, skills} <- Norn.Skills.configure(flags) do
+      case words do
+        list when list in [[], ["list"]] ->
+          print(Norn.Skills.list(skills))
+
+        ["match" | [_ | _] = prompt] ->
+          with {:ok, selected} <- Norn.Skills.activate(skills, Enum.join(prompt, " ")),
+               do: print(Enum.map(selected, &Map.take(&1, [:name, :guide, :refs])))
+
+        _ ->
+          {:error, "Use norn skills list or norn skills match PROMPT"}
+      end
+    end
+  end
 
   def run(["serve"]), do: Server.serve()
   def run(["start"]), do: start()
@@ -199,8 +219,9 @@ defmodule Norn.CLI do
       {:norn, ^id, ^run, {:approval, key, name, args}} ->
         decision =
           if match?({:ok, _}, :io.columns()) do
-            IO.write(:stderr, "Allow #{name} #{inspect(args)}? [y/N] ")
-            if IO.gets("") in ["y\n", "Y\n"], do: :allow, else: :deny
+            IO.write(:stderr, Norn.Tools.Host.approval(name, args, key))
+            line = IO.gets("")
+            Norn.Tools.Host.decision(name, key, if(is_binary(line), do: String.trim(line)))
           else
             :deny
           end
@@ -235,7 +256,7 @@ defmodule Norn.CLI do
       %{"request" => request} = e ->
         IO.puts(
           :stderr,
-          "#{inspect(e)}\nUse norn allow #{query.id} #{request} or norn deny #{query.id} #{request}"
+          "#{inspect(e, limit: :infinity, printable_limit: :infinity, charlists: :as_lists)}\nUse norn allow #{query.id} #{request} or norn deny #{query.id} #{request}"
         )
 
       %{"delta" => chunk} when stream == true ->

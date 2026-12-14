@@ -38,7 +38,10 @@ defmodule Norn.Options do
           documents: :boolean,
           code: :boolean,
           instructions: :boolean,
-          skill: :string,
+          skill: [:string, :keep],
+          skills: :boolean,
+          project_skills: :boolean,
+          host_command: [:string, :keep],
           system: :string,
           mcp: :string,
           policy: :string,
@@ -61,10 +64,28 @@ defmodule Norn.Options do
       {:error, :invalid_options}
     else
       flags =
-        Map.new(opts, fn {k, v} ->
+        Map.new(Keyword.drop(opts, [:skill, :host_command]), fn {k, v} ->
           {to_string(k),
-           if(k in [:workspace, :mcp, :skill, :image, :resume], do: Path.expand(v), else: v)}
+           if(k in [:workspace, :mcp, :image, :resume], do: Path.expand(v), else: v)}
         end)
+
+      flags =
+        Enum.reduce([:skill, :host_command], flags, fn key, acc ->
+          values =
+            for value <- Keyword.get_values(opts, key),
+                do:
+                  if(
+                    String.contains?(value, "/") or
+                      (key == :skill and String.ends_with?(value, ".md")),
+                    do: Path.expand(value),
+                    else: value
+                  )
+
+          if values == [], do: acc, else: Map.put(acc, to_string(key), values)
+        end)
+
+      flags =
+        if flags["project_skills"], do: Map.put(flags, "project_root", File.cwd!()), else: flags
 
       {:ok, flags, rest}
     end
@@ -116,7 +137,9 @@ defmodule Norn.Options do
 
   def build(flags, store) do
     with :ok <- check(flags),
-         {:ok, system} <- instructions(flags),
+         {:ok, skills} <- Norn.Skills.configure(flags),
+         {:ok, system} <- instructions(flags, skills),
+         {:ok, host} <- Tools.Host.configure(flags["host_command"]),
          {:ok, image} <- Norn.Image.load(flags["image"]),
          {:ok, mcp} <- external(flags["mcp"]),
          {:ok, policy} <- policy(flags, mcp),
@@ -140,7 +163,8 @@ defmodule Norn.Options do
 
       opts =
         [
-          tools: tools ++ mcp ++ children,
+          tools: tools ++ mcp ++ children ++ host,
+          skills: skills,
           environment: env,
           policy: policy,
           store: store,
@@ -156,6 +180,9 @@ defmodule Norn.Options do
 
   defp check(f) do
     cond do
+      f["host_command"] && (f["podman"] || f["share"]) ->
+        {:error, :host_requires_local_session}
+
       f["workspace"] && f["share"] ->
         {:error, :choose_workspace_or_share}
 
@@ -195,11 +222,13 @@ defmodule Norn.Options do
 
   defp environment(_), do: {:ok, nil, nil}
 
-  defp instructions(flags) do
+  defp instructions(flags, skills) do
     project = if flags["instructions"], do: Path.join(flags["workspace"], "AGENTS.md")
 
-    with {:ok, project} <- text(project), {:ok, skill} <- text(flags["skill"]) do
-      result = [flags["system"], project, skill] |> Enum.reject(&is_nil/1) |> Enum.join("\n\n")
+    with {:ok, project} <- text(project) do
+      result =
+        [flags["system"], project | skills.plain] |> Enum.reject(&is_nil/1) |> Enum.join("\n\n")
+
       {:ok, if(result != "", do: result)}
     end
   end
@@ -226,6 +255,10 @@ defmodule Norn.Options do
 
   defp policy(flags, mcp) do
     defaults = for mod <- mcp, spec <- Norn.Tool.discover(mod), into: %{}, do: {spec.name, :ask}
+
+    defaults =
+      if flags["host_command"], do: Map.put(defaults, "run_host_command", :ask), else: defaults
+
     values = if flags["approve"], do: Map.put(defaults, "*", :ask), else: defaults
 
     pairs =
@@ -244,7 +277,10 @@ defmodule Norn.Options do
         else: entries
 
     if is_map(pairs),
-      do: {:ok, Map.merge(values, entries)},
+      do:
+        {:ok,
+         Map.merge(values, entries)
+         |> Map.new(fn {name, action} -> {name, Tools.Host.policy(name, action)} end)},
       else: {:error, :invalid_policy}
   rescue
     _ -> {:error, :invalid_policy}

@@ -12,11 +12,26 @@ SH
 chmod +x "$work/codex"
 test "$(command -v codex)" = "$work/codex"
 mkdir "$work/project"
+mkdir -m 700 "$NORN_HOME"
+mkdir -p "$work/skills/fixture"
+printf '{"defaults":{"skill_dirs":["%s/skills"]}}\n' "$work" > "$NORN_HOME/config.json"
+cat > "$work/skills/fixture/SKILL.md" <<'SKILL'
+---
+name: fixture
+description: >
+  Project workflow using a test adapter.
+---
+Use the fixture instructions.
+[Layout guide](layout.md)
+SKILL
+printf 'A verified layout guide.' > "$work/skills/fixture/layout.md"
+./norn skills match 'fixture layout' | grep -q '"guide":"layout.md"'
+test "$(./norn skills match --no-skills 'fixture layout')" = '[]'
 printf "Norn" > "$work/project/a.md"
 ./norn start
 trap './norn stop >/dev/null 2>&1 || true' EXIT
 session="$(./norn session new --provider codex --model fixture --workspace "$work/project")"
-./norn submit --session "$session" "read a.md"
+./norn submit --session "$session" "fixture layout read a.md"
 test "$(./norn watch "$session")" = Norn
 ./norn stats "$session" | grep -q '"read_file":1'
 ./norn stop
@@ -29,8 +44,9 @@ done
 import json,sys
 s=json.load(sys.stdin)
 assert s["history"][-1]["content"]=="Norn" and s["usage"]["totals"]["total_tokens"]==30
-assert s["history"][0]["content"]=="read a.md"
+assert s["history"][0]["content"]=="fixture layout read a.md"
 assert not s["tools"] and s["environment"] is None
+assert "verified layout guide" not in json.dumps(s["history"])
 '
 test "$(printf 'line one\nline two\n' | ./norn ask --ephemeral --provider codex --model fixture --workspace "$work/project")" = Norn
 if ./norn ask --ephemeral --provider codex --model fixture --context-bytes 1 "must fail" > "$work/out" 2>"$work/err"; then

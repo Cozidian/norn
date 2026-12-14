@@ -1,0 +1,344 @@
+defmodule Norn.Skills do
+  @moduledoc """
+  Index local skill descriptions. Select instructions on each turn, without
+  changing the workspace or permanently adding the catalog to the transcript.
+  """
+  alias Norn.Workspace
+  defstruct entries: %{}, pinned: [], automatic: true, plain: []
+  @max 65_536
+  @stop ~w(the and for are any all use when with this that from your into about what where how who which
+           why can could should would please like want using have will does make create write build give
+           describe explain change help show there these those through only before after more some other read
+           file files user users project also their they then name update skill skills)
+  @name ~r/\A[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}\z/
+  def defaults(home \\ System.user_home!()) do
+    for dir <- ~w(.norn .agents .codex .claude), do: Path.join([home, dir, "skills"])
+  end
+
+  def normalize(nil), do: {:ok, %__MODULE__{automatic: false}}
+  def normalize(false), do: normalize(nil)
+  def normalize(:auto), do: configure(%{})
+  def normalize(%__MODULE__{} = s), do: {:ok, s}
+  def normalize(_), do: {:error, :invalid_skills}
+
+  def configure(flags) do
+    automatic = flags["skills"] != false
+    selected = List.wrap(flags["skill"])
+    dirs = flags["skill_dirs"] || defaults()
+
+    project =
+      if flags["project_skills"], do: flags["workspace"] || flags["project_root"] || File.cwd!()
+
+    if is_list(dirs) and Enum.all?(dirs, &is_binary/1) and Enum.all?(selected, &is_binary/1) do
+      entries = if automatic or selected != [], do: discover(dirs, project), else: %{}
+
+      Enum.reduce_while(
+        selected,
+        {:ok, %__MODULE__{entries: entries, automatic: automatic}},
+        fn choice, {:ok, s} ->
+          case pin(s, choice) do
+            {:ok, s} -> {:cont, {:ok, s}}
+            err -> {:halt, err}
+          end
+        end
+      )
+    else
+      {:error, :invalid_skills}
+    end
+  end
+
+  # User installations often link an entire skill directory to a system
+  # package. Pin the resolved target. Never follow links in a project tree.
+  def discover(dirs, project \\ nil) do
+    personal = for dir <- dirs, do: {Path.expand(dir), :user}
+
+    sources =
+      if project do
+        case Workspace.resolve(Path.expand(project), ".agents/skills") do
+          {:ok, dir} -> [{dir, :project} | personal]
+          _ -> personal
+        end
+      else
+        personal
+      end
+
+    Enum.reduce(sources, %{}, fn {dir, scope}, index ->
+      names =
+        case File.ls(dir) do
+          {:ok, files} -> Enum.sort(files)
+          _ -> []
+        end
+
+      Enum.reduce(names, index, fn name, acc ->
+        with true <- String.valid?(name) and !String.starts_with?(name, "."),
+             {:ok, root} <- target(Path.join(dir, name), scope, 8),
+             {:ok, entry} <- metadata(Path.join(root, "SKILL.md"), scope) do
+          Map.put_new(acc, entry.name, entry)
+        else
+          _ -> acc
+        end
+      end)
+    end)
+  end
+
+  defp target(_, _, 0), do: :error
+
+  defp target(dir, scope, n) do
+    case File.lstat(dir) do
+      {:ok, %{type: :directory}} ->
+        {:ok, dir}
+
+      {:ok, %{type: :symlink}} when scope == :user ->
+        with {:ok, to} <- File.read_link(dir),
+             do: target(Path.expand(to, Path.dirname(dir)), scope, n - 1)
+
+      _ ->
+        :error
+    end
+  end
+
+  defp metadata(path, scope) do
+    with {:ok, %{type: :regular, size: n}} when n <= @max <- File.lstat(path),
+         {:ok, header} when is_binary(header) <-
+           File.open(path, [:read, :binary], &IO.binread(&1, 8192)),
+         [_, raw] <- Regex.run(~r/\A---\r?\n(.*?)\r?\n---(?:\r?\n|\z)/s, header),
+         true <- String.valid?(raw),
+         name when is_binary(name) <- scalar(raw, "name"),
+         true <- Regex.match?(@name, name),
+         desc when is_binary(desc) and desc != "" <- scalar(raw, "description") do
+      {:ok,
+       %{
+         name: name,
+         description: desc,
+         scope: scope,
+         path: path,
+         manual: scalar(raw, "disable-model-invocation") == "true"
+       }}
+    else
+      _ -> :error
+    end
+  end
+
+  # The two scalar fields used for indexing, including folded and literal YAML blocks.
+  defp scalar(raw, key) do
+    case Regex.run(~r/^#{key}:[ \t]*([^\n]*(?:\n[ \t]+[^\n]*)*)/m, raw) do
+      [_, value] ->
+        value
+        |> String.trim()
+        |> String.replace(~r/^[>|][+-]?(?:\s+|$)/, "")
+        |> String.replace(~r/\s+/u, " ")
+        |> String.trim("\"")
+        |> String.trim("'")
+
+      _ ->
+        nil
+    end
+  end
+
+  defp pin(s, choice) do
+    cond do
+      Map.has_key?(s.entries, choice) ->
+        {:ok, %{s | pinned: Enum.uniq(s.pinned ++ [choice])}}
+
+      String.contains?(choice, "/") or String.ends_with?(choice, ".md") ->
+        path = Path.expand(choice)
+
+        with {:ok, root} <- target(Path.dirname(path), :user, 8),
+             {:ok, entry} <- metadata(Path.join(root, Path.basename(path)), :explicit) do
+          pin(%{s | entries: Map.put(s.entries, entry.name, entry)}, entry.name)
+        else
+          _ ->
+            with {:ok, content} <- text(path), do: {:ok, %{s | plain: s.plain ++ [content]}}
+        end
+
+      true ->
+        {:error, {:unknown_skill, choice}}
+    end
+  end
+
+  defp text(path) do
+    with {:ok, %{type: :regular, size: n}} when n <= @max <- File.lstat(path),
+         {:ok, content} <- File.read(path),
+         true <- String.valid?(content) and !String.contains?(content, <<0>>) do
+      {:ok, content}
+    else
+      _ -> {:error, :unreadable_instructions}
+    end
+  end
+
+  def without_project(s) do
+    entries = Map.reject(s.entries, fn {_, e} -> e.scope == :project end)
+    %{s | entries: entries, pinned: Enum.filter(s.pinned, &Map.has_key?(entries, &1))}
+  end
+
+  def list(s), do: s.entries |> Map.values() |> Enum.sort_by(& &1.name)
+
+  defp words(s) do
+    s
+    |> String.downcase()
+    |> String.split(~r/[^\p{L}\p{N}]+/u, trim: true)
+    |> Enum.reject(&(String.length(&1) < 3 or &1 in @stop))
+    |> MapSet.new()
+  end
+
+  defp score(query, text) do
+    MapSet.intersection(query, words(text))
+    |> Enum.reduce(0, fn w, total ->
+      total + if(String.length(w) >= 7, do: 2, else: 1)
+    end)
+  end
+
+  def select(%{pinned: [_ | _]} = s, _), do: Enum.map(s.pinned, &Map.fetch!(s.entries, &1))
+  def select(%{automatic: false}, _), do: []
+  def select(%{entries: entries}, _) when map_size(entries) == 0, do: []
+
+  def select(s, prompt) do
+    query = words(prompt)
+
+    names =
+      String.downcase(prompt)
+      |> String.split(~r/[^a-z0-9_.-]+/, trim: true)
+      |> Enum.map(&String.trim(&1, "."))
+
+    list(s)
+    |> Enum.reject(& &1.manual)
+    |> Enum.map(fn entry ->
+      exact = String.downcase(entry.name) in names
+      weight = if exact, do: 100, else: 0
+      {weight + score(query, entry.description), entry}
+    end)
+    |> Enum.filter(fn {n, _} -> n >= 2 end)
+    |> Enum.sort_by(fn {n, e} -> {-n, e.name} end)
+    |> Enum.take(1)
+    |> Enum.map(&elem(&1, 1))
+  end
+
+  def activate(s, prompt) do
+    selected = select(s, prompt)
+    query = words(prompt)
+
+    Enum.reduce_while(selected, {:ok, []}, fn entry, {:ok, items} ->
+      case load(entry, query) do
+        {:ok, item} -> {:cont, {:ok, items ++ [item]}}
+        err -> {:halt, err}
+      end
+    end)
+  end
+
+  defp load(entry, query) do
+    with {:ok, _} <- target(Path.dirname(entry.path), :project, 1),
+         {:ok, body} <- text(entry.path) do
+      refs = links(body)
+      query = MapSet.difference(query, words(entry.name))
+
+      skill = %{
+        name: entry.name,
+        root: Path.dirname(entry.path),
+        refs: Map.keys(refs) |> Enum.sort()
+      }
+
+      best =
+        refs
+        |> Enum.map(fn {path, label} ->
+          {score(query, label) + 2 * score(query, Path.rootname(path)), path}
+        end)
+        |> Enum.sort()
+        |> List.last()
+
+      {guide, extra} =
+        case best do
+          {n, path} when n > 0 ->
+            case resource(skill, path) do
+              {:ok, content} -> {path, "\n\nGuide #{path}\n" <> content}
+              _ -> {nil, ""}
+            end
+
+          _ ->
+            {nil, ""}
+        end
+
+      {:ok, Map.merge(skill, %{guide: guide, body: body <> extra})}
+    else
+      _ -> {:error, :unreadable_instructions}
+    end
+  end
+
+  defp links(text) do
+    for line <- Enum.reverse(String.split(text, "\n")),
+        [_, path] <-
+          Regex.scan(~r/\]\((?:\.\/)?([a-zA-Z0-9_\/.-]+\.(?:md|txt))(?:#[^)]*)?\)/, line),
+        Path.type(path) == :relative,
+        !Enum.any?(Path.split(path), &String.starts_with?(&1, ".")),
+        path != "SKILL.md",
+        into: %{},
+        do: {path, line}
+  end
+
+  def resource(skill, path) do
+    with true <- path in skill.refs,
+         {:ok, root} <- target(skill.root, :project, 1),
+         {:ok, file} <- Workspace.resolve(root, path) do
+      text(file)
+    else
+      _ -> {:error, :unavailable_skill_resource}
+    end
+  end
+
+  def prepare(config, history, prompt, emit) do
+    case activate(config.skills, prompt) do
+      {:ok, []} ->
+        {config, history}
+
+      {:ok, items} ->
+        emit.({:skills_selected, Enum.map(items, &Map.take(&1, [:name, :guide]))})
+        enabled = Enum.filter(items, &(&1.refs != []))
+
+        catalog =
+          if enabled == [] do
+            config.catalog
+          else
+            {:ok, tools} = Norn.Tool.catalog([{Norn.Tools.SkillResource, enabled}])
+            Map.merge(tools, config.catalog)
+          end
+
+        sections = Enum.map_join(items, "\n\n", fn i -> "Skill #{i.name}\n" <> i.body end)
+
+        text =
+          "Apply the following skill instructions to this turn. Use only granted tools. " <>
+            "For linked guides, use read_skill_resource with the skill name and relative path. " <>
+            "If an action is unavailable or denied, explain that to the user. Verify the outcome before reporting a change.\n\n" <>
+            sections
+
+        {system, messages} = Enum.split_with(history, &(&1.role == :system))
+        system = Enum.map_join(system, "\n\n", & &1.content)
+        content = if system == "", do: text, else: system <> "\n\n" <> text
+        {%{config | catalog: catalog}, [%{role: :system, content: content} | messages]}
+
+      {:error, reason} ->
+        throw({:halt_run, reason})
+    end
+  end
+end
+
+defmodule Norn.Tools.SkillResource do
+  @moduledoc "Read only the local guides linked by a skill selected for this turn."
+  def tools(items) do
+    refs = Map.new(items, &{&1.name, &1.refs})
+
+    [
+      %{
+        name: "read_skill_resource",
+        description:
+          "Read a linked skill guide. Available guides by skill name: " <> JSON.encode!(refs),
+        fields: %{"skill" => "Skill name", "path" => "Relative path listed above"}
+      }
+    ]
+  end
+
+  def call("read_skill_resource", %{"skill" => name, "path" => path}, _, items) do
+    case Enum.find(items, &(&1.name == name)) do
+      nil -> {:error, :unknown_skill}
+      skill -> Norn.Skills.resource(skill, path)
+    end
+  end
+end

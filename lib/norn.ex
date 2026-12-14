@@ -36,7 +36,8 @@ defmodule Norn do
     :timeout,
     :image,
     :stream,
-    :managed_environment
+    :managed_environment,
+    :skills
   ]
   def session(opts) do
     opts = Keyword.validate!(opts, @session_keys)
@@ -142,11 +143,13 @@ defmodule Norn do
          {:ok, model} <- resolve_model(opts[:provider], opts[:model]),
          true <- is_integer(steps) and steps > 0,
          :ok <- check_environment(env),
+         {:ok, skills} <- Norn.Skills.normalize(opts[:skills]),
          {:ok, catalog} <- Tool.catalog(Keyword.get(opts, :tools, [])) do
       config = %{
         model: model,
         environment: env,
         catalog: catalog,
+        skills: skills,
         max_steps: steps,
         limits: limits,
         policy: policy,
@@ -228,6 +231,10 @@ defmodule Norn do
 
       messages =
         if context == :inherit, do: history, else: Enum.filter(history, &(&1.role == :system))
+
+      # A workspace fork must not inherit access to host commands or the parent project files.
+      catalog = Map.delete(config.catalog, "run_host_command")
+      config = %{config | catalog: catalog, skills: Norn.Skills.without_project(config.skills)}
 
       case start(%{config | environment: env, parent: id, name: nil, image: nil}, messages) do
         {:error, _} = error ->
