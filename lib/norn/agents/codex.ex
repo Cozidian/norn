@@ -6,8 +6,21 @@ defmodule Norn.Agents.Codex do
   @behaviour Norn.AgentProvider
   alias Norn.Agents.CodexRPC, as: RPC
 
+  @doc "Select the current CLI profile after Codex confirms a ChatGPT sign-in."
+  def use_existing(opts \\ []) do
+    case status(Keyword.put(opts, :profile, :cli)) do
+      {:ok, :chatgpt} -> RPC.select(opts, :cli)
+      {:error, :codex_login_required} -> {:error, :cli_chatgpt_required}
+      error -> error
+    end
+  end
+
+  def profile, do: RPC.profile()
+
   def login(device?, display, opts \\ []) do
-    RPC.connect(Keyword.put_new(opts, :timeout, 600_000), fn c ->
+    options = opts |> Keyword.put(:profile, :dedicated) |> Keyword.put_new(:timeout, 600_000)
+
+    RPC.connect(options, fn c ->
       type = if device?, do: "chatgptDeviceCode", else: "chatgpt"
       response = RPC.request(c, "account/login/start", %{type: type})
 
@@ -17,7 +30,7 @@ defmodule Norn.Agents.Codex do
         _ -> RPC.fail(:invalid_login_response)
       end
 
-      await_login(c, response["loginId"])
+      with :ok <- await_login(c, response["loginId"]), do: RPC.select(opts, :dedicated)
     end)
   end
 
@@ -26,8 +39,17 @@ defmodule Norn.Agents.Codex do
       %{"method" => "account/login/completed", "params" => %{"loginId" => ^id, "success" => true}} ->
         :ok
 
-      %{"method" => "account/login/completed"} ->
-        RPC.fail(:login_failed)
+      %{"method" => "account/login/completed", "params" => %{"loginId" => ^id} = result} ->
+        # The original message can contain callback URLs. Only return known codes.
+        case result["error"] do
+          text when is_binary(text) ->
+            if String.contains?(text, "invalid_scope"),
+              do: RPC.fail(:invalid_scope),
+              else: RPC.fail(:login_failed)
+
+          _ ->
+            RPC.fail(:login_failed)
+        end
 
       msg ->
         RPC.decline(c, msg)
@@ -36,10 +58,16 @@ defmodule Norn.Agents.Codex do
   end
 
   def logout(opts \\ []) do
-    RPC.connect(opts, fn c ->
-      RPC.request(c, "account/logout", %{})
-      :ok
-    end)
+    case RPC.profile(opts) do
+      :cli ->
+        RPC.select(opts, :dedicated)
+
+      :dedicated ->
+        RPC.connect(Keyword.put(opts, :profile, :dedicated), fn c ->
+          RPC.request(c, "account/logout", %{})
+          :ok
+        end)
+    end
   end
 
   def status(opts \\ []) do

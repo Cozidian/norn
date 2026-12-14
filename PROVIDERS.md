@@ -14,14 +14,20 @@ mix norn --provider openrouter --model VENDOR/MODEL_ID
 
 ### Codex through ChatGPT
 
-Use a recent [Codex CLI](https://developers.openai.com/codex/cli/) with app-server support. The protocol was checked against CLI 0.177.4. Run one of the following and follow the instructions in the terminal.
+Use a recent [Codex CLI](https://developers.openai.com/codex/cli/) with app-server support. The protocol was checked against CLI 0.177.4.
+
+**Already signed in with ChatGPT?** Run `codex login status`, then `mix norn login codex --use-existing`. Codex verifies the account type. Norn saves a local preference and lets Codex use the current CLI profile. It never copies the CLI's tokens. This follows the active CLI account if you switch it, including its configuration, plugins and external tools. Use this option only with a trusted profile. An API key login is rejected.
+
+**Prefer a dedicated profile?** Norn uses a separate `CODEX_HOME` by default, usually `~/.local/share/norn/codex` on Linux. Choose one sign-in method.
 
 ```sh
 mix norn login codex
 mix norn login codex --device
 ```
 
-Codex manages browser or device authorization, storage and refresh. Norn sets a separate `CODEX_HOME` under its user data directory, usually `~/.local/share/norn/codex` on Linux. Keep this profile dedicated to Norn. Sign in once there. Use `mix norn logout codex` to sign out of that profile.
+If the browser reports `invalid_scope`, use the existing CLI option above or try the device flow. [Device login](https://developers.openai.com/codex/auth/) may need to be enabled in ChatGPT security settings or by your workspace administrator. Do not edit the login URL or share it.
+
+Codex handles authorization, storage and refresh. Use `mix norn providers` to check the selected profile. A successful browser or device login selects the dedicated profile. With the CLI profile selected, `mix norn logout codex` clears the preference and returns to the dedicated profile without signing the CLI out. With the dedicated profile selected, the same command signs out of that profile.
 
 ```sh
 mix norn models codex

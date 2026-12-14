@@ -1,5 +1,35 @@
 defmodule Norn.Agents.CodexRPC do
   @moduledoc false
+
+  # A profile preference, never a token, account identifier or home path.
+  # Only read-only account checks and agent operations can inherit CODEX_HOME.
+  def profile(opts \\ []) do
+    if File.regular?(marker(opts)), do: :cli, else: :dedicated
+  end
+
+  def select(opts, :cli) do
+    case File.write(marker(opts), "", [:exclusive]) do
+      {:error, :eexist} -> if profile(opts) == :cli, do: :ok, else: {:error, :invalid_profile}
+      result -> result
+    end
+  end
+
+  def select(opts, :dedicated) do
+    case File.rm(marker(opts)) do
+      {:error, :enoent} -> :ok
+      result -> result
+    end
+  end
+
+  defp marker(opts), do: Path.join(home(opts), "norn-use-cli")
+
+  defp home(opts) do
+    case opts[:command] do
+      {_, _, dir} -> dir
+      nil -> Path.join(:filename.basedir(:user_data, "norn"), "codex")
+    end
+  end
+
   # The port belongs to the calling process. Session cancellation also closes
   # the child's stdin, including when that caller is killed during a tool.
   def connect(opts, fun) do
@@ -7,10 +37,15 @@ defmodule Norn.Agents.CodexRPC do
          cwd = Path.join(dir, "empty"),
          :ok <- File.mkdir_p(cwd) do
       env = [
-        {~c"CODEX_HOME", to_charlist(dir)},
         {~c"CODEX_API_KEY", false},
         {~c"CODEX_ACCESS_TOKEN", false} | Norn.Auth.scrub_env()
       ]
+
+      env =
+        case opts[:profile] || profile(opts) do
+          :dedicated -> [{~c"CODEX_HOME", to_charlist(dir)} | env]
+          :cli -> env
+        end
 
       port =
         Port.open({:spawn_executable, cmd}, [
@@ -48,7 +83,7 @@ defmodule Norn.Agents.CodexRPC do
         {:ok, cmd, args, dir}
 
       nil ->
-        dir = Path.join(:filename.basedir(:user_data, "norn"), "codex")
+        dir = home(opts)
 
         with cmd when is_binary(cmd) <- System.find_executable("codex"),
              :ok <- File.mkdir_p(dir),

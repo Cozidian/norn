@@ -5,7 +5,7 @@ defmodule Norn.ProviderCLI do
   @help """
   mix norn providers
   mix norn models PROVIDER
-  mix norn login codex [--device]
+  mix norn login codex [--use-existing | --device]
   mix norn login openrouter [--key]
   mix norn login openai|anthropic|google
   mix norn login google --oauth CLIENT_JSON
@@ -33,8 +33,14 @@ defmodule Norn.ProviderCLI do
     with {:ok, limits} <- Providers.quota(name), do: IO.puts(JSON.encode!(limits))
   end
 
-  def run(["login", "codex"]), do: Codex.login(false, &IO.puts/1)
-  def run(["login", "codex", "--device"]), do: Codex.login(true, &IO.puts/1)
+  def run(["login", "codex", "--use-existing"]) do
+    with :ok <- Codex.use_existing() do
+      IO.puts("Using the current Codex CLI profile, including its settings and tools.")
+    end
+  end
+
+  def run(["login", "codex"]), do: codex_login(false)
+  def run(["login", "codex", "--device"]), do: codex_login(true)
 
   def run(["login", "google", "--oauth", file]) do
     with :ok <- Norn.GoogleAuth.login(file) do
@@ -59,7 +65,16 @@ defmodule Norn.ProviderCLI do
   def run(["login", provider]) when provider in ["google", "anthropic", "openai"],
     do: key_login(provider)
 
-  def run(["logout", "codex"]), do: Codex.logout()
+  def run(["logout", "codex"]) do
+    profile = Codex.profile()
+
+    with :ok <- Codex.logout() do
+      if profile == :cli,
+        do: IO.puts("Disconnected Norn. Your Codex CLI login is unchanged."),
+        else: IO.puts("Signed out of Norn's dedicated Codex profile.")
+    end
+  end
+
   def run(["logout", "google", "--oauth"]), do: Norn.GoogleAuth.logout()
 
   def run(["logout", provider])
@@ -74,11 +89,16 @@ defmodule Norn.ProviderCLI do
   def run(args) when args in [[], ["--help"], ["help"]], do: IO.puts(@help)
   def run(_), do: {:error, @help}
 
+  defp codex_login(device?) do
+    with :ok <- Codex.login(device?, &IO.puts/1),
+         do: IO.puts("Signed in to Norn's dedicated Codex profile.")
+  end
+
   defp status("ollama"), do: "local · no key required"
 
   defp status("codex") do
     case Codex.status(timeout: 10_000) do
-      {:ok, :chatgpt} -> "ChatGPT · signed in"
+      {:ok, :chatgpt} -> "ChatGPT · signed in · #{Codex.profile()} profile"
       {:error, reason} -> "ChatGPT · #{error(reason)}"
     end
   end
@@ -180,7 +200,20 @@ defmodule Norn.ProviderCLI do
   def error(:environment_key_set),
     do: "An environment key already takes precedence. Unset it first."
 
-  def error(:codex_login_required), do: "Run mix norn login codex."
+  def error(:codex_login_required),
+    do: "Run mix norn login codex or mix norn login codex --use-existing."
+
+  def error(:cli_chatgpt_required),
+    do: "The current Codex CLI profile needs a ChatGPT sign-in. Check codex login status."
+
+  def error(:invalid_scope),
+    do:
+      "Codex rejected the requested permissions (invalid_scope). If your CLI already uses ChatGPT, run mix norn login codex --use-existing. For a separate profile, try mix norn login codex --device."
+
+  def error(:login_failed),
+    do:
+      "Codex sign-in failed. Try mix norn login codex --device or mix norn login codex --use-existing."
+
   def error(:codex_not_installed), do: "Install the Codex CLI."
 
   def error(:secret_tool_required),

@@ -22,6 +22,8 @@ defmodule Fixture do
 
     case read() do
       %{"method" => "account/login/start", "params" => %{"type" => type}, "id" => id} ->
+        true = System.get_env("CODEX_HOME") == Path.dirname(File.cwd!())
+
         case type do
           "chatgpt" ->
             reply(id, %{loginId: "one", authUrl: "https://example.test/login"})
@@ -34,12 +36,36 @@ defmodule Fixture do
             })
         end
 
-        send_json(%{method: "account/login/completed", params: %{loginId: "one", success: true}})
+        if mode == "scope" do
+          send_json(%{
+            method: "account/login/completed",
+            params: %{loginId: "unrelated", success: true}
+          })
+
+          send_json(%{
+            method: "account/login/completed",
+            params: %{
+              loginId: "one",
+              success: false,
+              error: "Sign-in failed: invalid_scope. private-callback"
+            }
+          })
+        else
+          send_json(%{
+            method: "account/login/completed",
+            params: %{loginId: "one", success: true}
+          })
+        end
 
       %{"method" => "model/list", "id" => id} ->
         reply(id, %{data: [%{model: "model-a"}], nextCursor: "two"})
         %{"method" => "model/list", "id" => next, "params" => %{"cursor" => "two"}} = read()
         reply(next, %{data: [%{model: "model-b"}]})
+
+      %{"method" => "account/read", "id" => id} when mode in ["existing", "existing-api"] ->
+        true = System.get_env("CODEX_HOME") != Path.dirname(File.cwd!())
+        type = if mode == "existing", do: "chatgpt", else: "apiKey"
+        reply(id, %{account: %{type: type}})
 
       %{"method" => "account/read", "id" => id} ->
         if mode == "api" do

@@ -20,15 +20,15 @@ The [offline demo](examples/demo.exs) uses scripted model responses and real too
 
 ## Connect a provider
 
-Norn runs locally. Inference can run in the cloud. With the Codex CLI installed and an eligible ChatGPT account, start here.
+Norn runs locally. Inference can run in the cloud. If `codex login status` already reports ChatGPT and you trust the CLI profile's settings and tools, start here.
 
 ```sh
-mix norn login codex
+mix norn login codex --use-existing
 mix norn models codex
 mix norn --provider codex --model MODEL_ID --workspace /path/to/project
 ```
 
-Use a model ID from the second command. Norn uses a separate Codex profile, so sign in once even if you already use the Codex CLI. For a headless machine, use `mix norn login codex --device`.
+Use a model ID from the second command. For a separate Codex profile, use `mix norn login codex` for browser login or `mix norn login codex --device` for device authorization. See the [Codex setup guide](PROVIDERS.md#codex-through-chatgpt) if the browser reports `invalid_scope`.
 
 | Provider | Access | Execution |
 | --- | --- | --- |

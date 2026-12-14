@@ -23,6 +23,31 @@ defmodule Norn.CodexTest do
     assert limits == %{"rateLimits" => %{"primary" => %{"usedPercent" => 9}}}
   end
 
+  test "CLI reuse requires ChatGPT and disconnect never logs the CLI out", %{tmp_dir: dir} do
+    alias Norn.Agents.CodexRPC
+    existing = opts(dir, "existing")
+    assert :dedicated = CodexRPC.profile(existing)
+    assert {:error, :cli_chatgpt_required} = Codex.use_existing(opts(dir, "existing-api"))
+    assert :dedicated = CodexRPC.profile(existing)
+    assert :ok = Codex.use_existing(existing)
+    assert :cli = CodexRPC.profile(existing)
+    assert {:ok, :chatgpt} = Codex.status(existing)
+    assert :ok = Codex.logout(command: {"/does/not/exist", [], dir})
+    assert :dedicated = CodexRPC.profile(existing)
+  end
+
+  test "invalid_scope is reported without callback details and leaves existing selection intact",
+       %{tmp_dir: dir} do
+    alias Norn.Agents.CodexRPC
+    existing = opts(dir, "existing")
+    assert :ok = Codex.use_existing(existing)
+    assert {:error, :invalid_scope} = Codex.login(false, fn _ -> :ok end, opts(dir, "scope"))
+    assert :cli = CodexRPC.profile(existing)
+    assert Norn.ProviderCLI.error(:invalid_scope) =~ "--use-existing"
+    assert :ok = Codex.login(true, fn _ -> :ok end, opts(dir))
+    assert :dedicated = CodexRPC.profile(existing)
+  end
+
   test "agent uses session tools, isolates unrelated threads and reports usage", %{tmp_dir: dir} do
     root = Path.join(dir, "workspace")
     File.mkdir!(root)
