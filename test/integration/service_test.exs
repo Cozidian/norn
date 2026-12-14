@@ -438,4 +438,54 @@ defmodule Norn.ServiceTest do
     :ok = Norn.Client.unsubscribe(sub)
     stop(root, task)
   end
+
+  test "two clients review shared edits and only one can consume the undo", %{root: root} do
+    task = start(root)
+    workspace = Path.join(root, "work")
+    File.mkdir!(workspace)
+    file = Path.join(workspace, "draft.md")
+    File.write!(file, "Private first line\ninitial\n")
+    endpoint = {:socket, root}
+    flags = %{provider: "test", model: "offline", workspace: workspace, mode: "agent"}
+    {:ok, id} = Server.request(%{op: "new", options: flags}, root)
+    {:ok, _, sub} = Norn.Client.subscribe(endpoint, id)
+
+    {:ok, run} =
+      Norn.Client.command(endpoint, id, "invoke", %{
+        "name" => "replace_text",
+        "arguments" => %{"path" => "draft.md", "old" => "initial", "new" => "final"}
+      })
+
+    assert_receive {:norn, ^id, ^run, {:approval, ticket, "replace_text", _}}, 1000
+
+    assert {:ok, %{preview: proposal}} =
+             Norn.Client.command(endpoint, id, "proposal", %{"request" => ticket})
+
+    assert proposal =~ "Private first line"
+    assert :ok = Norn.Client.command(endpoint, id, "allow", %{"request" => ticket})
+    assert_receive {:norn, ^id, ^run, {:edited, %{id: key, created: false} = meta}}, 1000
+    assert_receive {:norn, ^id, ^run, {:finished, {:ok, "Updated draft.md"}}}, 1000
+    assert {:ok, [^meta]} = Norn.Client.command(endpoint, id, "edits")
+    refute inspect(meta) =~ "Private first line"
+
+    assert {:ok, %{preview: preview}} =
+             Norn.Client.command(endpoint, id, "edit", %{"edit" => key})
+
+    assert preview =~ "- initial\n+ final"
+    assert preview == proposal
+
+    results =
+      1..2
+      |> Task.async_stream(fn _ ->
+        Norn.Client.command(endpoint, id, "undo", %{"edit" => key})
+      end)
+      |> Enum.map(&elem(&1, 1))
+      |> Enum.sort()
+
+    assert results == [:ok, {:error, "unknown_edit"}]
+    assert_receive {:norn, ^id, nil, {:undone, ^meta}}, 1000
+    assert File.read!(file) == "Private first line\ninitial\n"
+    :ok = Norn.Client.unsubscribe(sub)
+    stop(root, task)
+  end
 end

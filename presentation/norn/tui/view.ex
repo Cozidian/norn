@@ -10,6 +10,8 @@ defmodule Norn.TUI.View do
     assistant: "36",
     event: "90",
     error: "1;31",
+    inserted: "32",
+    removed: "31",
     warn: "33",
     active: "1;7;36",
     normal: "0"
@@ -61,11 +63,25 @@ defmodule Norn.TUI.View do
     hint =
       cond do
         s.approval && !s.menu ->
-          "Empty Enter denies   ·   Esc cancel   ·   PgUp review   ·   ^S sessions"
+          preview =
+            cond do
+              s.preview -> "Tab exact request   "
+              elem(s.approval, 0) in ["replace_text", "apply_patch"] -> "Tab diff   "
+              true -> ""
+            end
+
+          preview <> "Empty Enter denies   Esc cancel   PgUp review   ^S sessions"
 
         match?(%{kind: {:job, _}}, s.menu) ->
           "Esc jobs   r refresh   PgUp/PgDn scroll" <>
             if(s.menu.detail.status == "running", do: "   x stop", else: "")
+
+        match?(%{kind: {:edit, _}}, s.menu) ->
+          "Esc changes   ↑↓ / PgUp/PgDn scroll" <>
+            if(s.menu.detail.writable && !s.run, do: "   u undo…", else: "")
+
+        match?(%{kind: {:undo, _}}, s.menu) ->
+          "↑↓ select   Enter confirm   Esc back"
 
         s.menu && match?({:models, _, _}, s.menu.kind) ->
           "↑↓ select   Enter choose   ← providers   Esc back   ^D quit"
@@ -146,6 +162,20 @@ defmodule Norn.TUI.View do
     {top, Enum.reject([attention, queue, status, {:dim, hint}], &is_nil/1)}
   end
 
+  defp body(%{menu: %{kind: {:edit, _}, detail: edit}} = s, w, height) do
+    label = if edit.created, do: "Created", else: "Updated"
+    head = [{:title, split(label <> "   " <> inspect(edit.path), edit.id, w)}, {:dim, rule(w)}]
+    room = max(0, height - length(head))
+
+    rows =
+      for line <- String.split(Input.clean(edit.preview), "\n"),
+          part <- wrap(line, w),
+          do: {change_style(line), part}
+
+    offset = min(s.scroll, max(0, length(rows) - room))
+    pad(head ++ Enum.slice(rows, offset, room), height)
+  end
+
   defp body(%{menu: %{kind: {:job, _}, detail: job}} = s, w, height) do
     code = if is_integer(job.exit_code), do: " · exit #{job.exit_code}", else: ""
     label = "Job #{job.status}#{code} · #{job.duration_ms} ms · #{job.bytes} bytes"
@@ -175,6 +205,9 @@ defmodule Norn.TUI.View do
 
     note =
       cond do
+        match?({:undo, _}, m.kind) ->
+          Enum.map(wrap(inspect(m.path), w), &{:warn, &1})
+
         match?({:permissions, _}, m.kind) ->
           Enum.map(wrap(m.path, w), &{:brand, &1}) ++
             [{:warn, "Enter confirms access · Esc keeps current grants"}]
@@ -218,7 +251,7 @@ defmodule Norn.TUI.View do
 
         text =
           cond do
-            m.kind in [:sessions, :saved] -> detail <> "   " <> label
+            m.kind in [:sessions, :saved, :edits] -> detail <> "   " <> label
             detail == "" -> label
             true -> label <> "   " <> detail
           end
@@ -319,9 +352,17 @@ defmodule Norn.TUI.View do
     pad(List.duplicate({:normal, ""}, div(max(0, height - length(lines)), 3)) ++ lines, height)
   end
 
+  defp change_style("+ " <> _), do: :inserted
+  defp change_style("- " <> _), do: :removed
+  defp change_style("@@" <> _), do: :brand
+  defp change_style("[preview" <> _), do: :warn
+  defp change_style(_), do: :normal
+
   defp transcript(s, w, room) do
     entries = if s.partial == "", do: s.log, else: [{:assistant, s.partial} | s.log]
-    entries = if s.approval, do: [{:warn, elem(s.approval, 2)} | entries], else: entries
+
+    entries =
+      if s.approval, do: [{:warn, s.preview || elem(s.approval, 2)} | entries], else: entries
 
     lines =
       entries
@@ -337,7 +378,14 @@ defmodule Norn.TUI.View do
 
         header = if label, do: [{:normal, ""}, {role, label}], else: []
         style = if label == nil or role in [:warn, :error], do: role, else: :normal
-        rows = for line <- wrap(Input.clean(prefix <> text), w), do: {style, line}
+
+        rows =
+          for line <- wrap(Input.clean(prefix <> text), w) do
+            if role == :warn and change_style(line) in [:inserted, :removed],
+              do: {change_style(line), line},
+              else: {style, line}
+          end
+
         Enum.reverse(header ++ rows)
       end)
       |> Enum.take(room + s.scroll)
@@ -350,6 +398,19 @@ defmodule Norn.TUI.View do
   defp editor(s, w, limit) do
     {prefix, left, right, hint} =
       cond do
+        match?(%{kind: {:edit, _}}, s.menu) ->
+          hint =
+            cond do
+              s.run -> "Finish this turn before undoing an edit"
+              !s.menu.detail.writable -> "Read-only · /permissions to change access"
+              true -> "Recorded change · undo checks the current file"
+            end
+
+          {"· ", "", "", hint}
+
+        match?(%{kind: {:undo, _}}, s.menu) ->
+          {"· ", "", "", "Only this edit · all other files are left alone"}
+
         match?(%{kind: {:job, _}}, s.menu) ->
           live = Jobs.running?(s.menu.detail) && s.scroll == 0
           {"· ", "", "", if(live, do: "Following output…", else: "Output snapshot")}

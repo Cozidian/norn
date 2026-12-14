@@ -1,7 +1,7 @@
 defmodule Norn.TUI.State do
   @moduledoc false
   alias Norn.{Client, ProviderCLI, Providers}
-  alias Norn.TUI.{Input, Jobs, Menu}
+  alias Norn.TUI.{Input, Jobs, Menu, Review}
 
   defstruct config: nil,
             resume: nil,
@@ -36,6 +36,7 @@ defmodule Norn.TUI.State do
             notice: nil,
             run: nil,
             approval: nil,
+            preview: nil,
             partial: "",
             history: [],
             recall: nil
@@ -168,6 +169,16 @@ defmodule Norn.TUI.State do
   def event(%{id: id} = s, {:norn, id, _, {:queue, queue}}), do: %{s | queue: queue}
   def event(%{id: id} = s, {:norn, id, _, {:job, job}}), do: Jobs.event(s, job)
 
+  def event(%{id: id} = s, {:norn, id, _, {kind, edit}}) when kind in [:edited, :undone] do
+    s = if kind == :undone, do: log(s, :event, "Undone · #{edit.path}"), else: s
+
+    case s.menu do
+      %{kind: :edits} -> Review.list(s)
+      %{kind: {view, key}} when view in [:edit, :undo] and key == edit.id -> Review.list(s)
+      _ -> s
+    end
+  end
+
   def event(%{id: id} = s, {:norn, id, run, {:action_started, name}}),
     do: %{s | run: run, action: name, commands: 0, partial: "", notice: nil}
 
@@ -191,6 +202,7 @@ defmodule Norn.TUI.State do
         subscription: nil,
         action: nil,
         approval: nil,
+        preview: nil,
         decision: {"", ""},
         partial: "",
         notice: "Session disconnected. Use /sessions to reconnect."
@@ -300,6 +312,7 @@ defmodule Norn.TUI.State do
         partial: "",
         decision: {"", ""},
         approval: nil,
+        preview: nil,
         action: nil,
         run: nil
     }
@@ -369,10 +382,27 @@ defmodule Norn.TUI.State do
     end
   end
 
+  def key(%{approval: {name, id, _}} = s, :tab) when name in ["replace_text", "apply_patch"] do
+    if s.preview do
+      %{s | preview: nil, decision: {"", ""}, scroll: 0}
+    else
+      preview =
+        case request(s, "proposal", %{"request" => id}) do
+          {:ok, data} ->
+            "Proposed change · #{inspect(data.path)}\n#{data.preview}\nApply change? [y/N] "
+
+          {:error, reason} ->
+            "Preview unavailable · #{ProviderCLI.error(reason)}\n" <> elem(s.approval, 2)
+        end
+
+      %{s | preview: preview, decision: {"", ""}, scroll: 0}
+    end
+  end
+
   def key(%{approval: {name, request, _}} = s, :enter) do
     {left, right} = s.decision
     decision = Norn.Feedback.decision(name, request, String.trim(left <> right))
-    s = %{s | approval: nil, decision: {"", ""}, scroll: 0}
+    s = %{s | approval: nil, preview: nil, decision: {"", ""}, scroll: 0}
 
     case request(s, to_string(decision), %{"request" => request}) do
       :ok -> log(s, :event, "#{name} · #{decision}")
@@ -443,6 +473,8 @@ defmodule Norn.TUI.State do
   end
 
   defp menu_key(s, %{kind: {:job, id}}, key), do: Jobs.key(s, id, key)
+  defp menu_key(s, %{kind: {:edit, id}}, key), do: Review.key(s, id, key)
+  defp menu_key(s, %{kind: {:undo, id}}, key), do: Review.confirm(s, id, key)
 
   defp menu_key(s, menu, key) when key in [:escape, :interrupt] do
     if s.job, do: Task.shutdown(s.job, :brutal_kill)
@@ -471,6 +503,7 @@ defmodule Norn.TUI.State do
               "switch",
               "run",
               "jobs",
+              "changes",
               "rename",
               "resume",
               "steer",
@@ -512,6 +545,7 @@ defmodule Norn.TUI.State do
   defp choose(s, :workspaces, id), do: switch(s, {:ok, id})
   defp choose(s, :saved, id), do: switch(s, request(s, "resume", %{"target" => id}))
   defp choose(s, :jobs, id), do: Jobs.open(s, id)
+  defp choose(s, :edits, id), do: Review.open(s, id)
   defp choose(s, {:stop_job, id}, "Keep"), do: Jobs.open(s, id)
   defp choose(s, {:stop_job, id}, "Stop"), do: Jobs.stop(s, id)
 
@@ -642,6 +676,7 @@ defmodule Norn.TUI.State do
     /queue  edit, pause or resume pending messages    /cancel  stop this turn
     Ctrl-S  live sessions    /rename NAME    /resume  saved conversations
     /run COMMAND  request a background job    /jobs  inspect and stop jobs
+    /changes  inspect a text edit    u  review undo
     Select a skill or file again to remove it. /clear removes all selections.
     /workspace DIR   /permissions   /tools   /memory
     /fork DIR   /environments   /diff   /merge CHILD_ID PATH
@@ -663,6 +698,8 @@ defmodule Norn.TUI.State do
 
   defp command(s, "jobs"), do: Jobs.list(s)
   defp command(s, "jobs " <> id), do: Jobs.open(s, id)
+  defp command(s, "changes"), do: Review.list(s)
+  defp command(s, "changes " <> id), do: Review.open(s, id)
   defp command(s, "cancel"), do: if(s.run, do: key(s, :escape), else: fail(s, "No active turn."))
   defp command(s, "steer"), do: %{s | draft: {"/steer ", ""}}
 
@@ -972,11 +1009,20 @@ defmodule Norn.TUI.State do
   defp progress(s, {:approval, key, name, args}) do
     if s.job, do: Task.shutdown(s.job, :brutal_kill)
     question = Norn.Feedback.approval(name, args, key)
-    %{s | approval: {name, key, question}, scroll: 0, decision: {"", ""}, job: nil, menu: nil}
+
+    %{
+      s
+      | approval: {name, key, question},
+        preview: nil,
+        scroll: 0,
+        decision: {"", ""},
+        job: nil,
+        menu: nil
+    }
   end
 
   defp progress(%{approval: {_, key, _}} = s, {:approval_resolved, key, _}),
-    do: %{s | approval: nil, decision: {"", ""}}
+    do: %{s | approval: nil, preview: nil, decision: {"", ""}}
 
   defp progress(s, {:steered, _, prompt}), do: log(s, :user, prompt)
   defp progress(s, {:usage, report}), do: %{s | usage: Norn.Usage.add(s.usage, report)}
@@ -1032,7 +1078,7 @@ defmodule Norn.TUI.State do
     do: log(s, :error, "#{name} · #{ProviderCLI.error(reason)}")
 
   defp progress(%{action: name} = s, {:finished, result}) when is_binary(name) do
-    s = %{s | run: nil, action: nil, approval: nil, partial: "", decision: {"", ""}}
+    s = %{s | run: nil, action: nil, approval: nil, preview: nil, partial: "", decision: {"", ""}}
 
     case result do
       {:ok, _} when name in ["start_job", "start_container_job"] -> s
@@ -1042,7 +1088,7 @@ defmodule Norn.TUI.State do
   end
 
   defp progress(s, {:finished, result}) do
-    s = %{s | run: nil, approval: nil, partial: "", decision: {"", ""}, notice: nil}
+    s = %{s | run: nil, approval: nil, preview: nil, partial: "", decision: {"", ""}, notice: nil}
 
     case result do
       {:ok, text} ->

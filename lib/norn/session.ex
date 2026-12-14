@@ -1,7 +1,7 @@
 defmodule Norn.Session do
   @moduledoc false
   use GenServer, restart: :temporary
-  alias Norn.{Directory, Inbox, JobSet, Journal}
+  alias Norn.{Directory, Edits, Inbox, JobSet, Journal}
 
   def start_link({id, _, _, _} = args) do
     GenServer.start_link(__MODULE__, args,
@@ -22,6 +22,8 @@ defmodule Norn.Session do
       run: nil,
       queue: if(recovered, do: Inbox.settle(recovered.queue, false), else: Inbox.new()),
       jobs: if(recovered, do: recovered.jobs, else: []),
+      edits: [],
+      edit_token: make_ref(),
       command_count: 0,
       approval: nil,
       observers: %{},
@@ -206,6 +208,32 @@ defmodule Norn.Session do
 
   def handle_call({:decision, _, _}, _, s), do: {:reply, {:error, :stale_request}, s}
 
+  def handle_call({:proposal, key}, _, %{approval: %{id: key} = approval} = s),
+    do: {:reply, Edits.proposal(approval), s}
+
+  def handle_call({:proposal, _}, _, s), do: {:reply, {:error, :stale_request}, s}
+
+  def handle_call(:edits, _, s), do: {:reply, Edits.list(s.config, s.edits), s}
+  def handle_call({:edit, id}, _, s), do: {:reply, Edits.detail(s.config, s.edits, id), s}
+
+  def handle_call({:undo, _}, _, %{run: run} = s) when not is_nil(run),
+    do: {:reply, {:error, :busy}, s}
+
+  def handle_call({:undo, id}, _, s) do
+    record(s, "undo_requested", %{edit: id})
+
+    case Edits.undo(s.config, s.edits, id) do
+      {:ok, meta, edits} ->
+        record(s, "undone", %{edit: meta})
+        notify(s, {:undone, meta})
+        {:reply, :ok, %{s | edits: edits}}
+
+      {:error, reason} = error ->
+        record(s, "undo_failed", %{edit: id, error: Norn.Protocol.error(reason)})
+        {:reply, error, s}
+    end
+  end
+
   def handle_call(:jobs, _, s), do: {:reply, {:ok, JobSet.list(s.jobs)}, s}
   def handle_call({:job, id}, _, s), do: {:reply, JobSet.get(s.jobs, id), s}
   def handle_call({:job_pid, id}, _, s), do: {:reply, JobSet.pid(s.jobs, id), s}
@@ -338,6 +366,10 @@ defmodule Norn.Session do
     do: {:reply, :ok, put_in(s.run.sending, nil)}
 
   def handle_call({:event, id, {:authorize, name, args}}, from, %{run: %{id: id}} = s) do
+    handle_call({:event, id, {:authorize, name, args, :untracked}}, from, s)
+  end
+
+  def handle_call({:event, id, {:authorize, name, args, plan}}, from, %{run: %{id: id}} = s) do
     # Corrections supersede proposals based on earlier instructions.
     action =
       if s.run.model_started and Inbox.steering?(s.queue),
@@ -349,8 +381,8 @@ defmodule Norn.Session do
         key = Journal.id()
         record(s, "approval_requested", %{name: name, request: key, arguments: args})
 
-        state =
-          Directory.update(%{s | approval: %{from: from, id: key, name: name, arguments: args}})
+        approval = %{from: from, id: key, name: name, arguments: args, plan: plan}
+        state = Directory.update(%{s | approval: approval})
 
         notify(s, {:approval, key, name, args})
         {:noreply, state}
@@ -442,7 +474,11 @@ defmodule Norn.Session do
   defp advance(s), do: s
 
   defp start_run(s, config, input, from, id) do
-    config = config |> Norn.Tools.Family.bind(s.id) |> Norn.Tools.Jobs.bind(s.id, id)
+    config =
+      config
+      |> Norn.Tools.Family.bind(s.id)
+      |> Norn.Tools.Jobs.bind(s.id, id)
+      |> Map.put(:edit_owner, {self(), s.edit_token, id})
 
     {text, tool} =
       case input do
@@ -539,6 +575,13 @@ defmodule Norn.Session do
   end
 
   def handle_info({:deadline, id}, %{run: %{id: id}} = s), do: {:noreply, stop_run(s, :timeout)}
+
+  def handle_info({:edited, token, entry}, %{edit_token: token} = s) do
+    meta = Edits.summary(entry)
+    :ok = Journal.append(s.config.store, s.id, "edited", %{run: entry.run, edit: meta})
+    notify(s, entry.run, {:edited, meta})
+    {:noreply, %{s | edits: Edits.remember(s.edits, entry)}}
+  end
 
   def handle_info({ref, result}, %{run: %{task: %{ref: ref}}} = s) do
     Process.demonitor(ref, [:flush])
@@ -662,7 +705,7 @@ defmodule Norn.Session do
       last: s.last,
       tools: Map.keys(s.config.catalog),
       skills: Enum.map(Norn.Skills.list(s.config.skills), & &1.name),
-      approval: s.approval && Map.delete(s.approval, :from),
+      approval: s.approval && Map.take(s.approval, [:id, :name, :arguments]),
       active: s.run && Map.take(s.run, [:id, :prompt, :tool])
     }
   end

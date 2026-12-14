@@ -373,4 +373,30 @@ defmodule Norn.TUITest do
     assert Norn.info(source) == {:error, :not_found}
     State.key(s, :quit)
   end
+
+  test "review shows the changed lines and defaults to keeping a file", c do
+    s = State.init(c.config, nil) |> loaded() |> keys("\r")
+    s = keys(s, "/workspace #{c.tmp_dir}\ragent\r")
+    id = s.id
+    path = Path.join(c.tmp_dir, "édition.md")
+    File.write!(path, "original\n")
+    args = %{"path" => "édition.md", "old" => "original", "new" => "revised"}
+    {:ok, run} = Norn.invoke(id, "replace_text", args)
+    assert_receive {:norn, ^id, ^run, {:approval, ticket, _, _}}, 1000
+    :ok = Norn.decide(id, ticket, :allow)
+    assert_receive {:norn, ^id, ^run, {:finished, {:ok, _}}}, 1000
+    s = keys(s, "/changes\rédition\r")
+    assert render(s) =~ "- original\n  + revised"
+    assert render(s) =~ "u undo"
+    assert render(keys(s, "u")) =~ "Restore the previous text?"
+    s = keys(s, "u\r")
+    assert match?({:edit, _}, s.menu.kind)
+    assert File.read!(path) == "revised\n"
+    s = keys(s, "u\e[B\r")
+    assert s.notice =~ "Change undone"
+    assert s.menu == nil
+    assert File.read!(path) == "original\n"
+    assert keys(s, "/changes\r").notice =~ "No text edits"
+    State.key(s, :quit)
+  end
 end

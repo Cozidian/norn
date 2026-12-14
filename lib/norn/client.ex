@@ -196,6 +196,8 @@ defmodule Norn.Client do
   defp decode_event(%{"type" => "sessions_changed"}), do: :sessions_changed
   defp decode_event(%{"type" => "settings_changed"}), do: :settings_changed
   defp decode_event(%{"type" => "renamed"} = e), do: {:renamed, e["name"]}
+  defp decode_event(%{"type" => "edited"} = e), do: {:edited, decode("edit", e["edit"])}
+  defp decode_event(%{"type" => "undone"} = e), do: {:undone, decode("edit", e["edit"])}
   defp decode_event(%{"type" => "action_started"} = e), do: {:action_started, e["name"]}
   defp decode_event(%{"type" => "job"} = e), do: {:job, decode("job", e["job"])}
   defp decode_event(%{"type" => "queue"} = e), do: {:queue, decode("queue", e["queue"])}
@@ -291,6 +293,9 @@ defmodule Norn.Client do
       )
 
   defp decode("jobs", jobs), do: Enum.map(jobs, &decode("job", &1))
+  defp decode("edits", edits), do: Enum.map(edits, &decode("edit", &1))
+  defp decode("proposal", data), do: fields(data, [:path, :preview])
+  defp decode("edit", data), do: fields(data, ~w(id run path tool created writable preview)a)
   defp decode("children", rows), do: Enum.map(rows, &fields(&1, [:name, :id, :backend, :status]))
 
   defp decode(op, rows) when op in ["sessions", "saved"],

@@ -244,6 +244,9 @@ defmodule Norn.ProviderCLI do
   def error(:jobs_running), do: "Stop running jobs with /jobs before changing permissions."
   def error(:job_finished), do: "This job has already ended."
   def error(:unknown_job), do: "No such job in this session. Check /jobs."
+  def error(:unknown_edit), do: "This edit is no longer available. Check /changes."
+  def error({:conflict, path}), do: error("conflict " <> inspect(path))
+  def error("conflict " <> path), do: "File changed · kept the current version of " <> path
   def error(:job_unavailable), do: "Background jobs require Bash and Python 3 on a POSIX host."
   def error(:tool_only), do: "This action runs without a model. There is no model turn to steer."
   def error(:unknown_item), do: "That message has already left the queue."
@@ -300,7 +303,7 @@ defmodule Norn.ProviderCLI do
   for code <- ~w(parent_read_only busy stale_run idle unknown_item queue_full queue_too_large
                  steering_in_flight steer_text_only superseded_by_steering stale_request
                  workspace_required invalid_attachments context_limit codex_login_required
-                 job_limit jobs_running job_finished unknown_job job_unavailable tool_only
+                 job_limit jobs_running job_finished unknown_job unknown_edit job_unavailable tool_only
                  invalid_session_name ephemeral_history
                  codex_model_unavailable codex_usage_limit codex_turn_failed)a do
     def error(unquote(Atom.to_string(code))), do: error(unquote(code))

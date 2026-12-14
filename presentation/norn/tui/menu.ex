@@ -9,6 +9,7 @@ defmodule Norn.TUI.Menu do
     {"tools", "Inspect tools and approval rules"},
     {"run", "Propose a background command"},
     {"jobs", "Watch output or stop background jobs"},
+    {"changes", "Review or undo text edits in this session"},
     {"memory", "View, enable or edit global and project notes"},
     {"remember", "Save a named Markdown note"},
     {"forget", "Remove a named note"},
@@ -183,7 +184,7 @@ defmodule Norn.TUI.Menu do
             String.contains?(name, key) ->
               :contains
 
-            m.kind in [:skills, :queue, :sessions, :saved, :jobs] and
+            m.kind in [:skills, :queue, :sessions, :saved, :jobs, :edits] and
                 String.contains?(String.downcase(detail), key) ->
               :description
 

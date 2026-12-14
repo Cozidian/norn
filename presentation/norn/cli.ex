@@ -19,6 +19,8 @@ defmodule Norn.CLI do
   norn queue ID [pause|resume|clear|remove ITEM]
   norn jobs ID | job start ID 'COMMAND' | job show ID JOB | job stop ID JOB
   norn tool ID NAME JSON
+  norn changes ID [EDIT_ID] | undo ID EDIT_ID
+  norn proposal ID REQUEST_ID
   norn watch ID | cancel ID | allow ID REQUEST | deny ID REQUEST
   norn logs ID [--follow] | stats ID | history [ID] | tools [--mcp SERVER.json]
   norn team PLAN.json
@@ -121,6 +123,10 @@ defmodule Norn.CLI do
   def run(["resume", id]), do: Norn.TUI.start(%{"resume_history" => id})
   def run(["session", "rename", id, name]), do: remote(%{op: "rename", id: id, name: name})
   def run(["jobs", id]), do: remote(%{op: "jobs", id: id})
+  def run(["changes", id]), do: remote(%{op: "edits", id: id})
+  def run(["proposal", id, key]), do: remote(%{op: "proposal", id: id, request: key})
+  def run(["changes", id, key]), do: remote(%{op: "edit", id: id, edit: key})
+  def run(["undo", id, key]), do: remote(%{op: "undo", id: id, edit: key})
   def run(["job", "show", id, key]), do: remote(%{op: "job", id: id, job: key})
   def run(["job", "stop", id, key]), do: remote(%{op: "stop_job", id: id, job: key})
 

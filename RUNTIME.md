@@ -209,6 +209,27 @@ From Elixir, subscribe before `Norn.invoke(id, "start_job", %{"command" => "mix 
 
 For any available tool, `./norn tool "$id" read_file '{"path":"README.md"}'` starts a single action and returns its run ID. Use `./norn watch "$id"` for the result. Direct actions follow session policy and are recorded separately from conversation messages. They can still have side effects.
 
+## Review and undo a text edit
+
+In Agent mode you see the proposed arguments before approving a replacement or patch. Press **Tab** to switch to a diff with nearby lines. Pressing Tab clears any typed decision. Press Tab again to see the exact request. Empty Enter denies. If another session changes the file while you review it, Norn rejects that edit and keeps the current file.
+
+Use **`/changes`** to search recent edits by path. Select one to see what changed. Press **u** to open a confirmation with **Keep** selected. To undo, choose **Undo** and press Enter. Norn restores the previous text or removes a newly created file. It checks the current permissions and compares the entire file with the recorded result first. A missing or changed file or a symlink blocks the operation. Undo leaves parent directories in place.
+
+The service also accepts explicit review commands. Use the IDs returned by the approval request and change list.
+
+~~~sh
+./norn proposal "$id" REQUEST_ID
+./norn changes "$id"
+./norn changes "$id" EDIT_ID
+./norn undo "$id" EDIT_ID
+~~~
+
+The Elixir API exposes `Norn.proposal/2`, `Norn.edits/1`, `Norn.edit/2` and `Norn.undo/2`. Undo is a client action while the session is idle. Providers cannot call it. Diffs are bounded previews. The checks and restore use the full bytes.
+
+Each live session keeps up to 16 edits and 4 MiB of before and after text in memory. This covers `create_file`, `replace_text` and `apply_patch` with the built-in tools and an unconditional `read_file` grant. With restricted reads, Norn skips the snapshot and the extra approval-time comparison. A branch, checkpoint or recovered session gets no undo history. The journal records edit metadata. Normal tool arguments and outputs can still contain file text.
+
+Shell commands, generated documents, imports from forks and external editors are outside this history. Like a fork import, a user-requested undo works directly on the workspace directory, including the original writable Podman mount. Operations through one environment are serialized. Avoid concurrent external writers during a restore. Norn cannot lock out independent OS processes.
+
 ## Share or isolate files
 
 ```sh

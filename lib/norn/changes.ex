@@ -52,25 +52,13 @@ defmodule Norn.Changes do
   defp describe(row) do
     preview =
       case row do
-        %{before: {:ok, a}, after: {:ok, b}} ->
-          List.myers_difference(
-            String.split(a, "\n") |> Enum.take(500),
-            String.split(b, "\n") |> Enum.take(500)
-          )
-          |> Enum.flat_map(fn
-            {:eq, _} -> []
-            {type, lines} -> for line <- lines, do: if(type == :ins, do: "+", else: "-") <> line
-          end)
-          |> Enum.join("\n")
-
-        %{after: {:ok, b}} ->
-          b
-
-        _ ->
-          ""
+        %{before: {:ok, a}, after: {:ok, b}} -> Norn.TextDiff.preview(a, b, 2048)
+        %{before: :missing, after: {:ok, b}} -> Norn.TextDiff.preview(nil, b, 2048)
+        %{before: {:ok, a}, after: :missing} -> Norn.TextDiff.preview(a, nil, 2048)
+        _ -> ""
       end
 
-    Map.put(Map.take(row, [:path, :state]), :preview, String.slice(preview, 0, 2048))
+    Map.put(Map.take(row, [:path, :state]), :preview, preview)
   end
 
   defp merge(rows, parent) do

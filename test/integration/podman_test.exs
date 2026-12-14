@@ -20,6 +20,12 @@ defmodule Norn.PodmanTest do
 
     assert {:ok, "example.txt"} = ask(id, "glob", %{pattern: "**/*.txt"})
     assert {:ok, "ready\nexit status 0\n"} = ask(id, "run_command", %{command: "cat example.txt"})
+    assert {:ok, _} = ask(id, "replace_text", %{path: "example.txt", old: "ready", new: "set"})
+    assert {:ok, [modified, created]} = Norn.edits(id)
+    assert :ok = Norn.undo(id, modified.id)
+    assert {:ok, "ready"} = ask(id, "read_file", %{path: "example.txt"})
+    assert :ok = Norn.undo(id, created.id)
+    refute File.exists?(Path.join(tmp, "example.txt"))
     assert {:error, :use_isolated_mode} = Norn.Access.configure(opts, "agent", false)
   end
 

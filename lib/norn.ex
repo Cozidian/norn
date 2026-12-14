@@ -138,6 +138,9 @@ defmodule Norn do
     end
   end
 
+  @doc "Preview a pending text change with surrounding lines before making a decision."
+  def proposal(id, request) when is_binary(request), do: call(id, {:proposal, request})
+
   @doc "Resolve one pending approval. Requests are unique and expire with the run."
   def decide(id, request, decision) when decision in [:allow, :deny],
     do: call(id, {:decision, request, decision})
@@ -228,6 +231,21 @@ defmodule Norn do
   """
   def invoke(id, name, args) when is_binary(name) and is_map(args),
     do: call(id, {:invoke, name, args})
+
+  @doc "List recent text edits made by this live session, newest first."
+  def edits(id), do: call(id, :edits)
+
+  @doc "Preview the recorded change without reading the current file or contacting a model."
+  def edit(id, key) when is_binary(key), do: call(id, {:edit, key})
+
+  @doc """
+  Undo one recorded edit while idle. This explicit user action restores the
+  previous text, or removes a file the session created. Requires current
+  read and write grants and an exact match with the recorded result.
+  """
+  def undo(id, key) when is_binary(key) do
+    if Norn.Journal.valid?(key), do: call(id, {:undo, key}), else: {:error, :unknown_edit}
+  end
 
   @doc "List running and recent background jobs belonging to this session."
   def jobs(id), do: call(id, :jobs)

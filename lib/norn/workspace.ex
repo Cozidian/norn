@@ -50,7 +50,7 @@ defmodule Norn.Workspace do
   def execute(root, "apply_patch", %{"path" => path, "edits" => edits})
       when is_list(edits) and length(edits) in 1..64 do
     with {:ok, contents} <- read(root, path),
-         {:ok, updated} <- Enum.reduce_while(edits, {:ok, contents}, &edit/2),
+         {:ok, updated} <- revise(contents, edits),
          :ok <- patch(root, path, {:ok, contents}, updated) do
       {:ok, "Updated #{path}"}
     end
@@ -58,18 +58,7 @@ defmodule Norn.Workspace do
 
   def execute(root, "replace_text", %{"path" => path, "old" => old, "new" => new})
       when is_binary(old) and old != "" and is_binary(new) do
-    with {:ok, contents} <- read(root, path),
-         [before, trailing] <- String.split(contents, old, parts: 3),
-         updated = before <> new <> trailing,
-         :ok <- text(updated),
-         {:ok, file} <- resolve(root, path),
-         :ok <- replace(file, updated) do
-      {:ok, "Updated #{path}"}
-    else
-      [_] -> {:error, :text_not_found}
-      [_, _, _] -> {:error, :ambiguous_match}
-      error -> error
-    end
+    execute(root, "apply_patch", %{"path" => path, "edits" => [%{"old" => old, "new" => new}]})
   end
 
   def execute(root, "search", %{"text" => query}) when is_binary(query) and query != "" do
@@ -142,6 +131,11 @@ defmodule Norn.Workspace do
   defp advance([:recursive | rest] = all, part), do: [all | advance(rest, part)]
   defp advance([match | rest], part), do: if(Regex.match?(match, part), do: [rest], else: [])
 
+  def revise(contents, edits) when is_list(edits) and length(edits) in 1..64,
+    do: Enum.reduce_while(edits, {:ok, contents}, &edit/2)
+
+  def revise(_, _), do: {:error, :invalid_operation}
+
   defp edit(%{"old" => old, "new" => new}, {:ok, current})
        when is_binary(old) and old != "" and is_binary(new) do
     case String.split(current, old, parts: 3) do
@@ -200,6 +194,20 @@ defmodule Norn.Workspace do
       err -> err
     end
   end
+
+  # Available to an explicit client undo only. This is deliberately absent
+  # from execute/3 and from every provider's tool catalog.
+  def revert(root, path, expected, nil) do
+    with {:ok, ^expected} <- read(root, path),
+         {:ok, file} <- resolve(root, path) do
+      File.rm(file)
+    else
+      _ -> {:error, :conflict}
+    end
+  end
+
+  def revert(root, path, expected, previous) when is_binary(previous),
+    do: patch(root, path, {:ok, expected}, previous)
 
   # Refuse symlink components even when the final path does not exist yet.
   # These checks protect against mistakes in trusted local directories, not

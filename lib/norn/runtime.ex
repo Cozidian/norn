@@ -107,6 +107,11 @@ defmodule Norn.Runtime do
   def command(id, "invoke", %{"name" => name, "arguments" => args})
       when is_binary(name) and is_map(args), do: Norn.invoke(id, name, args)
 
+  def command(id, "edits", _), do: Norn.edits(id)
+  def command(id, "proposal", %{"request" => key}) when is_binary(key), do: Norn.proposal(id, key)
+  def command(id, "edit", %{"edit" => key}) when is_binary(key), do: Norn.edit(id, key)
+  def command(id, "undo", %{"edit" => key}) when is_binary(key), do: Norn.undo(id, key)
+
   def command(id, "jobs", _), do: Norn.jobs(id)
 
   def command(id, "start_job", %{"command" => cmd}) when is_binary(cmd) do

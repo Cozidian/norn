@@ -42,6 +42,13 @@ defmodule Norn.Environment do
   def execute(pid, operation, args),
     do: GenServer.call(pid, {:execute, operation, args}, :infinity)
 
+  @doc false
+  def commit(pid, name, args, before, owner),
+    do: GenServer.call(pid, {:commit, name, args, before, owner}, :infinity)
+
+  @doc false
+  def revert(pid, edit), do: GenServer.call(pid, {:revert, edit}, :infinity)
+
   def snapshot(pid, path), do: GenServer.call(pid, {:snapshot, Path.expand(path)}, :infinity)
   def track(pid, parent, owner), do: GenServer.call(pid, {:track, parent, owner}, :infinity)
   def changes(pid, paths), do: GenServer.call(pid, {:changes, paths}, :infinity)
@@ -121,13 +128,39 @@ defmodule Norn.Environment do
     {:reply, result, s}
   end
 
-  def handle_call({:execute, operation, args}, _from, state) do
+  def handle_call({:commit, name, args, before, owner}, {caller, _}, state) do
     result =
-      case state.backend do
-        :local -> Norn.Workspace.execute(state.root, operation, args)
-        :podman -> Podman.execute(state.port, operation, args)
+      if Process.alive?(caller),
+        do: Norn.Edits.commit(name, args, before, owner, &execute_on(state, &1, &2)),
+        else: {:error, :cancelled}
+
+    reply(result, state)
+  end
+
+  # Like a user-selected fork import, undo operates on the original mount.
+  # Check the entire root again before using a path from an earlier turn.
+  def handle_call({:revert, edit}, _, state) do
+    result =
+      with :ok <- directory(state.root),
+           :ok <- Norn.Workspace.revert(state.root, edit.path, edit.updated, edit.before) do
+        :ok
+      else
+        _ -> {:error, {:conflict, edit.path}}
       end
 
+    {:reply, result, state}
+  end
+
+  def handle_call({:execute, operation, args}, _from, state),
+    do: reply(execute_on(state, operation, args), state)
+
+  defp execute_on(%{backend: :local, root: root}, operation, args),
+    do: Norn.Workspace.execute(root, operation, args)
+
+  defp execute_on(%{backend: :podman, port: port}, operation, args),
+    do: Podman.execute(port, operation, args)
+
+  defp reply(result, state) do
     case result do
       {:error, :worker_disconnected} -> {:stop, :normal, result, state}
       _ -> {:reply, result, state}

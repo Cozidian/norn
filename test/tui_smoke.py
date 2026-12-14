@@ -159,6 +159,36 @@ try:
     assert json.loads(cli("job", "show", sid, job))["output"] == "offline job"
     send("xstop\r")
     expect("Job cancelled")
+    send("\x1b")
+    expect("Background jobs")
+    send("\x1b")
+    expect("Message Norn")
+    # Submit a real edit through another client while the TUI is subscribed.
+    cli("tool", sid, "replace_text", json.dumps({"path": "a.md", "old": "Norn", "new": "Draft"}))
+    expect("Review workspace change")
+    expect("Approval required")
+    expect("Tab diff")
+    send("\t")
+    expect("Proposed change")
+    expect("@@ line 1 @@")
+    expect("Tab exact request")
+    send("y\r")
+    expect("Updated a.md")
+    send("/changes\r")
+    expect("Session changes")
+    send("a.md\r")
+    expect("- Norn")
+    expect("+ Draft")
+    edits = json.loads(cli("changes", sid))
+    assert len(edits) == 1
+    assert "+ Draft" in json.loads(cli("changes", sid, edits[0]["id"]))["preview"]
+    send("u")
+    expect("Restore the previous text?")
+    send("\x1b[B\r")
+    expect("Change undone")
+    with open(os.path.join(sys.argv[1], "a.md"), encoding="utf-8") as draft:
+        assert draft.read() == "Norn"
+    assert json.loads(cli("changes", sid)) == []
     send("\x04")
     expect("\x1b[?1049l")
     assert proc.wait(timeout=5) == 0

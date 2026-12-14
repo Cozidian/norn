@@ -105,6 +105,8 @@ To try an installed game skill, choose Directory and enter a path such as `~/Gam
 | `/queue` | Review, edit, remove, pause or resume pending messages |
 | `/run mix test` | Review a background command in Agent or Isolated mode, without a model call |
 | `/jobs` | Follow a job's output, see its exit code or stop it |
+| Tab during a text replacement | Toggle the exact request and a diff with neighboring lines |
+| `/changes` | Review a text edit. Press `u` to open the undo confirmation |
 | Ctrl-S or `/sessions` | Find a live conversation, including ones awaiting approval |
 | `/rename Research notes` | Give this session a searchable name |
 | `/resume` | Find a saved conversation in this store |
