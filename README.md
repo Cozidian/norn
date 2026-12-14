@@ -22,6 +22,8 @@ mix escript.build
 
 The [offline demo](examples/demo.exs) uses scripted model responses and real tool calls. Two sessions change an Elixir module and a Markdown guide to agree on a 14-day trial. A fork tries a different policy. The demo checks the original files and restores a conversation from disk.
 
+Run `MIX_ENV=core mix run examples/events.exs` for a [headless example](examples/events.exs) with a supervised team and two queued turns. It uses only the runtime and works offline.
+
 `./norn` opens the interactive terminal. Choose a provider, then filter its model list by typing. Use ↑ and ↓ to move and Enter to select. Confirm the directory and permission mode or press Esc for conversation only. Press `$` for skills, `@` for files or `/` for commands. Choosing a model sends no prompt.
 
 ## Connect a provider
@@ -230,6 +232,8 @@ Extensions are trusted Elixir code running on the host. Tools may also use typed
 ## Runtime and clients
 
 The OTP application in [lib/](lib) runs by itself. Sessions own permissions, approval requests, run state and merge checks. [Norn.Runtime](lib/norn/runtime.ex) handles commands for both local clients and the Unix socket service. [Norn.Client](lib/norn/client.ex) lets Elixir clients subscribe to either runtime. See the [client protocol](RUNTIME.md#client-protocol) for examples.
+
+Use `Norn.Client.events(:local, id)` in an Elixir pipeline or `./norn events ID` for newline-delimited JSON from a running service. Each observer receives its own snapshot and can detach without cancelling a turn.
 
 The [presentation directory](presentation) contains the TUI, line terminal, CLI, Mix task and prompt formatting. CI compiles and tests the runtime without this directory. [Architecture tests](test/architecture_test.exs) also inspect compiled dependencies in the full build.
 

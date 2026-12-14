@@ -12,6 +12,7 @@ defmodule Norn.CLI do
   norn session new [--name NAME] [--share ID] [--workspace DIR]
   norn sessions | session attach ID | session info ID [--recent] | session close ID
   norn transcript ID [BEFORE] | context ID
+  norn events ID
   norn session open ID [--workspace DIR] [--write]
   norn session branch ID [--turn N] | session fork ID DIR [--podman]
   norn handoff ID PROVIDER MODEL [--turn N]
@@ -137,6 +138,26 @@ defmodule Norn.CLI do
 
   def run(["transcript", id]), do: remote(%{op: "transcript", id: id})
   def run(["context", id]), do: remote(%{op: "context", id: id})
+
+  def run(["events", id]) do
+    Norn.Client.events(Norn.Client.service(), id)
+    |> Enum.reduce_while(:ok, fn
+      {:snapshot, snapshot}, _ ->
+        {:cont, print(%{type: "snapshot", info: snapshot})}
+
+      {:event, _, {:unknown, data}}, _ ->
+        {:cont, print(data)}
+
+      {:event, run, event}, _ ->
+        {:cont, print(Map.put(Norn.Protocol.event(event), :run, run))}
+
+      :closed, _ ->
+        {:halt, print(%{type: "closed"})}
+
+      {:error, _} = error, _ ->
+        {:halt, error}
+    end)
+  end
 
   def run(["transcript", id, before]) do
     case Integer.parse(before) do

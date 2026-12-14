@@ -10,6 +10,19 @@ defmodule Norn.Client do
   @doc "Endpoint of the same-user service for the current runtime directory."
   def service, do: {:socket, Norn.Journal.root()}
 
+  @doc """
+  Lazily observe successive turns from any Elixir enumerable pipeline.
+
+  The first element is {:snapshot, info}, then {:event, run_id, event}
+  until :closed or {:error, reason}. Pass history: :recent or :all to
+  include completed messages in the snapshot. The default is :none.
+  Pass activity: true for directory invalidations. Halting enumeration
+  detaches only this observer. A backlog beyond 512 events or 4 MiB
+  ends this stream with {:error, :consumer_lag}. Resubscribe for a
+  fresh snapshot. Live events can include prompts and tool outputs.
+  """
+  def events(endpoint, id, opts \\ []), do: Norn.EventStream.new(endpoint, id, opts)
+
   def prepare(flags) do
     store = unless flags["ephemeral"], do: Path.join(Norn.Journal.root(), "history")
     opts = flags |> Map.put_new("stream", true) |> Map.put(:managed_environment, true)
@@ -217,6 +230,18 @@ defmodule Norn.Client do
     do: {:finished, {:error, e["error"]}}
 
   defp decode_event(%{"type" => "model_started"}), do: :model_started
+
+  defp decode_event(%{"type" => "permission", "name" => name, "action" => action}) do
+    choice =
+      case action do
+        "allow" -> :allow
+        "ask" -> :ask
+        _ -> :deny
+      end
+
+    {:decision, name, choice}
+  end
+
   defp decode_event(%{"type" => "progress"} = e), do: {:agent_progress, e["text"]}
 
   defp decode_event(%{"type" => "tool_started"} = e),

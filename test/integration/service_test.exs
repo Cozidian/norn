@@ -664,4 +664,43 @@ defmodule Norn.ServiceTest do
     assert_received %{"type" => "delta", "delta" => "working"}
     stop(root, task)
   end
+
+  test "the enumerable socket client sees a snapshot, consecutive turns and a clean close", %{
+    root: root
+  } do
+    task = start(root)
+    endpoint = {:socket, root}
+
+    assert {:ok, id} =
+             Server.request(%{op: "new", options: %{provider: "test", model: "fixture"}}, root)
+
+    read =
+      Task.async(fn ->
+        Norn.Client.events(endpoint, id)
+        |> Enum.map(fn item ->
+          case item do
+            {:snapshot, %{history: []}} ->
+              assert {:ok, _} = Norn.Client.command(endpoint, id, "submit", %{"prompt" => "one"})
+
+            {:event, _, {:finished, {:ok, "one"}}} ->
+              assert {:ok, _} = Norn.Client.command(endpoint, id, "submit", %{"prompt" => "two"})
+
+            {:event, _, {:finished, {:ok, "two"}}} ->
+              assert :ok = Norn.Client.command(endpoint, id, "close")
+
+            _ ->
+              :ok
+          end
+
+          item
+        end)
+      end)
+
+    items = Task.await(read, 5000)
+    assert match?({:snapshot, _}, hd(items))
+    assert for({:event, _, {:started, msg}} <- items, do: msg) == ["one", "two"]
+    assert for({:event, _, {:finished, result}} <- items, do: result) == [ok: "one", ok: "two"]
+    assert List.last(items) == :closed
+    stop(root, task)
+  end
 end

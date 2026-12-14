@@ -170,6 +170,22 @@ endpoint = {:socket, Norn.Journal.root()}
 
 The socket and embedded clients use the same [command handlers](lib/norn/runtime.ex). An operation that changes the active session returns its ID. Use that ID for subsequent calls.
 
+For a lazy Elixir stream, use `Norn.Client.events(:local, id)` or `Norn.Client.events(Norn.Client.service(), id)`. Enumeration starts a supervised observer. You get a snapshot, live events across turns, and finally `:closed` or `{:error, reason}`. The default snapshot skips completed history. Use `history: :recent` to include recent dialogue.
+
+~~~elixir
+Norn.Client.events(endpoint, id)
+|> Enum.reduce_while(nil, fn
+  {:snapshot, info}, _ -> {:cont, info.active}
+  {:event, run, {:finished, result}}, _ -> {:halt, {run, result}}
+  {:event, _, _}, active -> {:cont, active}
+  terminal, _ -> {:halt, terminal}
+end)
+~~~
+
+This example waits for the next completed turn. A separate client can submit it. Halting enumeration detaches only this observer. Its buffer holds 512 events or 4 MiB. If it falls behind, the stream returns `{:error, :consumer_lag}`. Subscribe again for a fresh snapshot. For an offline example with two queued turns and a supervised team, run `MIX_ENV=core mix run examples/events.exs`.
+
+`./norn events ID` writes one JSON object per line until the session closes. The first object is a snapshot. Subsequent events include a type and the run ID when applicable. **Live events can include prompts, tool arguments, outputs and approval IDs.** Keep streams and any redirected files private.
+
 For long conversations, call `Norn.Client.subscribe(endpoint, id, history: :recent)`. You get up to 160 dialogue messages and 256 KiB of message text without tool bodies or system instructions. Individual messages over 128 KiB show a marked excerpt. The source history stays intact. Use `snapshot.history_window.before` to fetch the previous page with `Norn.transcript(id, cursor)` until the cursor is nil. Cursors remain valid as new turns arrive. Select `history: :none` for a status check or omit the option for the full transcript.
 
 Use `./norn session info ID --recent`, `./norn transcript ID` and `./norn transcript ID BEFORE` for bounded CLI queries. The terminal fetches recent dialogue on attach. Scroll with PgUp or use `/earlier` to load earlier pages. Move between lines of a multiline draft with ↑ and ↓. Use Ctrl-← and Ctrl-→ to move by word.

@@ -177,7 +177,24 @@ try:
     assert proc.wait(timeout=5) == 0
     assert original == termios.tcgetattr(slave)
     assert json.loads(cli("session", "info", sid))["selection"]["model"] == "model-b"
-    cli("session", "close", sid)
+    # Observe the same session from a fresh, non-interactive command.
+    observer = subprocess.Popen(["./norn", "events", sid], stdout=subprocess.PIPE, text=True)
+    try:
+        assert select.select([observer.stdout], [], [], 10)[0], "Missing event snapshot"
+        snapshot = json.loads(observer.stdout.readline())
+        assert snapshot["type"] == "snapshot" and snapshot["info"]["history"] == []
+        assert snapshot["info"]["id"] == sid
+        cli("session", "rename", sid, "Reviewed")
+        cli("session", "close", sid)
+        lines, _ = observer.communicate(timeout=10)
+        assert observer.returncode == 0
+        assert [json.loads(line) for line in lines.splitlines()] == [
+            {"type": "renamed", "name": "Reviewed", "run": None}, {"type": "closed"}
+        ]
+    finally:
+        if observer.poll() is None:
+            observer.kill()
+            observer.wait()
 
     # No provider request is necessary to approve and inspect a background job.
     sid = cli("session", "new", "--provider", "codex", "--model", "model-b",

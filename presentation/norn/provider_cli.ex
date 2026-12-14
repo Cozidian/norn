@@ -279,6 +279,7 @@ defmodule Norn.ProviderCLI do
 
   def error(:missing_model), do: "Select a model with norn tui or supply --model ID."
   def error(:runtime_unavailable), do: "Runtime unavailable. Run norn start."
+  def error(:consumer_lag), do: "Event reader fell behind. Reconnect for a fresh snapshot."
 
   def error(:incompatible_service),
     do: "Restart the older Norn service with norn stop and norn start after current runs finish."

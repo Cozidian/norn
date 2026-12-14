@@ -18,6 +18,8 @@ jobs:
       - run: mix format --check-formatted
       - name: Build and test with all presentation sources excluded
         run: MIX_ENV=core mix test --warnings-as-errors
+      - name: Exercise the event stream and team example without presentation
+        run: MIX_ENV=core mix run examples/events.exs
       - run: mix compile --warnings-as-errors
       - run: mix test --warnings-as-errors
       - run: mix run examples/demo.exs
