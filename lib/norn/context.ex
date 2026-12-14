@@ -4,6 +4,8 @@ defmodule Norn.Context do
   Keep instructions and complete recent turns, with a short extract of older
   user requests and replies. Never leave orphaned tool messages.
   """
+  def turns(history), do: Enum.count(history, &(&1.role == :user and &1[:steering] != true))
+
   def fit(messages, nil), do: {:ok, messages, 0}
 
   def fit(messages, limit) do
@@ -34,6 +36,7 @@ defmodule Norn.Context do
           rest,
           [],
           fn
+            %{steering: true} = m, acc -> {:cont, [m | acc]}
             %{role: :user} = m, [_ | _] = acc -> {:cont, Enum.reverse(acc), [m]}
             m, acc -> {:cont, [m | acc]}
           end,

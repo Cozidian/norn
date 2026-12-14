@@ -14,6 +14,8 @@ defmodule Norn.CLI do
   norn session branch ID [--turn N] | session fork ID DIR [--podman]
   norn session diff ID | session merge ID FILE ...
   norn ask --session ID [--skill NAME] [--file PATH] [PROMPT] | submit --session ID [PROMPT]
+  norn enqueue --session ID [PROMPT] | steer --session ID [--run-id RUN] [TEXT]
+  norn queue ID [pause|resume|clear|remove ITEM]
   norn watch ID | cancel ID | allow ID REQUEST | deny ID REQUEST
   norn logs ID [--follow] | stats ID | history [ID] | tools [--mcp SERVER.json]
   norn team PLAN.json
@@ -112,6 +114,13 @@ defmodule Norn.CLI do
   end
 
   def run(["sessions"]), do: remote(%{op: "list"})
+  def run(["queue", id]), do: remote(%{op: "queue", id: id})
+
+  def run(["queue", id, action]) when action in ["pause", "resume", "clear"],
+    do: remote(%{op: action <> "_queue", id: id})
+
+  def run(["queue", id, "remove", key]), do: remote(%{op: "dequeue", id: id, item: key})
+  def run(["cancel", id, run]), do: remote(%{op: "cancel", id: id, run: run})
   def run([op, id]) when op in ["cancel", "watch"], do: remote(%{op: op, id: id}, op == "watch")
   def run([op, id, key]) when op in ["allow", "deny"], do: remote(%{op: op, id: id, request: key})
   def run(["session", "attach", id]), do: attach(id)
@@ -178,19 +187,23 @@ defmodule Norn.CLI do
     end)
   end
 
-  def run([cmd | args]) when cmd in ["ask", "run", "submit"] do
+  def run([cmd | args]) when cmd in ["ask", "run", "submit", "enqueue", "steer"] do
     with {:ok, flags, words} <- Norn.Arguments.parse(args),
          {:ok, prompt} <- input(words) do
       cond do
+        flags["run_id"] && cmd != "steer" ->
+          {:error, "Use --run-id with steer."}
+
         flags["session"] &&
-            Map.keys(Map.drop(flags, ["session", "stream", "skill", "file"])) != [] ->
+            Map.keys(Map.drop(flags, ["session", "stream", "skill", "file", "run_id"])) != [] ->
           {:error, "A running session already has its own configuration."}
 
         flags["session"] ->
           remote(
             %{
-              op: if(cmd == "submit", do: "submit", else: "ask"),
+              op: if(cmd in ["ask", "run"], do: "ask", else: cmd),
               id: flags["session"],
+              run: flags["run_id"],
               prompt: prompt,
               skills: Map.get(flags, "skill", []),
               files: Map.get(flags, "file", [])
@@ -201,7 +214,7 @@ defmodule Norn.CLI do
         flags["file"] ->
           {:error, "Use --file with --session ID."}
 
-        cmd == "submit" ->
+        cmd in ["submit", "steer", "enqueue"] ->
           {:error, :session_required}
 
         true ->

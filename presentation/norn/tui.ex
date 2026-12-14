@@ -127,8 +127,7 @@ defmodule Norn.TUI do
         ["\e[#{i + 1};1H\e[2K", line]
       end
 
-    cursor = if state.run && !state.approval, do: "", else: "\e[?25h"
-    IO.write(["\e[?25l", updates, "\e[#{y};#{x}H", cursor])
+    IO.write(["\e[?25l", updates, "\e[#{y};#{x}H\e[?25h"])
     %{display | previous: rows}
   end
 end

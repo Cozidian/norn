@@ -233,4 +233,65 @@ defmodule Norn.TUITest do
     :quit = State.key(s, :quit)
     assert %{id: ^id, mode: "agent"} = Norn.info(id)
   end
+
+  defp until_event(s, predicate, left \\ 60)
+  defp until_event(_s, _, 0), do: flunk("Missing UI event")
+
+  defp until_event(s, predicate, left) do
+    if predicate.(s) do
+      s
+    else
+      assert_receive {:norn, _, _, _} = event, 1000
+      until_event(State.event(s, event), predicate, left - 1)
+    end
+  end
+
+  test "an approval cannot consume an in-progress draft, and resolution restores it", c do
+    {:ok, tools} = Norn.Tools.Host.configure(["printf"])
+    s = State.init(Keyword.put(c.config, :tools, tools), nil) |> loaded() |> keys("\rhost\ry")
+    s = until_event(s, & &1.approval)
+    assert s.draft == {"y", ""}
+    assert s.decision == {"", ""}
+    assert render(s) =~ "Type your decision"
+    s = keys(s, "\r") |> until_event(&is_nil(&1.run))
+    assert s.draft == {"y", ""}
+    assert render(s) =~ "run_host_command · deny"
+    assert s.commands == 0
+    State.key(s, :quit)
+  end
+
+  test "edit a pending follow-up, steer and preserve the next unsent message", c do
+    {:ok, tools} = Norn.Tools.Host.configure(["printf"])
+    s = State.init(Keyword.put(c.config, :tools, tools), nil) |> loaded() |> keys("\rhost\r")
+    s = keys(s, "next\r")
+    assert %{items: [%{prompt: "next"}]} = Norn.queue(s.id)
+    s = keys(s, "/queue\r\redit\r")
+    assert s.draft == {"next", ""}
+    assert Norn.queue(s.id).items == []
+    s = keys(s, " step\rchange focus\tcontinue typing")
+    assert s.draft == {"continue typing", ""}
+    s = until_event(s, fn x -> !x.run && Enum.count(x.log, &(elem(&1, 0) == :assistant)) == 2 end)
+    assert s.draft == {"continue typing", ""}
+    assert s.queue.items == []
+    assert Enum.count(s.log, &(&1 == {:user, "next step"})) == 1
+    assert Enum.count(s.log, &(&1 == {:user, "change focus"})) == 1
+    assert Norn.info(s.id).active == nil
+    State.key(s, :quit)
+  end
+
+  test "live selection changes preserve each session's unfinished draft", c do
+    s = State.init(c.config, nil) |> loaded() |> keys("\r")
+    original = s.id
+    {:ok, peer} = Norn.branch(s.id)
+    {:ok, _} = Norn.submit(peer, "from the other client")
+    s = keys(s, "original draft\vsessions\r\e[B\r")
+    assert s.id == peer
+    assert s.draft == {"", ""}
+    s = keys(s, "peer draft\vsessions\r\e[B\r")
+    assert s.id == original
+    assert s.draft == {"original draft", ""}
+    s = keys(s, "\vsessions\r\e[B\r")
+    assert s.draft == {"peer draft", ""}
+    State.key(s, :quit)
+  end
 end

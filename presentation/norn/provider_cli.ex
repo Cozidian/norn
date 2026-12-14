@@ -232,7 +232,16 @@ defmodule Norn.ProviderCLI do
     do: "Restart the older Norn service with norn stop and norn start after current runs finish."
 
   def error(:parent_read_only), do: "Choose a writable parent to merge changes."
-  def error("parent_read_only"), do: error(:parent_read_only)
+  def error(:busy), do: "The session is working. Queue a follow-up or wait for this turn."
+  def error(:stale_run), do: "This turn has already ended. Check the active prompt."
+  def error(:idle), do: "There is no active turn."
+  def error(:unknown_item), do: "That message has already left the queue."
+  def error(:queue_full), do: "The queue holds 16 messages. Use /queue to review them."
+  def error(:queue_too_large), do: "Shorten the message or remove another item with /queue."
+  def error(:steering_in_flight), do: "Waiting for the provider to acknowledge a correction."
+  def error(:steer_text_only), do: "Steering accepts text only. Use enqueue for files or skills."
+  def error(:superseded_by_steering), do: "Skipped after your correction."
+  def error(:stale_request), do: "Another client or a new turn has closed this request."
   def error("cancelled"), do: "Cancelled"
   def error(:invalid_mode), do: "Choose chat, read, agent or isolated."
   def error(:incompatible_mode), do: "The selected tools conflict with this permission mode."
@@ -276,6 +285,14 @@ defmodule Norn.ProviderCLI do
     do: "Unknown provider. Choose from " <> Enum.join(Providers.list(), ", ")
 
   def error({:http, provider, status, _}), do: "#{provider} returned HTTP #{status}."
+  # Known wire errors share the same advice as the embedded runtime.
+  for code <- ~w(parent_read_only busy stale_run idle unknown_item queue_full queue_too_large
+                 steering_in_flight steer_text_only superseded_by_steering stale_request
+                 workspace_required invalid_attachments context_limit codex_login_required
+                 codex_model_unavailable codex_usage_limit codex_turn_failed)a do
+    def error(unquote(Atom.to_string(code))), do: error(unquote(code))
+  end
+
   def error(reason) when is_binary(reason), do: reason
   def error(reason), do: inspect(reason, limit: 8)
 end

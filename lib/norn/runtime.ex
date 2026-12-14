@@ -9,11 +9,7 @@ defmodule Norn.Runtime do
   def command(id, op, args \\ %{})
 
   def command(id, "info", _) do
-    with %{} = s <- Norn.info(id) do
-      env = if s.environment, do: Environment.info(s.environment)
-      error = if match?({:error, _}, s.last), do: Norn.Protocol.error(elem(s.last, 1))
-      {:ok, s |> Map.drop([:last]) |> Map.merge(%{environment: env, error: error})}
-    end
+    with %{} = s <- Norn.info(id), do: {:ok, describe(s)}
   end
 
   def command(id, "permissions", %{"mode" => mode} = q) when is_binary(mode) do
@@ -76,7 +72,7 @@ defmodule Norn.Runtime do
           id: sid,
           provider: s.selection.provider,
           model: s.selection.model,
-          turns: Enum.count(s.history, &(&1.role == :user))
+          turns: Norn.Context.turns(s.history)
         }
       end
 
@@ -98,8 +94,26 @@ defmodule Norn.Runtime do
   def command(id, "checkpoint", %{"path" => path}) when is_binary(path),
     do: Norn.checkpoint(id, path)
 
-  def command(id, "cancel", _), do: Norn.cancel(id)
+  def command(id, "cancel", q), do: Norn.cancel(id, q["run"])
   def command(id, "close", _), do: Norn.close(id)
+
+  def command(id, "queue", _) do
+    with %{} = queue <- Norn.queue(id), do: {:ok, queue}
+  end
+
+  def command(id, "pause_queue", _), do: Norn.pause_queue(id)
+  def command(id, "resume_queue", _), do: Norn.resume_queue(id)
+  def command(id, "clear_queue", _), do: Norn.clear_queue(id)
+  def command(id, "dequeue", %{"item" => item}) when is_binary(item), do: Norn.dequeue(id, item)
+
+  def command(id, "steer", %{"prompt" => p} = q) when is_binary(p) do
+    if Map.get(q, "skills", []) == [] and Map.get(q, "files", []) == [],
+      do: Norn.steer(id, p, q["run"]),
+      else: {:error, :steer_text_only}
+  end
+
+  def command(id, "enqueue", %{"prompt" => p} = q) when is_binary(p),
+    do: Norn.enqueue(id, p, skills: Map.get(q, "skills", []), files: Map.get(q, "files", []))
 
   def command(id, choice, %{"request" => key}) when choice in ["allow", "deny"],
     do: Norn.decide(id, key, if(choice == "allow", do: :allow, else: :deny))
@@ -108,6 +122,13 @@ defmodule Norn.Runtime do
     do: Norn.submit(id, p, skills: Map.get(q, "skills", []), files: Map.get(q, "files", []))
 
   def command(_, _, _), do: {:error, :invalid_request}
+
+  @doc false
+  def describe(s) do
+    env = if s.environment, do: Environment.info(s.environment)
+    error = if match?({:error, _}, s.last), do: Norn.Protocol.error(elem(s.last, 1))
+    s |> Map.drop([:last]) |> Map.merge(%{environment: env, error: error})
+  end
 
   defp note("notes", env, _), do: Memory.recall(env, "")
 

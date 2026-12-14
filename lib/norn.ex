@@ -107,12 +107,13 @@ defmodule Norn do
   end
 
   defp branch_history(history, opts) do
-    count = Enum.count(history, &(&1.role == :user))
+    count = Norn.Context.turns(history)
     n = if opts[:context] == :empty, do: 0, else: Keyword.get(opts, :turn, count)
 
     if is_integer(n) and n >= 0 and n <= count do
       {messages, _} =
         Enum.reduce_while(history, {[], n}, fn
+          %{steering: true} = m, {acc, left} -> {:cont, {[m | acc], left}}
           %{role: :user}, {_, 0} = state -> {:halt, state}
           m, {acc, left} -> {:cont, {[m | acc], if(m.role == :user, do: left - 1, else: left)}}
         end)
@@ -207,8 +208,43 @@ defmodule Norn do
   def submit(id, text, opts \\ []) when is_binary(text) and is_list(opts),
     do: call(id, {:prompt, text, :async, Keyword.validate!(opts, [:skills, :files])})
 
+  @doc """
+  Schedule a separate turn and return its run ID. Starts immediately when idle.
+  Follow-ups run in order and pause on failure, cancellation or journal recovery.
+  Attachment paths and skill names are validated again before dispatch.
+  """
+  def enqueue(id, text, opts \\ []) when is_binary(text) and is_list(opts),
+    do: call(id, {:enqueue, :follow_up, text, Keyword.validate!(opts, [:skills, :files]), nil})
+
+  @doc """
+  Correct an active run. Supply its ID to reject stale input from another client.
+  If the model finishes first, the correction becomes the next queued turn.
+  """
+  def steer(id, text, run \\ nil) when is_binary(text),
+    do: call(id, {:enqueue, :steer, text, [], run})
+
+  @doc "Inspect pending input, its dispatch state and any validation error."
+  def queue(id), do: call(id, :queue)
+
+  @doc "Withdraw a pending message by ID. Delivered messages cannot be withdrawn."
+  def dequeue(id, item) when is_binary(item), do: call(id, {:dequeue, item})
+
+  @doc "Remove pending input without cancelling the active turn."
+  def clear_queue(id), do: call(id, {:dequeue, :all})
+
+  @doc "Hold follow-ups after the current turn. Steering stays available."
+  def pause_queue(id), do: call(id, :pause_queue)
+
+  @doc "Resume pending turns with the session's current permissions."
+  def resume_queue(id), do: call(id, :resume_queue)
+
   @doc "Return a snapshot and subscribe the caller to {:norn, session_id, run_ref, event} messages."
   def attach(id), do: call(id, :attach)
+
+  @doc "Subscribe with a monitor for abrupt session exits. The observer owns the reference."
+  def monitor(id) do
+    with {:ok, info, pid} <- call(id, :monitor), do: {:ok, info, Process.monitor(pid)}
+  end
 
   @doc "Unsubscribe this caller without interrupting a run."
   def detach(id), do: call(id, :detach)
@@ -241,7 +277,7 @@ defmodule Norn do
   end
 
   @doc "Stop the model loop. Previously dispatched environment operations may finish."
-  def cancel(id), do: call(id, :cancel)
+  def cancel(id, run \\ nil), do: call(id, {:cancel, run})
 
   @doc "Live session IDs on this node."
   def sessions, do: live_ids({:session, :"$1"})

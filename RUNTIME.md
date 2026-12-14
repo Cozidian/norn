@@ -29,6 +29,36 @@ The full-screen client uses OTP terminal input and ANSI output. Set `NO_COLOR=1`
 
 Elixir clients can supply the same one-turn selections with `Norn.submit(id, "Review the draft", skills: ["editor"], files: ["draft.md"])`. Supply indexed names and workspace-relative paths. Attach first with `Norn.attach(id)` to receive events and approval requests.
 
+## Steer a run or queue a follow-up
+
+Keep typing while the agent works. **Enter** adds a separate turn, including the selected files and skills. **Tab** sends a plain-text correction to the active turn. Use `/queue` to inspect, withdraw or edit waiting messages. An approval gets its own input field and leaves your draft intact. Switching conversations keeps a separate draft for each in this terminal.
+
+For example, steer a review with “Use the 2025 figures instead.” Then queue “Write a one-page summary” and attach a template. A new correction dismisses a pending approval and supersedes proposed tools that have yet to pass their permission checks. An operation already dispatched can still finish.
+
+Norn applies corrections in order at the next model step. Codex receives [turn/steer](https://developers.openai.com/codex/app-server/) for the exact active turn. If a turn finishes before consuming a correction, it becomes a separate turn ahead of regular follow-ups. A separate turn can incur additional provider usage. Cancellation, failure or journal recovery pauses waiting messages until you explicitly resume them.
+
+~~~sh
+run=$(./norn submit --session "$id" "Compare the two drafts")
+./norn steer --session "$id" --run-id "$run" "Use the 2025 figures instead"
+./norn enqueue --session "$id" --file template.md "Write a one-page summary"
+./norn queue "$id"
+./norn queue "$id" pause
+./norn queue "$id" resume
+~~~
+
+Pass the ID returned by enqueue to `./norn queue "$id" remove ITEM` or use `./norn queue "$id" clear` for all pending messages. The session accepts up to 16 pending messages and 128 KiB of encoded queue data. Waiting messages retain skill names and paths. They use the grants, file contents and budgets available when dispatched. A missing grant pauses the queue. A checkpoint or branch contains only completed turns.
+
+~~~elixir
+{:ok, snapshot, handle} = Norn.Client.subscribe(endpoint, id)
+{:ok, run} = Norn.Client.command(endpoint, id, "submit", %{"prompt" => "Compare drafts"})
+{:ok, _} = Norn.Client.command(endpoint, id, "steer", %{"prompt" => "Use 2025", "run" => run})
+{:ok, _} = Norn.Client.command(endpoint, id, "enqueue", %{"prompt" => "Summarize"})
+# Receive {:norn, id, run_id, event} for this turn and later ones.
+Norn.Client.unsubscribe(handle)
+~~~
+
+The session owns pending work. A subscriber gets a snapshot and an ordered event stream starting at that snapshot. Watch `handle.ref` for a process DOWN message. Direct Elixir callers can use `Norn.steer/3`, `Norn.enqueue/3`, `Norn.queue/1`, `Norn.dequeue/2`, `Norn.pause_queue/1`, `Norn.resume_queue/1` and `Norn.clear_queue/1`. Supplying a run ID to steer or cancel protects a shared session against stale input.
+
 ## Memory
 
 Memory is opt-in. Use `/memory` to inspect local notes, enable recall or turn it off. Use `--memory` to enable it at launch. The selection follows the session's grants when opening another model. An enabled provider receives notes at the next prompt. Turning recall off prevents future loading. Ephemeral sessions disable memory.
@@ -111,6 +141,9 @@ The socket and embedded clients use the same [command handlers](lib/norn/runtime
 | Operation | Request fields and result |
 |---|---|
 | info, sessions, children | Session snapshot with effective permissions, live conversations or direct forks |
+| subscribe | Snapshot followed by session events across multiple turns, including finished, queue and steered |
+| enqueue, steer | Prompt with optional files and skills for enqueue or an optional target run for steer |
+| queue, pause_queue, resume_queue, clear_queue, dequeue | Inspect or control pending turns. Pass item to dequeue. |
 | permissions | Pass mode and optionally workspace. Returns the selected session ID. Changing directories starts a new conversation after the initial workspace grant. |
 | files | Workspace-relative choices for attachments |
 | memory, notes, remember, forget | Toggle recall with enabled, list notes, save scope/key/text or remove scope/key |

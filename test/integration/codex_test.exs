@@ -80,4 +80,37 @@ defmodule Norn.CodexTest do
     on_exit(fn -> Norn.close(id) end)
     assert {:error, :codex_model_unavailable} = Norn.prompt(id, "task")
   end
+
+  test "steering preserves interleaved deltas, accepts only the expected turn and falls back once",
+       %{tmp_dir: dir} do
+    for mode <- ["steer", "steer-reject", "steer-malformed"] do
+      {:ok, id} = Norn.session(model: {Codex, opts(dir, mode)})
+      on_exit(fn -> Norn.close(id) end)
+      {:ok, _} = Norn.attach(id)
+      {:ok, run} = Norn.submit(id, "start")
+      assert_receive {:norn, ^id, ^run, {:delta, "ready"}}, 5000
+      {:ok, item} = Norn.steer(id, "use bullets", run)
+      assert_receive {:norn, ^id, ^run, {:delta, "during steer"}}, 5000
+
+      case mode do
+        "steer" ->
+          assert_receive {:norn, ^id, ^run, {:steered, ^item, "use bullets"}}, 1000
+          assert_receive {:norn, ^id, ^run, {:finished, {:ok, "original"}}}, 1000
+          assert [_, %{steering: true, content: "use bullets"}, _] = Norn.info(id).history
+          assert Norn.queue(id).items == []
+
+        "steer-reject" ->
+          assert_receive {:norn, ^id, ^run, {:finished, {:ok, "original"}}}, 1000
+          assert_receive {:norn, ^id, ^item, {:finished, {:ok, "follow-up"}}}, 5000
+          assert Norn.queue(id).items == []
+          assert Norn.Context.turns(Norn.info(id).history) == 2
+
+        "steer-malformed" ->
+          assert_receive {:norn, ^id, ^run, {:finished, {:error, :invalid_steering_response}}},
+                         1000
+
+          assert %{paused: true, items: [%{id: ^item}]} = Norn.queue(id)
+      end
+    end
+  end
 end

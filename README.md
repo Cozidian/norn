@@ -98,6 +98,9 @@ To try an installed game skill, choose Directory and enter a path such as `~/Gam
 
 | In the terminal | What happens |
 | --- | --- |
+| Enter during a run | Queue a new turn with its own files and skills |
+| Tab during a run | Send a text correction to the active turn |
+| `/queue` | Review, edit, remove, pause or resume pending messages |
 | `/model` or Ctrl-P | Pick a model from the current provider |
 | `/provider` | Choose a provider and model for a new conversation |
 | `/workspace DIR` | Choose permissions for a directory, creating its last component if needed |

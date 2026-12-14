@@ -94,9 +94,14 @@ defmodule Norn.Agents.CodexRPC do
   end
 
   def request(client, method, params) do
+    id = dispatch(client, method, params)
+    await(client, id, method)
+  end
+
+  def dispatch(client, method, params) do
     id = System.unique_integer([:positive, :monotonic])
     write(client, %{method: method, id: id, params: params})
-    await(client, id, method)
+    id
   end
 
   defp await(client, id, method) do
@@ -121,11 +126,14 @@ defmodule Norn.Agents.CodexRPC do
 
   def write(%{port: port}, data), do: Port.command(port, [JSON.encode!(data), "\n"])
 
-  def read(%{port: port, deadline: deadline}) do
+  def read(%{port: port, deadline: deadline}, steering? \\ false) do
     remaining = deadline - now()
     if remaining <= 0, do: fail(:codex_timeout)
 
     receive do
+      :norn_steer when steering? ->
+        :norn_steer
+
       {^port, {:data, {:eol, line}}} ->
         case JSON.decode(line) do
           {:ok, %{} = msg} -> msg

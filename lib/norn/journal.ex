@@ -147,6 +147,7 @@ defmodule Norn.Journal do
       init = %{
         header: header,
         history: Norn.Checkpoint.messages(header["messages"]),
+        queue: Norn.Inbox.new(),
         usage: Norn.Usage.new(),
         pending: nil,
         last: nil
@@ -162,8 +163,17 @@ defmodule Norn.Journal do
     :invalid -> {:error, :invalid_journal}
   end
 
-  defp apply_event(%{"type" => "started", "prompt" => prompt}, s),
-    do: %{s | pending: %{prompt: prompt, actions: []}}
+  defp apply_event(%{"type" => "queued", "item" => item}, s),
+    do: %{s | queue: Norn.Inbox.restore(s.queue, item)}
+
+  defp apply_event(%{"type" => "queue_cleared"}, s),
+    do: %{s | queue: Norn.Inbox.new()}
+
+  defp apply_event(%{"type" => type, "item" => id}, s) when type in ["dequeued", "steered"],
+    do: %{s | queue: Norn.Inbox.drop(s.queue, id)}
+
+  defp apply_event(%{"type" => "started", "prompt" => prompt} = e, s),
+    do: %{s | pending: %{prompt: prompt, actions: []}, queue: Norn.Inbox.drop(s.queue, e["run"])}
 
   defp apply_event(%{"type" => t} = e, s) when t in ["tool_started", "tool_finished"] do
     update_in(s.pending.actions, &[Map.drop(e, ["at", "run"]) | &1])
@@ -182,7 +192,14 @@ defmodule Norn.Journal do
   defp apply_event(%{"type" => "finished", "messages" => messages} = e, s) do
     delta = Norn.Checkpoint.messages(messages)
     last = if e["ok"], do: {:ok, List.last(delta).content}, else: {:error, e["error"]}
-    %{s | history: s.history ++ delta, pending: nil, last: last}
+
+    %{
+      s
+      | history: s.history ++ delta,
+        pending: nil,
+        last: last,
+        queue: Norn.Inbox.settle(s.queue, e["ok"])
+    }
   end
 
   defp apply_event(_, s), do: s
@@ -218,6 +235,7 @@ defmodule Norn.Journal do
        }}
 
   def metric({:agent_progress, text}), do: {"progress", %{text: text}}
+  def metric({:steered, id, text}), do: {"steered", %{item: id, prompt: text}}
   def metric({:compacted, n}), do: {"compacted", %{omitted_messages: n}}
   def metric({:decision, name, action}), do: {"permission", %{name: name, action: action}}
   def metric(:model_started), do: {"model_started", %{}}

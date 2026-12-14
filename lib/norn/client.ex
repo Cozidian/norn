@@ -1,8 +1,9 @@
 defmodule Norn.Client do
   @moduledoc """
   Client interface for a local runtime or a service at {:socket, root}.
-  Subscriptions send {:norn, id, subscription, event} to the calling process.
-  Dropping a subscription never cancels work.
+  A single-run watch sends {:norn, id, subscription, event}. A session
+  subscription sends {:norn, id, run_id, event}, including future turns.
+  Dropping either kind of subscription never cancels work.
   """
   alias Norn.{Runtime, Server}
 
@@ -33,6 +34,72 @@ defmodule Norn.Client do
 
       err ->
         err
+    end
+  end
+
+  @doc """
+  Atomically subscribe and return a snapshot and handle. Keep one subscription
+  per session per caller. Monitor handle.ref for disconnects. Use command/4
+  for submit, enqueue and steering while subscribed.
+  """
+  def subscribe(:local, id) do
+    with {:ok, info, ref} <- Norn.monitor(id),
+         do: {:ok, Runtime.describe(info), %{id: id, ref: ref, task: nil}}
+  end
+
+  def subscribe({:socket, root}, id) do
+    owner = self()
+    key = make_ref()
+
+    task =
+      Task.Supervisor.async_nolink(Norn.Clients, fn ->
+        on_event = fn
+          %{"type" => "snapshot", "info" => info} -> send(owner, {key, decode("info", info)})
+          %{"run" => run} = data -> send(owner, {:norn, id, run, decode_event(data)})
+        end
+
+        Server.request(%{"id" => id, "op" => "subscribe"}, root, on_event, Process.monitor(owner))
+      end)
+
+    ref = task.ref
+
+    receive do
+      {^key, info} ->
+        {:ok, info, %{id: id, ref: ref, task: task}}
+
+      {^ref, result} ->
+        Process.demonitor(ref, [:flush])
+
+        if result == {:error, "invalid_request"},
+          do: {:error, :incompatible_service},
+          else: result
+
+      {:DOWN, ^ref, _, _, _} ->
+        {:error, :disconnected}
+    after
+      10_000 ->
+        Task.shutdown(task, :brutal_kill)
+        {:error, :timeout}
+    end
+  end
+
+  @doc "Detach and discard events already in flight for this session."
+  def unsubscribe(%{id: id, ref: ref, task: task}) do
+    if task do
+      Task.shutdown(task, :brutal_kill)
+    else
+      Norn.detach(id)
+      Process.demonitor(ref, [:flush])
+    end
+
+    flush(id)
+  end
+
+  defp flush(id) do
+    receive do
+      {:norn, ^id, _, _} -> flush(id)
+    after
+      0 -> :ok
     end
   end
 
@@ -86,9 +153,14 @@ defmodule Norn.Client do
 
       result =
         try do
-          Server.request(Map.put(query, "id", id), root, fn data ->
-            notify.(decode_event(data))
-          end)
+          Server.request(
+            Map.put(query, "id", id),
+            root,
+            fn data ->
+              notify.(decode_event(data))
+            end,
+            Process.monitor(owner)
+          )
         rescue
           _ -> {:error, :invalid_response}
         end
@@ -106,6 +178,13 @@ defmodule Norn.Client do
 
   defp decode_event(%{"type" => "delta"} = e), do: {:delta, e["delta"]}
   defp decode_event(%{"type" => "started"} = e), do: {:started, e["prompt"]}
+  defp decode_event(%{"type" => "queue"} = e), do: {:queue, decode("queue", e["queue"])}
+  defp decode_event(%{"type" => "steered"} = e), do: {:steered, e["item"], e["prompt"]}
+  defp decode_event(%{"type" => "finished", "ok" => true} = e), do: {:finished, {:ok, e["text"]}}
+
+  defp decode_event(%{"type" => "finished", "ok" => false} = e),
+    do: {:finished, {:error, e["error"]}}
+
   defp decode_event(%{"type" => "model_started"}), do: :model_started
   defp decode_event(%{"type" => "progress"} = e), do: {:agent_progress, e["text"]}
 
@@ -145,7 +224,8 @@ defmodule Norn.Client do
       end
 
     history =
-      for m <- data["history"], do: fields(m, [:role, :content, :name, :calls, :call_id, :failed])
+      for m <- data["history"],
+          do: fields(m, [:role, :content, :name, :calls, :call_id, :failed, :steering])
 
     fields(
       data,
@@ -156,6 +236,7 @@ defmodule Norn.Client do
       selection: fields(data["selection"], [:provider, :model, :kind]),
       history: history,
       active: fields(data["active"], [:id, :prompt]),
+      queue: decode("queue", data["queue"]),
       approval: fields(data["approval"], [:id, :name, :arguments]),
       skill_index: %{entries: entries, pinned: index["pinned"], automatic: index["automatic"]},
       usage: %{
@@ -165,6 +246,18 @@ defmodule Norn.Client do
         limits: usage["limits"]
       }
     })
+  end
+
+  defp decode("queue", nil), do: Norn.Inbox.new()
+
+  defp decode("queue", data) do
+    items =
+      for item <- data["items"] do
+        fields(item, [:id, :prompt, :files, :skills])
+        |> Map.put(:kind, if(item["kind"] == "steer", do: :steer, else: :follow_up))
+      end
+
+    %{items: items, paused: data["paused"], error: data["error"]}
   end
 
   defp decode("notes", rows), do: Enum.map(rows, &fields(&1, [:key, :scope, :text]))

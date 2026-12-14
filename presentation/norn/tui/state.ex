@@ -7,6 +7,8 @@ defmodule Norn.TUI.State do
             resume: nil,
             id: nil,
             endpoint: :local,
+            subscription: nil,
+            queue: %{items: [], paused: false, error: nil},
             origin: nil,
             backend: nil,
             grants: %{},
@@ -18,6 +20,8 @@ defmodule Norn.TUI.State do
             usage: nil,
             skills: %Norn.Skills{},
             draft: {"", ""},
+            drafts: %{},
+            decision: {"", ""},
             context: [],
             menu: nil,
             job: nil,
@@ -47,7 +51,9 @@ defmodule Norn.TUI.State do
 
   def connect(id, root) do
     s = %__MODULE__{endpoint: {:socket, root}, config: []}
-    with {:ok, info} <- request(s, "info", %{}, id), do: {:ok, selected(s, info)}
+
+    with {:ok, info, sub} <- Client.subscribe(s.endpoint, id),
+         do: {:ok, selected(%{s | subscription: sub}, info)}
   end
 
   defp request(s, op, params \\ %{}, id \\ nil),
@@ -115,13 +121,38 @@ defmodule Norn.TUI.State do
   end
 
   def event(%{id: id} = s, {:norn, id, nil, :closed}) do
-    %{s | run: nil, approval: nil, notice: "Session closed. Open a new terminal or /sessions."}
+    if s.subscription, do: Client.unsubscribe(s.subscription)
+    disconnected(s)
+  end
+
+  def event(%{subscription: %{ref: ref}} = s, {:DOWN, ref, _, _, _}), do: disconnected(s)
+
+  def event(%{id: id} = s, {:norn, id, _, {:queue, queue}}), do: %{s | queue: queue}
+
+  def event(%{id: id} = s, {:norn, id, run, {:started, prompt}}) do
+    if run == s.run do
+      s
+    else
+      log(%{s | run: run, commands: 0, partial: "", notice: nil}, :user, prompt)
+    end
   end
 
   def event(%{id: id, run: ref} = s, {:norn, id, ref, event}) when not is_nil(ref),
     do: progress(s, event)
 
   def event(s, _), do: s
+
+  defp disconnected(s) do
+    %{
+      s
+      | run: nil,
+        subscription: nil,
+        approval: nil,
+        decision: {"", ""},
+        partial: "",
+        notice: "Session disconnected. Use /sessions to reconnect."
+    }
+  end
 
   defp loaded(s, {:error, reason}) do
     show(s, %{s.menu | error: ProviderCLI.error(reason)})
@@ -158,10 +189,20 @@ defmodule Norn.TUI.State do
 
   defp switch(s, {:error, reason}), do: fail(%{s | menu: nil}, reason)
 
+  defp switch(%{id: id, subscription: sub} = s, {:ok, id}) when not is_nil(sub),
+    do: %{s | menu: nil}
+
   defp switch(s, {:ok, id}) do
-    case request(s, "info", %{}, id) do
-      {:ok, info} -> selected(s, info)
-      {:error, reason} -> fail(s, reason)
+    case Client.subscribe(s.endpoint, id) do
+      {:ok, info, sub} ->
+        if s.subscription, do: Client.unsubscribe(s.subscription)
+        drafts = if s.id, do: Map.put(s.drafts, s.id, {s.draft, s.context}), else: s.drafts
+        {{draft, context}, drafts} = Map.pop(drafts, id, {{"", ""}, []})
+        state = selected(%{s | subscription: sub, drafts: drafts}, info)
+        %{state | draft: draft, context: if(info.mode == "chat", do: [], else: context)}
+
+      {:error, reason} ->
+        fail(s, reason)
     end
   end
 
@@ -180,6 +221,7 @@ defmodule Norn.TUI.State do
       | id: info.id,
         origin: info.origin,
         commands: info.command_count,
+        queue: info.queue,
         selection: info.selection,
         resume: nil,
         config: [mode: info.mode, memory: info.memory, persistent: info.persistent],
@@ -210,24 +252,22 @@ defmodule Norn.TUI.State do
         recall: nil,
         scroll: 0,
         notice: nil,
-        commands: 0,
         partial: "",
+        decision: {"", ""},
         approval: nil,
         run: nil
     }
 
-    if info.active do
-      case Client.watch(s.endpoint, info.id, info.active.id) do
-        {:ok, run} -> log(%{s | run: run}, :user, info.active.prompt)
-        {:error, reason} -> fail(s, reason)
-      end
-    else
-      s
-    end
+    s =
+      if info.active,
+        do: log(%{s | run: info.active.id}, :user, info.active.prompt),
+        else: s
+
+    if a = info.approval, do: progress(s, {:approval, a.id, a.name, a.arguments}), else: s
   end
 
   def key(s, :quit) do
-    if s.run, do: Client.detach(s.endpoint, s.id, s.run)
+    if s.subscription, do: Client.unsubscribe(s.subscription)
     if s.job, do: Task.shutdown(s.job, :brutal_kill)
     :quit
   end
@@ -235,14 +275,19 @@ defmodule Norn.TUI.State do
   def key(s, :page_up), do: %{s | scroll: s.scroll + 6}
   def key(s, :page_down), do: %{s | scroll: max(0, s.scroll - 6)}
 
+  def key(%{menu: m} = s, key) when not is_nil(m), do: menu_key(s, m, key)
+
   def key(%{run: ref} = s, key) when not is_nil(ref) and key in [:escape, :interrupt] do
-    request(s, "cancel")
-    %{s | notice: "Cancelling…"}
+    case request(s, "cancel", %{"run" => ref}) do
+      :ok -> %{s | notice: "Cancelling…"}
+      {:error, reason} -> fail(s, reason)
+    end
   end
 
   def key(%{approval: {name, request, _}} = s, :enter) do
-    decision = Norn.Feedback.decision(name, request, String.trim(text(s)))
-    s = %{s | approval: nil, draft: {"", ""}, scroll: 0}
+    {left, right} = s.decision
+    decision = Norn.Feedback.decision(name, request, String.trim(left <> right))
+    s = %{s | approval: nil, decision: {"", ""}, scroll: 0}
 
     case request(s, to_string(decision), %{"request" => request}) do
       :ok -> log(s, :event, "#{name} · #{decision}")
@@ -250,21 +295,10 @@ defmodule Norn.TUI.State do
     end
   end
 
-  def key(%{approval: a} = s, key) when not is_nil(a), do: %{s | draft: Input.edit(s.draft, key)}
+  def key(%{approval: a} = s, key) when not is_nil(a),
+    do: %{s | decision: Input.edit(s.decision, key)}
 
-  def key(%{run: ref, draft: {"/cancel", ""}} = s, :enter) when not is_nil(ref),
-    do: key(s, :escape)
-
-  def key(%{run: ref, draft: {"/quit", ""}} = s, :enter) when not is_nil(ref), do: key(s, :quit)
-
-  def key(%{run: ref} = s, key) when not is_nil(ref) do
-    draft = Input.edit(s.draft, key)
-
-    if String.starts_with?("/cancel", elem(draft, 0)) or
-         String.starts_with?("/quit", elem(draft, 0)), do: %{s | draft: draft}, else: s
-  end
-
-  def key(%{menu: m} = s, key) when not is_nil(m), do: menu_key(s, m, key)
+  def key(%{run: ref} = s, :tab) when not is_nil(ref), do: steer(s, String.trim(text(s)))
   def key(s, :models), do: command(s, "model")
   def key(s, :commands), do: show(s, Menu.commands())
   def key(%{draft: {"", ""}} = s, "/"), do: key(s, :commands)
@@ -290,8 +324,10 @@ defmodule Norn.TUI.State do
   def key(s, :enter) do
     case String.trim(text(s)) do
       "" -> s
+      "/steer " <> prompt -> steer(s, prompt)
       "/" <> cmd -> command(%{s | draft: {"", ""}}, cmd)
       _ when is_nil(s.id) -> show(s, Menu.providers())
+      _ when is_nil(s.subscription) -> fail(s, "Reconnect with /sessions before sending.")
       prompt -> submit(s, prompt)
     end
   end
@@ -345,6 +381,8 @@ defmodule Norn.TUI.State do
        when cmd in [
               "new",
               "switch",
+              "steer",
+              "queue",
               "fork",
               "save",
               "workspace",
@@ -379,6 +417,49 @@ defmodule Norn.TUI.State do
 
   defp choose(s, :commands, label), do: command(s, label)
   defp choose(s, :sessions, id), do: switch(s, {:ok, id})
+
+  defp choose(s, :queue, action) when action in ["Pause", "Resume", "Clear all"],
+    do:
+      command(
+        s,
+        "queue " <> if(action == "Clear all", do: "clear", else: String.downcase(action))
+      )
+
+  defp choose(s, :queue, id) do
+    case Enum.find(s.queue.items, &(&1.id == id)) do
+      nil -> fail(s, "This message already left the queue.")
+      item -> show(s, Menu.item(item))
+    end
+  end
+
+  defp choose(s, {:queued, _}, "Keep"), do: s
+
+  defp choose(s, {:queued, _}, "Edit") when s.draft != {"", ""} or s.context != [],
+    do: fail(s, "Finish your draft before editing a queued message.")
+
+  defp choose(s, {:queued, item}, action) do
+    case request(s, "dequeue", %{"item" => item.id}) do
+      :ok when action == "Edit" ->
+        files = Enum.map(item.files, &{:files, &1})
+        skills = Enum.map(item.skills, &{:skills, &1})
+
+        %{
+          s
+          | draft: {item.prompt, ""},
+            context: skills ++ files,
+            notice: "Removed from queue · edit and resend"
+        }
+
+      :ok ->
+        %{s | notice: "Removed from queue"}
+
+      {:error, reason} ->
+        fail(s, reason)
+    end
+  end
+
+  defp choose(s, :clear_queue, "Keep"), do: s
+  defp choose(s, :clear_queue, "Clear"), do: queue_action(s, "clear_queue")
 
   defp choose(s, {:permissions, _}, "directory"), do: command(s, "workspace")
   defp choose(s, {:permissions, dir}, mode), do: grant(s, dir, mode)
@@ -460,6 +541,8 @@ defmodule Norn.TUI.State do
     $  skills      @  files         Repeat $$ or @@ for a literal symbol
     ↑↓  recall     Alt-Enter  newline    Ctrl-U  clear input
     PgUp/PgDn  scroll    Esc  close picker or stop run    Ctrl-D  exit
+    While running, Enter queues a follow-up and Tab steers with plain text.
+    /queue  edit, pause or resume pending messages    /cancel  stop this turn
     Select a skill or file again to remove it. /clear removes all selections.
     /workspace DIR   /permissions   /tools   /memory
     /fork DIR   /environments   /diff   /merge CHILD_ID PATH
@@ -475,6 +558,35 @@ defmodule Norn.TUI.State do
   end
 
   defp command(%{id: nil} = s, _), do: show(s, Menu.providers())
+  defp command(s, "cancel"), do: if(s.run, do: key(s, :escape), else: fail(s, "No active turn."))
+  defp command(s, "steer"), do: %{s | draft: {"/steer ", ""}}
+
+  defp command(s, "queue") do
+    case request(s, "queue") do
+      {:ok, %{items: []} = queue} ->
+        %{s | queue: queue, notice: "Queue empty · Enter during a run adds a follow-up"}
+
+      {:ok, queue} ->
+        show(%{s | queue: queue}, Menu.queue(queue))
+
+      {:error, reason} ->
+        fail(s, reason)
+    end
+  end
+
+  defp command(s, "queue " <> action) when action in ["pause", "resume"],
+    do: queue_action(s, action <> "_queue")
+
+  defp command(s, "queue clear"),
+    do:
+      show(
+        s,
+        Menu.new(:clear_queue, "Clear all pending messages?", [
+          {"Keep", ""},
+          {"Clear", "Leave the current turn running"}
+        ])
+      )
+
   defp command(s, cmd) when cmd in ["memory", "remember", "forget"], do: memory_command(s, cmd)
   defp command(s, "remember " <> _ = cmd), do: memory_command(s, cmd)
   defp command(s, "forget " <> _ = cmd), do: memory_command(s, cmd)
@@ -675,45 +787,73 @@ defmodule Norn.TUI.State do
     end
   end
 
+  defp queue_action(s, action) do
+    case request(s, action) do
+      :ok -> %{s | notice: nil}
+      {:error, reason} -> fail(s, reason)
+    end
+  end
+
+  defp steer(s, prompt) do
+    cond do
+      !s.run ->
+        fail(s, "No active turn to steer.")
+
+      prompt == "" ->
+        fail(s, "Type a correction, then press Tab.")
+
+      s.context != [] ->
+        fail(s, "Steering takes text only. Enter queues a turn with files or skills.")
+
+      true ->
+        case request(s, "steer", %{"prompt" => prompt, "run" => s.run}) do
+          {:ok, _} -> sent(s, prompt)
+          {:error, reason} -> fail(s, reason)
+        end
+    end
+  end
+
+  defp sent(s, prompt) do
+    %{
+      s
+      | draft: {"", ""},
+        context: [],
+        notice: nil,
+        scroll: 0,
+        recall: nil,
+        history: [{prompt, s.context} | s.history]
+    }
+  end
+
   defp submit(s, prompt) do
     names = Keyword.get_values(s.context, :skills)
     files = Keyword.get_values(s.context, :files)
+    op = if s.run || s.queue.paused, do: "enqueue", else: "submit"
 
-    with {:ok, ref} <-
-           Client.submit(s.endpoint, s.id, %{
-             "prompt" => prompt,
-             "skills" => names,
-             "files" => files
-           }) do
-      log(
-        %{
-          s
-          | run: ref,
-            commands: 0,
-            draft: {"", ""},
-            partial: "",
-            context: [],
-            notice: nil,
-            scroll: 0,
-            recall: nil,
-            history: [{prompt, s.context} | s.history]
-        },
-        :user,
-        prompt
-      )
-    else
+    case request(s, op, %{"prompt" => prompt, "skills" => names, "files" => files}) do
+      {:ok, _} when op == "enqueue" ->
+        sent(s, prompt)
+
+      {:ok, ref} ->
+        s = sent(s, prompt)
+        log(%{s | run: ref, commands: 0, partial: ""}, :user, prompt)
+
       {:error, reason} ->
         fail(s, reason)
     end
   end
 
   defp progress(s, {:approval, key, name, args}) do
+    if s.job, do: Task.shutdown(s.job, :brutal_kill)
     question = Norn.Feedback.approval(name, args, key)
-    %{s | approval: {name, key, question}, scroll: 0, draft: {"", ""}}
+    %{s | approval: {name, key, question}, scroll: 0, decision: {"", ""}, job: nil, menu: nil}
   end
 
   defp progress(%{approval: {_, key, _}} = s, {:approval_resolved, key, _}),
-    do: %{s | approval: nil, draft: {"", ""}}
+    do: %{s | approval: nil, decision: {"", ""}}
+
+  defp progress(s, {:steered, _, prompt}), do: log(s, :user, prompt)
+  defp progress(s, {:usage, report}), do: %{s | usage: Norn.Usage.add(s.usage, report)}
 
   defp progress(s, {:delta, text}), do: %{s | partial: s.partial <> text}
   defp progress(s, {:agent_progress, text}), do: log(%{s | partial: ""}, :event, text)
@@ -726,8 +866,14 @@ defmodule Norn.TUI.State do
 
   defp progress(s, {:memory_loaded, count}), do: log(s, :event, "Memory · #{count} notes")
 
-  defp progress(s, {:tool_started, name, args}),
-    do: log(s, :event, Norn.Feedback.started(name, args))
+  defp progress(s, {:tool_started, name, args}) do
+    s =
+      if name in ["bash", "run_command", "run_host_command"],
+        do: %{s | commands: s.commands + 1},
+        else: s
+
+    log(s, :event, Norn.Feedback.started(name, args))
+  end
 
   defp progress(s, {:tool_finished, "create_environment", {:ok, _}}) do
     log(s, :event, "Child created · /environments to switch")
@@ -760,28 +906,13 @@ defmodule Norn.TUI.State do
     do: log(s, :error, "#{name} · #{ProviderCLI.error(reason)}")
 
   defp progress(s, {:finished, result}) do
-    Client.detach(s.endpoint, s.id, s.run)
-
-    s =
-      case request(s, "info") do
-        {:ok, info} -> project(s, info)
-        _ -> s
-      end
-
-    s = %{
-      s
-      | run: nil,
-        approval: nil,
-        partial: "",
-        draft: {"", ""},
-        notice: nil
-    }
+    s = %{s | run: nil, approval: nil, partial: "", decision: {"", ""}, notice: nil}
 
     case result do
       {:ok, text} ->
         log(s, :assistant, text) |> log(:event, "Commands started by Norn · #{s.commands}")
 
-      {:error, :cancelled} ->
+      {:error, reason} when reason in [:cancelled, "cancelled"] ->
         log(s, :event, "Cancelled · ↑ recalls your prompt")
 
       {:error, reason} ->

@@ -1,7 +1,7 @@
 defmodule Norn.Session do
   @moduledoc false
   use GenServer, restart: :temporary
-  alias Norn.Journal
+  alias Norn.{Inbox, Journal}
 
   def start_link({id, _, _, _} = args) do
     GenServer.start_link(__MODULE__, args,
@@ -20,6 +20,7 @@ defmodule Norn.Session do
       history: history,
       env_ref: if(config.environment, do: Process.monitor(config.environment)),
       run: nil,
+      queue: if(recovered, do: Inbox.settle(recovered.queue, false), else: Inbox.new()),
       command_count: 0,
       approval: nil,
       observers: %{},
@@ -106,6 +107,11 @@ defmodule Norn.Session do
     {:reply, {:ok, snapshot(s)}, %{s | observers: observers}}
   end
 
+  def handle_call(:monitor, from, s) do
+    {:reply, {:ok, info}, s} = handle_call(:attach, from, s)
+    {:reply, {:ok, info, self()}, s}
+  end
+
   def handle_call(:detach, {pid, _}, s) do
     {ref, observers} = Map.pop(s.observers, pid)
     if ref, do: Process.demonitor(ref, [:flush])
@@ -171,20 +177,107 @@ defmodule Norn.Session do
     {:reply, result, s}
   end
 
-  def handle_call(:cancel, _, %{run: nil} = s), do: {:reply, {:error, :idle}, s}
-  def handle_call(:cancel, _, s), do: {:reply, :ok, stop_run(s, :cancelled)}
+  def handle_call({:cancel, _}, _, %{run: nil} = s), do: {:reply, {:error, :idle}, s}
+
+  def handle_call({:cancel, expected}, _, s) when is_nil(expected) or s.run.id == expected,
+    do: {:reply, :ok, stop_run(s, :cancelled)}
+
+  def handle_call({:cancel, _}, _, s), do: {:reply, {:error, :stale_run}, s}
 
   def handle_call({:decision, key, choice}, _, %{approval: %{id: key} = a} = s) do
-    record(s, "permission", %{name: a.name, request: key, action: choice})
-    notify(s, {:approval_resolved, key, choice})
-    GenServer.reply(a.from, choice)
-    {:reply, :ok, %{s | approval: nil}}
+    {:reply, :ok, resolve(s, a, choice)}
   end
 
   def handle_call({:decision, _, _}, _, s), do: {:reply, {:error, :stale_request}, s}
 
+  def handle_call(:queue, _, s), do: {:reply, s.queue, s}
+  def handle_call(:pause_queue, _, s), do: {:reply, :ok, set_queue(s, Inbox.pause(s.queue))}
+
+  def handle_call(:resume_queue, _, s) do
+    state = set_queue(s, Inbox.resume(s.queue)) |> advance()
+    reply = if state.queue.error, do: {:error, state.queue.error}, else: :ok
+    {:reply, reply, state}
+  end
+
+  def handle_call({:dequeue, key}, _, s) do
+    sending = s.run && s.run.sending
+
+    cond do
+      sending != nil and key in [sending, :all] ->
+        {:reply, {:error, :steering_in_flight}, s}
+
+      key == :all ->
+        record(s, "queue_cleared", %{})
+        {:reply, :ok, set_queue(s, Inbox.new())}
+
+      Enum.any?(s.queue.items, &(&1.id == key)) ->
+        record(s, "dequeued", %{item: key})
+        {:reply, :ok, set_queue(s, Inbox.drop(s.queue, key))}
+
+      true ->
+        {:reply, {:error, :unknown_item}, s}
+    end
+  end
+
+  def handle_call({:enqueue, :steer, _, _, _}, _, %{run: nil} = s),
+    do: {:reply, {:error, :idle}, s}
+
+  def handle_call({:enqueue, _, _, _, expected}, _, s)
+      when not is_nil(expected) and expected != s.run.id,
+      do: {:reply, {:error, :stale_run}, s}
+
+  def handle_call({:enqueue, kind, text, opts, _}, _, s) do
+    with {:ok, _} <- Norn.Turn.prepare(s.config, opts),
+         {:ok, item, queue} <- Inbox.push(s.queue, kind, text, opts) do
+      record(s, "queued", %{item: item})
+      state = set_queue(s, queue)
+
+      state =
+        if kind == :steer do
+          if Norn.Providers.describe(s.config.model).kind == :agent,
+            do: send(s.run.task.pid, :norn_steer)
+
+          if s.approval, do: resolve(state, s.approval, :deny), else: state
+        else
+          advance(state)
+        end
+
+      {:reply, {:ok, item.id}, state}
+    else
+      error -> {:reply, error, s}
+    end
+  end
+
+  def handle_call({:event, id, :take_steering}, _, %{run: %{id: id}} = s) do
+    items = Enum.take_while(s.queue.items, &(&1.kind == :steer))
+    {:reply, items, Enum.reduce(items, s, &deliver/2)}
+  end
+
+  # A remote agent owns its model loop. Reserve a correction until the
+  # provider accepts it, so the same input can never also be withdrawn.
+  def handle_call({:event, id, :claim_steering}, _, %{run: %{id: id, sending: nil}} = s) do
+    if Inbox.steering?(s.queue) do
+      item = hd(s.queue.items)
+      {:reply, item, put_in(s.run.sending, item.id)}
+    else
+      {:reply, nil, s}
+    end
+  end
+
+  def handle_call({:event, id, {:accept_steering, key}}, _, %{run: %{id: id, sending: key}} = s),
+    do: {:reply, :ok, deliver(hd(s.queue.items), put_in(s.run.sending, nil))}
+
+  def handle_call({:event, id, :reject_steering}, _, %{run: %{id: id}} = s),
+    do: {:reply, :ok, put_in(s.run.sending, nil)}
+
   def handle_call({:event, id, {:authorize, name, args}}, from, %{run: %{id: id}} = s) do
-    case Norn.Access.action(s.config, name) do
+    # Corrections supersede proposals based on earlier instructions.
+    action =
+      if s.run.model_started and Inbox.steering?(s.queue),
+        do: :superseded,
+        else: Norn.Access.action(s.config, name)
+
+    case action do
       :ask ->
         key = Journal.id()
         record(s, "approval_requested", %{name: name, request: key, arguments: args})
@@ -200,7 +293,7 @@ defmodule Norn.Session do
   def handle_call({:event, id, event}, _, %{run: %{id: id}} = s) do
     if event == :model_started do
       case Norn.Context.budget(s.usage, s.config.limits) do
-        :ok -> publish(s, event)
+        :ok -> publish(put_in(s.run.model_started, true), event)
         err -> {:reply, err, s}
       end
     else
@@ -215,15 +308,52 @@ defmodule Norn.Session do
 
   def handle_call({:prompt, text, mode, opts}, from, s) do
     case Norn.Turn.prepare(s.config, opts) do
-      {:ok, config} -> start_run(s, config, text, if(mode == :sync, do: from))
-      error -> {:reply, error, s}
+      {:ok, config} ->
+        id = Journal.id()
+        state = start_run(s, config, text, if(mode == :sync, do: from), id)
+        if mode == :sync, do: {:noreply, state}, else: {:reply, {:ok, id}, state}
+
+      error ->
+        {:reply, error, s}
     end
   end
 
-  defp start_run(s, config, text, from) do
+  defp resolve(s, a, choice) do
+    record(s, "permission", %{name: a.name, request: a.id, action: choice})
+    notify(s, {:approval_resolved, a.id, choice})
+    GenServer.reply(a.from, choice)
+    %{s | approval: nil}
+  end
+
+  defp deliver(item, s) do
+    event = {:steered, item.id, item.prompt}
+    {type, data} = Journal.metric(event)
+    record(s, type, data)
+    notify(s, event)
+    set_queue(s, Inbox.drop(s.queue, item.id))
+  end
+
+  defp set_queue(%{queue: queue} = s, queue), do: s
+
+  defp set_queue(s, queue) do
+    notify(s, {:queue, queue})
+    %{s | queue: queue}
+  end
+
+  defp advance(%{run: nil, queue: %{paused: false, items: [item | _]}} = s) do
+    with {:ok, config} <- Norn.Turn.prepare(s.config, files: item.files, skills: item.skills),
+         :ok <- Norn.Context.budget(s.usage, s.config.limits) do
+      s |> start_run(config, item.prompt, nil, item.id) |> set_queue(Inbox.drop(s.queue, item.id))
+    else
+      {:error, reason} -> set_queue(s, Inbox.pause(s.queue, Norn.Protocol.error(reason)))
+    end
+  end
+
+  defp advance(s), do: s
+
+  defp start_run(s, config, text, from, id) do
     config = Norn.Tools.Family.bind(config, s.id)
     owner = self()
-    id = Journal.id()
 
     emit = fn
       {:delta, _} = event ->
@@ -243,6 +373,8 @@ defmodule Norn.Session do
       id: id,
       from: from,
       prompt: text,
+      model_started: false,
+      sending: nil,
       actions: [],
       start: System.monotonic_time(:millisecond)
     }
@@ -265,7 +397,7 @@ defmodule Norn.Session do
 
     state = %{state | run: Map.merge(run, %{task: task, timer: timer})}
     notify(state, {:started, text})
-    if from, do: {:noreply, state}, else: {:reply, {:ok, id}, state}
+    state
   end
 
   defp publish(s, event) do
@@ -360,6 +492,7 @@ defmodule Norn.Session do
       duration_ms: System.monotonic_time(:millisecond) - s.run.start
     })
 
+    s = set_queue(s, Inbox.settle(s.queue, is_nil(err)))
     if s.run.from, do: GenServer.reply(s.run.from, result)
     notify(s, {:finished, result})
 
@@ -371,14 +504,15 @@ defmodule Norn.Session do
         history: s.history ++ delta,
         config: %{s.config | image: nil}
     }
+    |> advance()
   end
 
   defp record(s, type, fields) do
-    :ok = Journal.append(s.config.store, s.id, type, Map.put(fields, :run, s.run.id))
+    :ok = Journal.append(s.config.store, s.id, type, Map.put(fields, :run, s.run && s.run.id))
   end
 
   defp notify(s, event) do
-    for pid <- Map.keys(s.observers), do: send(pid, {:norn, s.id, s.run.id, event})
+    for pid <- Map.keys(s.observers), do: send(pid, {:norn, s.id, s.run && s.run.id, event})
   end
 
   defp snapshot(s) do
@@ -394,6 +528,7 @@ defmodule Norn.Session do
       environment: s.config.environment,
       selection: Norn.Providers.describe(s.config.model),
       usage: s.usage,
+      queue: s.queue,
       command_count: s.command_count,
       history: s.history,
       last: s.last,

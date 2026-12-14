@@ -60,14 +60,20 @@ defmodule Norn.TUI.View do
         s.approval ->
           "Empty Enter denies   ·   Esc cancel   ·   PgUp review"
 
-        s.run ->
-          "Esc cancel   ·   PgUp/PgDn scroll"
-
         s.menu && match?({:models, _, _}, s.menu.kind) ->
           "↑↓ select   Enter choose   ← providers   Esc back   ^D quit"
 
         s.menu ->
           "↑↓ select   Enter choose   Esc back   ^D quit"
+
+        s.run && w < 54 ->
+          "Enter queue  Tab steer  Esc cancel"
+
+        s.run ->
+          "Enter queue   Tab steer   Esc cancel   /queue review   PgUp/PgDn scroll"
+
+        s.queue.paused ->
+          "/queue to review or resume    Enter adds a follow-up"
 
         s.scroll > 0 ->
           "PgUp/PgDn scroll   ·   Esc latest"
@@ -84,18 +90,35 @@ defmodule Norn.TUI.View do
         s.approval ->
           {:warn, "Approval required  ·  " <> elem(s.approval, 0)}
 
+        s.notice && !s.menu ->
+          {:warn, s.notice}
+
         s.run || s.job ->
           spinner = Enum.at(~w(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏), rem(tick, 10))
           {:brand, spinner <> if(s.job, do: " Loading choices…", else: " Working…")}
-
-        s.notice ->
-          {:warn, s.notice}
 
         true ->
           nil
       end
 
-    {top, Enum.reject([status, {:dim, hint}], &is_nil/1)}
+    queue =
+      if s.queue.items != [] && !s.approval && !s.menu do
+        item = hd(s.queue.items)
+
+        label =
+          cond do
+            item.kind == :steer -> "Steering"
+            s.queue.paused -> "Paused"
+            true -> "Queued"
+          end
+
+        preview = s.queue.error || item.prompt
+
+        {if(s.queue.paused, do: :warn, else: :brand),
+         "#{label} · #{length(s.queue.items)}   #{preview}"}
+      end
+
+    {top, Enum.reject([queue, status, {:dim, hint}], &is_nil/1)}
   end
 
   defp body(%{menu: %{} = m} = s, w, height) do
@@ -107,6 +130,14 @@ defmodule Norn.TUI.View do
         match?({:permissions, _}, m.kind) ->
           Enum.map(wrap(m.path, w), &{:brand, &1}) ++
             [{:warn, "Enter confirms access · Esc keeps current grants"}]
+
+        match?({:queued, _}, m.kind) ->
+          {_, item} = m.kind
+          details = Enum.map(item.files, &("@" <> &1)) ++ Enum.map(item.skills, &("$" <> &1))
+
+          wrap(Enum.join([item.prompt | details], "  "), w)
+          |> Enum.take(max(1, height - 5))
+          |> Enum.map(&{:brand, &1})
 
         m.error ->
           Enum.map(wrap(m.error, w), &{:warn, &1})
@@ -193,7 +224,7 @@ defmodule Norn.TUI.View do
 
   # Use the runtime's selector, including its exclusions and precedence.
   defp preview(%{draft: {left, right}} = s) do
-    if s.run || s.skills.pinned != [] || Keyword.has_key?(s.context, :skills) ||
+    if s.approval || s.skills.pinned != [] || Keyword.has_key?(s.context, :skills) ||
          left <> right == "" || String.starts_with?(left, "/") do
       []
     else
@@ -254,12 +285,16 @@ defmodule Norn.TUI.View do
         s.menu ->
           {"⌕ ", s.menu.query, "", "Type to filter"}
 
-        s.run && !s.approval && s.draft == {"", ""} ->
-          {"· ", "", "", "Waiting for response"}
+        s.approval ->
+          {l, r} = s.decision
+          {"› ", l, r, "Type your decision"}
+
+        s.run && s.draft == {"", ""} ->
+          {"› ", "", "", "Queue a follow-up or steer this run…"}
 
         true ->
           {l, r} = s.draft
-          {"› ", l, r, if(s.approval, do: "Type your decision", else: "Message Norn…")}
+          {"› ", l, r, "Message Norn…"}
       end
 
     if left == "" and right == "" do

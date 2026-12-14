@@ -16,6 +16,9 @@ defmodule Norn.TUI.Menu do
     {"skills", "Select instructions for this turn   $"},
     {"files", "Attach workspace text for this turn   @"},
     {"clear", "Remove next-turn selections"},
+    {"queue", "Review, edit or pause follow-ups"},
+    {"steer", "Correct an active run   Tab"},
+    {"cancel", "Stop the active run   Esc"},
     {"sessions", "Switch conversations"},
     {"new", "Fresh conversation · same workspace"},
     {"branch", "Copy conversation · share workspace"},
@@ -92,6 +95,30 @@ defmodule Norn.TUI.Menu do
 
   def files(paths), do: new(:files, "Workspace files · UTF-8 text", Enum.map(paths, &{&1, ""}))
 
+  def queue(queue) do
+    items =
+      for item <- queue.items do
+        label = if item.kind == :steer, do: "Steer", else: "Next"
+        {item.id, label <> " · " <> item.prompt}
+      end
+
+    action =
+      if queue.paused,
+        do: {"Resume", "Continue with current permissions"},
+        else: {"Pause", "Hold follow-ups after the current turn"}
+
+    note = if queue.paused, do: "paused", else: "in order"
+    new(:queue, "Queue · " <> note, items ++ [action, {"Clear all", "Review before clearing"}])
+  end
+
+  def item(item) do
+    new({:queued, item}, "Queued message", [
+      {"Keep", "Leave in queue"},
+      {"Edit", "Move to the editor"},
+      {"Remove", "Withdraw this message"}
+    ])
+  end
+
   def sessions(items, current) do
     rows =
       for item <- items do
@@ -122,11 +149,21 @@ defmodule Norn.TUI.Menu do
           name = String.downcase(label)
 
           cond do
-            name == key -> :exact
-            String.starts_with?(name, key) -> :prefix
-            String.contains?(name, key) -> :contains
-            m.kind == :skills and String.contains?(String.downcase(detail), key) -> :description
-            true -> :skip
+            name == key ->
+              :exact
+
+            String.starts_with?(name, key) ->
+              :prefix
+
+            String.contains?(name, key) ->
+              :contains
+
+            m.kind in [:skills, :queue, :sessions] and
+                String.contains?(String.downcase(detail), key) ->
+              :description
+
+            true ->
+              :skip
           end
         end)
         |> then(fn groups ->

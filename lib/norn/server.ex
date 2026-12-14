@@ -94,7 +94,7 @@ defmodule Norn.Server do
     try do
       with {:ok, line} <- :gen_tcp.recv(sock, 0, 10_000),
            {:ok, %{"op" => op} = q} <- JSON.decode(line) do
-        if op in ["watch", "ask"], do: :inet.setopts(sock, active: :once)
+        if op in ["watch", "ask", "subscribe"], do: :inet.setopts(sock, active: :once)
 
         result =
           dispatch(q, store, fn event ->
@@ -125,10 +125,10 @@ defmodule Norn.Server do
 
   defp send_line(sock, value), do: :gen_tcp.send(sock, [JSON.encode_to_iodata!(value), "\n"])
 
-  def request(query, root \\ Journal.root(), on_event \\ fn _ -> :ok end) do
+  def request(query, root \\ Journal.root(), on_event \\ fn _ -> :ok end, owner \\ nil) do
     with {:ok, sock} <- connect(root) do
       try do
-        with :ok <- send_line(sock, query), do: replies(sock, on_event)
+        with :ok <- send_line(sock, query), do: replies(sock, on_event, owner)
       after
         :gen_tcp.close(sock)
       end
@@ -137,13 +137,28 @@ defmodule Norn.Server do
     end
   end
 
-  defp replies(sock, on_event) do
-    with {:ok, line} <- :gen_tcp.recv(sock, 0),
+  defp read(sock, nil), do: :gen_tcp.recv(sock, 0)
+
+  # Long-lived subscriptions end when their owner exits, even if the
+  # session stays idle indefinitely.
+  defp read(sock, owner) do
+    with :ok <- :inet.setopts(sock, active: :once) do
+      receive do
+        {:tcp, ^sock, line} -> {:ok, line}
+        {:tcp_error, ^sock, reason} -> {:error, reason}
+        {:tcp_closed, ^sock} -> {:error, :closed}
+        {:DOWN, ^owner, _, _, _} -> {:error, :owner_closed}
+      end
+    end
+  end
+
+  defp replies(sock, on_event, owner) do
+    with {:ok, line} <- read(sock, owner),
          {:ok, msg} <- JSON.decode(line) do
       case msg do
         %{"event" => event} ->
           on_event.(event)
-          replies(sock, on_event)
+          replies(sock, on_event, owner)
 
         %{"ok" => value} ->
           {:ok, value}
@@ -240,6 +255,13 @@ defmodule Norn.Server do
          do: watch(id, run, emit)
   end
 
+  defp action(%{"op" => "subscribe"}, id, emit) do
+    with {:ok, snapshot, ref} <- Norn.monitor(id) do
+      emit.(%{type: "snapshot", info: Runtime.describe(snapshot)})
+      follow(id, ref, emit)
+    end
+  end
+
   defp action(%{"op" => "watch"} = q, id, emit) do
     case Norn.attach(id) do
       {:ok, %{active: %{id: run}, approval: approval}} ->
@@ -264,6 +286,29 @@ defmodule Norn.Server do
   defp action(%{"op" => op} = q, id, _), do: Runtime.command(id, op, q)
 
   defp wire(run, event), do: Map.put(Protocol.event(event), :run, run)
+
+  defp follow(id, ref, emit) do
+    receive do
+      {:norn, ^id, nil, :closed} ->
+        {:ok, true}
+
+      {:norn, ^id, run, event} ->
+        emit.(wire(run, event))
+        follow(id, ref, emit)
+
+      {:DOWN, ^ref, _, _, _} ->
+        {:error, :interrupted}
+
+      {:tcp_closed, _} ->
+        {:error, :disconnected}
+
+      {:tcp_error, _, _} ->
+        {:error, :disconnected}
+
+      {:tcp, _, _} ->
+        {:error, :invalid_request}
+    end
+  end
 
   defp watch(id, run, emit) do
     receive do

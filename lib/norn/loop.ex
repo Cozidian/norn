@@ -51,6 +51,12 @@ defmodule Norn.Loop do
 
   defp step(config, history, current, specs, emit, invoke, remaining) do
     {provider, opts} = config.model
+
+    corrections =
+      for item <- emit.(:take_steering),
+          do: %{role: :user, content: item.prompt, steering: true}
+
+    current = current ++ corrections
     messages = fit(history ++ current, config.limits.context, emit)
     emit.(:model_started)
 
@@ -148,6 +154,7 @@ defmodule Norn.Loop do
         Norn.Tool.invoke(config.catalog, config.environment, name, args)
       else
         :deny -> {:error, :denied}
+        :superseded -> {:error, :superseded_by_steering}
         error -> error
       end
 

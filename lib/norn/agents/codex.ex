@@ -158,6 +158,9 @@ defmodule Norn.Agents.Codex do
             turn: turn_id,
             answer: nil,
             actions: [],
+            pending: nil,
+            rejected: false,
+            completed: nil,
             usage: nil,
             emit: emit,
             invoke: invoke
@@ -192,8 +195,48 @@ defmodule Norn.Agents.Codex do
     end
   end
 
-  defp watch(c, %{thread: thread, turn: turn} = state) do
-    case RPC.read(c) do
+  defp watch(_, %{completed: done, pending: nil} = state) when not is_nil(done) do
+    state.emit.({:usage, state.usage || %{}})
+
+    if done["status"] == "completed" and is_binary(state.answer) do
+      {:ok, state.answer, Enum.reverse(state.actions)}
+    else
+      {:error, turn_error(done["error"])}
+    end
+  end
+
+  defp watch(c, %{thread: thread, turn: turn, pending: pending} = state) do
+    # Do not block waiting for a steer reply. Requests, deltas and the
+    # turn/completed notification can arrive before its acknowledgement.
+    case RPC.read(c, is_nil(pending) and not state.rejected) do
+      :norn_steer ->
+        case state.emit.(:claim_steering) do
+          nil ->
+            watch(c, state)
+
+          item ->
+            id =
+              RPC.dispatch(c, "turn/steer", %{
+                threadId: thread,
+                expectedTurnId: turn,
+                input: [%{type: "text", text: item.prompt}]
+              })
+
+            watch(c, %{state | pending: %{id: id, item: item}})
+        end
+
+      %{"id" => id, "result" => %{"turnId" => ^turn}} when id == pending.id ->
+        state.emit.({:accept_steering, pending.item.id})
+        msg = %{role: :user, content: pending.item.prompt, steering: true}
+        watch(c, %{state | pending: nil, actions: [msg | state.actions]})
+
+      %{"id" => id, "error" => _} when id == pending.id ->
+        state.emit.(:reject_steering)
+        watch(c, %{state | pending: nil, rejected: true})
+
+      %{"id" => id, "result" => _} when id == pending.id ->
+        RPC.fail(:invalid_steering_response)
+
       %{
         "method" => "item/agentMessage/delta",
         "params" => %{"threadId" => ^thread, "turnId" => ^turn, "delta" => delta}
@@ -241,13 +284,7 @@ defmodule Norn.Agents.Codex do
         "method" => "turn/completed",
         "params" => %{"threadId" => ^thread, "turn" => %{"id" => ^turn} = done}
       } ->
-        state.emit.({:usage, state.usage || %{}})
-
-        if done["status"] == "completed" and is_binary(state.answer) do
-          {:ok, state.answer, Enum.reverse(state.actions)}
-        else
-          {:error, turn_error(done["error"])}
-        end
+        watch(c, %{state | completed: done})
 
       other ->
         RPC.decline(c, other)

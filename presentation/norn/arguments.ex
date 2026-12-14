@@ -13,6 +13,7 @@ defmodule Norn.Arguments do
           shell: :boolean,
           write: :boolean,
           session: :string,
+          run_id: :string,
           name: :string,
           share: :string,
           turn: :integer,

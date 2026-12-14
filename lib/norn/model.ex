@@ -11,6 +11,7 @@ defmodule Norn.Model do
           optional(:name) => String.t(),
           optional(:call_id) => String.t(),
           optional(:failed) => boolean(),
+          optional(:steering) => boolean(),
           optional(:image) => String.t(),
           optional(:replay) => term()
         }

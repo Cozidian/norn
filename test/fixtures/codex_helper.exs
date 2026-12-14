@@ -140,6 +140,41 @@ defmodule Fixture do
     reply(id, %{turn: %{id: "turn"}})
     ids = %{threadId: "thread", turnId: "turn"}
 
+    if mode in ["steer", "steer-reject", "steer-malformed"] do
+      [%{"text" => text}] = params["input"]
+      steer(mode, ids, text)
+      System.halt(0)
+    end
+
+    if mode == "tui-live" do
+      [%{"text" => text}] = params["input"]
+
+      case text do
+        "start" ->
+          send_json(%{
+            method: "item/agentMessage/delta",
+            params: Map.put(ids, :delta, "Ready to steer")
+          })
+
+          %{
+            "method" => "turn/steer",
+            "params" => %{"input" => [%{"text" => "use bullets"}]},
+            "id" => key
+          } = read()
+
+          reply(key, %{turnId: "turn"})
+          finish(ids, "Bullets applied")
+
+        _ ->
+          true = text =~ "use bullets"
+          true = text =~ "Bullets applied"
+          true = String.ends_with?(text, "Current request\nsummarize next")
+          finish(ids, "Queue finished")
+      end
+
+      System.halt(0)
+    end
+
     if mode == "bad-model" do
       send_json(%{
         method: "turn/completed",
@@ -199,6 +234,47 @@ defmodule Fixture do
         }
       })
     end
+
+    send_json(%{
+      method: "turn/completed",
+      params: %{threadId: "thread", turn: %{id: "turn", status: "completed"}}
+    })
+  end
+
+  defp steer(mode, ids, "start") do
+    send_json(%{method: "item/agentMessage/delta", params: Map.put(ids, :delta, "ready")})
+
+    %{
+      "method" => "turn/steer",
+      "id" => id,
+      "params" => %{
+        "threadId" => "thread",
+        "expectedTurnId" => "turn",
+        "input" => [%{"type" => "text", "text" => "use bullets"}]
+      }
+    } = read()
+
+    # Completion and other notifications may race the RPC response.
+    send_json(%{method: "item/agentMessage/delta", params: Map.put(ids, :delta, "during steer")})
+    finish(ids, "original")
+
+    case mode do
+      "steer" -> reply(id, %{turnId: "turn"})
+      "steer-reject" -> send_json(%{id: id, error: %{code: -32600, message: "private"}})
+      "steer-malformed" -> reply(id, %{turnId: "foreign"})
+    end
+  end
+
+  defp steer("steer-reject", ids, text) do
+    true = String.ends_with?(text, "Current request\nuse bullets")
+    finish(ids, "follow-up")
+  end
+
+  defp finish(ids, text) do
+    send_json(%{
+      method: "item/completed",
+      params: Map.put(ids, :item, %{type: "agentMessage", phase: "final_answer", text: text})
+    })
 
     send_json(%{
       method: "turn/completed",

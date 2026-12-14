@@ -39,6 +39,10 @@ defmodule Norn.Checkpoint do
     if raw["failed"] == true, do: Map.put(msg, :failed, true), else: msg
   end
 
+  defp decode(%{"role" => "user", "content" => content, "steering" => true})
+       when is_binary(content),
+       do: %{role: :user, content: content, steering: true}
+
   defp decode(%{"role" => role, "content" => content})
        when role in ["system", "user", "assistant"] and is_binary(content),
        do: %{role: String.to_existing_atom(role), content: content}

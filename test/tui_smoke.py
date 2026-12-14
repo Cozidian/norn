@@ -73,6 +73,32 @@ try:
     assert proc.wait(timeout=5) == 0
     assert original == termios.tcgetattr(slave), "Terminal modes not restored"
 
+    # Queue a second turn and send a correction while the first one is streaming.
+    pending = b""
+    live_args = ["model-b" if arg == "gpt-astra-3" else arg for arg in args]
+    proc = subprocess.Popen(live_args, stdin=slave, stdout=slave, stderr=slave,
+                            env={**os.environ, "NORN_TEST_MODE": "tui-live"})
+    expect("Message Norn")
+    send("start\r")
+    expect("Ready to steer")
+    send("\x0c")  # Force a full repaint. Normal frames write only changed rows.
+    expect("Tab steer")
+    send("summarize next\r")
+    expect("Queued · 1   summarize next")
+    send("/queue\r")
+    expect("Queue · in order")
+    send("\x1b")
+    expect("Tab steer")
+    send("use bullets\tunfinished")
+    expect("Bullets applied")
+    expect("Queue finished")
+    send(" draft")
+    expect("unfinished draft")
+    send("\x04")
+    expect("\x1b[?1049l")
+    assert proc.wait(timeout=5) == 0
+    assert original == termios.tcgetattr(slave)
+
     # Leave an approval pending, disconnect, then resume in a fresh BEAM instance.
     def cli(*args):
         return subprocess.check_output(["./norn", *args], text=True, timeout=12).strip()
@@ -89,6 +115,12 @@ try:
         expect("Approval required")
         if attempt == 0:
             key = json.loads(cli("session", "info", sid))["approval"]["id"]
+            item = cli("enqueue", "--session", sid, "withdraw me")
+            cli("queue", sid, "pause")
+            queue = json.loads(cli("queue", sid))
+            assert queue["paused"] and queue["items"][0]["id"] == item
+            cli("queue", sid, "remove", item)
+            assert json.loads(cli("queue", sid))["items"] == []
         else:
             assert json.loads(cli("session", "info", sid))["approval"]["id"] == key
             send("y\r")

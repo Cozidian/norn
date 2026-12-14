@@ -287,4 +287,66 @@ defmodule Norn.ServiceTest do
     assert File.read!(Path.join(dir, "note")) == "example"
     stop(root, task)
   end
+
+  test "session subscriptions cross run boundaries and recover a pending approval without gaps",
+       %{root: root} do
+    task = start(root)
+    endpoint = {:socket, root}
+    workspace = Path.join(root, "docs")
+    File.mkdir!(workspace)
+    opts = %{provider: "test", model: "offline", mode: "agent", workspace: workspace}
+    {:ok, id} = Server.request(%{op: "new", options: opts}, root)
+    {:ok, %{active: nil, queue: %{items: []}}, handle} = Norn.Client.subscribe(endpoint, id)
+    text = "call:" <> JSON.encode!(["create_file", %{path: "draft.md", content: "x"}])
+    {:ok, a} = Norn.Client.command(endpoint, id, "submit", %{"prompt" => text})
+    assert_receive {:norn, ^id, ^a, {:started, ^text}}, 1000
+    assert_receive {:norn, ^id, ^a, {:approval, key, "create_file", _}}, 1000
+    assert :ok = Norn.Client.unsubscribe(handle)
+    {:ok, b} = Norn.Client.command(endpoint, id, "enqueue", %{"prompt" => "next"})
+
+    assert {:ok, %{items: [%{id: ^b, kind: :follow_up}]}} =
+             Norn.Client.command(endpoint, id, "queue")
+
+    assert {:ok, %{active: %{id: ^a}, approval: %{id: ^key}}, handle} =
+             Norn.Client.subscribe(endpoint, id)
+
+    assert {:error, "stale_run"} = Norn.Client.command(endpoint, id, "cancel", %{"run" => b})
+    {:ok, item} = Norn.Client.command(endpoint, id, "steer", %{"run" => a, "prompt" => "outline"})
+
+    assert_receive {:norn, ^id, ^a, {:queue, %{items: [%{id: ^item, kind: :steer}, %{id: ^b}]}}},
+                   1000
+
+    assert_receive {:norn, ^id, ^a, {:approval_resolved, ^key, "deny"}}, 1000
+    assert_receive {:norn, ^id, ^a, {:steered, ^item, "outline"}}, 1000
+    assert_receive {:norn, ^id, ^a, {:finished, {:ok, "outline"}}}, 1000
+    assert_receive {:norn, ^id, ^b, {:started, "next"}}, 1000
+    assert_receive {:norn, ^id, ^b, {:queue, %{items: []}}}, 1000
+    assert_receive {:norn, ^id, ^b, {:finished, {:ok, "next"}}}, 1000
+    refute File.exists?(Path.join(workspace, "draft.md"))
+    assert :ok = Norn.Client.unsubscribe(handle)
+    stop(root, task)
+  end
+
+  test "the socket reader exits when an idle subscriber dies", %{root: root} do
+    task = start(root)
+    {:ok, id} = Server.request(%{op: "new", options: %{provider: "test", model: "offline"}}, root)
+    owner = self()
+
+    client =
+      spawn(fn ->
+        {:ok, _, handle} = Norn.Client.subscribe({:socket, root}, id)
+        send(owner, {:reader, handle.task.pid})
+
+        receive do
+          :exit -> :ok
+        end
+      end)
+
+    assert_receive {:reader, reader}, 1000
+    ref = Process.monitor(reader)
+    send(client, :exit)
+    assert_receive {:DOWN, ^ref, _, _, _}, 1000
+    assert %{active: nil} = Norn.info(id)
+    stop(root, task)
+  end
 end
