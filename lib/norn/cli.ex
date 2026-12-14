@@ -3,8 +3,9 @@ defmodule Norn.CLI do
   alias Norn.{Options, Journal, Server, ProviderCLI}
 
   @help """
+  norn [tui] [--provider NAME] [--workspace DIR] [--write] [--approve]
   norn ask [PROMPT] [--provider NAME --model ID] [--stream] [--image FILE]
-  norn chat [--profile NAME] [--workspace DIR] [--write] [--podman --shell]
+  norn chat [--plain] [--profile NAME] [--workspace DIR] [--write] [--podman --shell]
   norn start | serve | status | stop
   norn session new [--name NAME] [--share ID] [--workspace DIR]
   norn sessions | session attach ID | session info ID | session close ID
@@ -35,7 +36,9 @@ defmodule Norn.CLI do
     end
   end
 
-  def run(args) when args in [[], ["--help"], ["help"]] do
+  def run([]), do: if(Norn.TUI.available?(), do: run(["tui"]), else: run(["help"]))
+
+  def run(args) when args in [["--help"], ["help"]] do
     IO.puts(@help)
     ProviderCLI.run(["help"])
   end
@@ -133,7 +136,15 @@ defmodule Norn.CLI do
     end)
   end
 
-  def run(["chat" | args]), do: options(args, &Norn.Terminal.chat/1)
+  def run(["tui" | args]), do: options(args, &Norn.TUI.start/1)
+
+  def run(["chat" | args]) do
+    options(args, fn flags ->
+      if !flags["plain"] && Norn.TUI.available?(),
+        do: Norn.TUI.start(flags),
+        else: Norn.Terminal.chat(flags)
+    end)
+  end
 
   def run([cmd | args]) when cmd in ["ask", "run", "submit"] do
     with {:ok, flags, words} <- Options.parse(args),

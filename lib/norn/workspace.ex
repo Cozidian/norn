@@ -123,9 +123,9 @@ defmodule Norn.Workspace do
 
   defp edit(_, _), do: {:halt, {:error, :invalid_patch}}
 
-  def paths(root), do: paths(root, "")
+  def paths(root, opts \\ []), do: paths(root, "", Keyword.get(opts, :skip, []))
 
-  defp paths(root, relative) do
+  defp paths(root, relative, skip) do
     case File.ls(Path.join(root, relative)) do
       {:ok, files} ->
         Stream.flat_map(files, fn file ->
@@ -136,7 +136,7 @@ defmodule Norn.Workspace do
           else
             case File.lstat(Path.join(root, path)) do
               {:ok, %{type: :regular}} -> [path]
-              {:ok, %{type: :directory}} -> paths(root, path)
+              {:ok, %{type: :directory}} -> if file in skip, do: [], else: paths(root, path, skip)
               _ -> []
             end
           end

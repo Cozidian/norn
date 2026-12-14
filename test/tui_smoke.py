@@ -1,0 +1,70 @@
+"""Run the actual escript in a private PTY against cli_smoke.sh's fake Codex."""
+import os
+import pty
+import select
+import subprocess
+import sys
+import termios
+import time
+
+master, slave = pty.openpty()
+termios.tcsetwinsize(slave, (24, 80))
+original = termios.tcgetattr(slave)
+os.environ.update(TERM="xterm-256color", NO_COLOR="1")
+args = ["./norn", "chat", "--provider", "codex", "--model", "gpt-astra-3",
+        "--workspace", sys.argv[1], "--approve", "--ephemeral"]
+proc = subprocess.Popen(args, stdin=slave, stdout=slave, stderr=slave)
+pending = b""
+
+
+def expect(text):
+    global pending
+    mark = text.encode()
+    end = time.monotonic() + 12
+    while mark not in pending:
+        if time.monotonic() >= end or proc.poll() is not None:
+            raise AssertionError(f"Expected {text!r} in {pending[-2500:]!r}")
+        if select.select([master], [], [], 0.1)[0]:
+            pending += os.read(master, 65536)
+    pending = pending.split(mark, 1)[1]
+
+
+def send(keys):
+    os.write(master, keys.encode())
+
+
+try:
+    expect("gpt-astra-3 is not listed")
+    expect("model-b")
+    send("\x1b[B\r")
+    expect("codex  /  model-b")
+    send("$fixture\r@a.md")
+    expect("› a.md")
+    send("\rreview this")
+    expect("$fixture   @a.md")
+    send("\r")
+    expect("Approval required")
+    send("y\r")
+    expect("· @a.md")
+    expect("Approval required")
+    send("y\r")
+    expect("30 tokens")
+    send("\x10")
+    expect("Choose a model")
+    send("\x1b")
+    expect("Message Norn")
+    send("\x1b[A")
+    expect("review this")
+    send("\x03")
+    expect("Message Norn")
+    send("\x04")
+    expect("\x1b[?1049l")
+    assert proc.wait(timeout=5) == 0
+    assert original == termios.tcgetattr(slave), "Terminal modes not restored"
+finally:
+    if proc.poll() is None:
+        proc.kill()
+        proc.wait()
+    os.close(slave)
+    os.close(master)
+print("TUI smoke test passed")

@@ -216,6 +216,30 @@ defmodule Norn.ProviderCLI do
 
   def error(:codex_not_installed), do: "Install the Codex CLI."
 
+  def error(:codex_model_unavailable),
+    do: "Codex cannot use this model. Choose another with /model or run norn models codex."
+
+  def error(:codex_usage_limit), do: "Codex usage limit reached. Check norn quota codex."
+
+  def error(:codex_turn_failed),
+    do:
+      "Codex returned no final answer. Check the model with norn models codex and your sign-in with norn providers."
+
+  def error(:missing_model), do: "Select a model with norn tui or supply --model ID."
+  def error(:workspace_required), do: "Start with --workspace DIR to grant workspace access."
+  def error(:invalid_attachments), do: "Attach at most 12 text files per turn."
+
+  def error({:attachment, path, reason}),
+    do: "Could not attach #{inspect(path)} (#{error(reason)})."
+
+  def error(:not_text), do: "UTF-8 text required"
+  def error(:too_large), do: "file exceeds 256 KiB"
+  def error(:denied), do: "read denied"
+  def error(:context_limit), do: "context_limit · Shorten the prompt or remove files."
+
+  def error({:connection_failed, provider}),
+    do: "Could not reach #{provider}. Check your connection or local service."
+
   def error(:secret_tool_required),
     do: "Install secret-tool and a Secret Service keyring, or set an environment key."
 

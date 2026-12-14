@@ -246,7 +246,7 @@ defmodule Norn.Agents.Codex do
         if done["status"] == "completed" and is_binary(state.answer) do
           {:ok, state.answer, Enum.reverse(state.actions)}
         else
-          {:error, :codex_turn_failed}
+          {:error, turn_error(done["error"])}
         end
 
       other ->
@@ -254,6 +254,42 @@ defmodule Norn.Agents.Codex do
         watch(c, state)
     end
   end
+
+  # Raw provider errors can contain private input, callback URLs or tokens.
+  # Return recognized error categories only.
+  defp turn_error(%{} = error) do
+    info = error["codexErrorInfo"]
+    message = if is_binary(error["message"]), do: String.downcase(error["message"]), else: ""
+
+    cond do
+      info == "unauthorized" ->
+        :codex_login_required
+
+      info == "usageLimitExceeded" ->
+        :codex_usage_limit
+
+      info == "contextWindowExceeded" ->
+        :context_limit
+
+      info in ["modelNotFound", "unsupportedModel"] or
+          (String.contains?(message, "model") and
+             String.contains?(message, [
+               "not supported",
+               "unsupported",
+               "not found",
+               "does not exist",
+               "unavailable",
+               "not available",
+               "model_not_found"
+             ])) ->
+        :codex_model_unavailable
+
+      true ->
+        :codex_turn_failed
+    end
+  end
+
+  defp turn_error(_), do: :codex_turn_failed
 
   defp tool(c, state, id, %{"tool" => "norn_" <> name, "arguments" => args, "callId" => key})
        when is_map(args) and is_binary(key) do

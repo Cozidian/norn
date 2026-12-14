@@ -128,10 +128,17 @@ defmodule Norn.Session do
 
   def handle_call({:event, _, _}, _, s), do: {:reply, {:error, :stale_run}, s}
 
-  def handle_call({:prompt, _, _}, _, %{run: run} = s) when not is_nil(run),
+  def handle_call({:prompt, _, _, _}, _, %{run: run} = s) when not is_nil(run),
     do: {:reply, {:error, :busy}, s}
 
-  def handle_call({:prompt, text, mode}, from, s) do
+  def handle_call({:prompt, text, mode, opts}, from, s) do
+    case Norn.Turn.prepare(s.config, opts) do
+      {:ok, config} -> start_run(s, config, text, if(mode == :sync, do: from))
+      error -> {:reply, error, s}
+    end
+  end
+
+  defp start_run(s, config, text, from) do
     owner = self()
     id = Journal.id()
 
@@ -147,11 +154,11 @@ defmodule Norn.Session do
         end
     end
 
-    %{config: config, history: history} = s
+    history = s.history
 
     run = %{
       id: id,
-      from: if(mode == :sync, do: from),
+      from: from,
       prompt: text,
       actions: [],
       start: System.monotonic_time(:millisecond)
@@ -175,7 +182,7 @@ defmodule Norn.Session do
 
     state = %{state | run: Map.merge(run, %{task: task, timer: timer})}
     notify(state, {:started, text})
-    if mode == :sync, do: {:noreply, state}, else: {:reply, {:ok, id}, state}
+    if from, do: {:noreply, state}, else: {:reply, {:ok, id}, state}
   end
 
   defp publish(s, event) do

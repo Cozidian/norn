@@ -109,6 +109,85 @@ defmodule Norn.SkillsTest do
              Skills.configure(Map.put(c.flags, "skill", "missing"))
   end
 
+  test "explicit turn skills and file data are transient and respect approval", c do
+    {:ok, skills} = Skills.configure(c.flags)
+    {:ok, env} = Norn.environment(c.root)
+    on_exit(fn -> Norn.close_environment(env) end)
+    store = Path.join(c.tmp_dir, "log")
+
+    {:ok, id} =
+      Norn.session(
+        model: {Probe, test: self()},
+        skills: skills,
+        store: store,
+        tools: [Norn.Tools.Read],
+        environment: env,
+        policy: %{"read_file" => :ask}
+      )
+
+    Norn.attach(id)
+    assert {:error, :unknown_skill} = Norn.submit(id, "try", skills: ["../SKILL.md"])
+    assert {:ok, ref} = Norn.submit(id, "review", skills: ["other"], files: ["shell.md"])
+
+    assert_receive {:norn, ^id, ^ref, {:approval, key, "read_file", %{"path" => "shell.md"}}},
+                   1000
+
+    refute_received {:seen, _, _}
+    assert :ok = Norn.decide(id, key, :allow)
+
+    assert_receive {:seen, [%{role: :system, content: system}, %{role: :user, content: prompt}],
+                    ["list_files", "read_file"]},
+                   1000
+
+    assert system =~ "unrelated body"
+    assert prompt =~ "bar instructions"
+    assert_receive {:norn, ^id, ^ref, {:finished, {:ok, "done"}}}, 1000
+    assert {:ok, "done"} = Norn.prompt(id, "hello")
+
+    assert_received {:seen, [%{role: :user, content: first}, _, %{content: "hello"}],
+                     ["list_files", "read_file"]}
+
+    assert first =~ "shell.md"
+    refute first =~ "bar instructions"
+    {:ok, events} = Norn.Journal.events(store, id)
+    refute JSON.encode!(events) =~ "bar instructions"
+    assert {:ok, ref} = Norn.submit(id, "again", files: ["shell.md"])
+    assert_receive {:norn, ^id, ^ref, {:approval, key, _, _}}, 1000
+    Norn.decide(id, key, :deny)
+
+    assert_receive {:norn, ^id, ^ref, {:finished, {:error, {:attachment, "shell.md", :denied}}}},
+                   1000
+
+    refute_received {:seen, _, _}
+  end
+
+  test "attachments fail before inference for missing grants, escapes or non-text", c do
+    {:ok, plain} = Norn.session(model: TestModel)
+    assert {:error, :workspace_required} = Norn.submit(plain, "try", files: ["shell.md"])
+    Norn.close(plain)
+    File.write!(Path.join(c.root, "blob"), <<0, 1>>)
+    {:ok, env} = Norn.environment(c.root)
+    on_exit(fn -> Norn.close_environment(env) end)
+
+    {:ok, id} =
+      Norn.session(model: {Probe, test: self()}, tools: [Norn.Tools.Read], environment: env)
+
+    Norn.attach(id)
+
+    for {path, reason} <- [
+          {"../secret", :invalid_path},
+          {"escape.md", :symlink},
+          {"blob", :not_text}
+        ] do
+      assert {:ok, ref} = Norn.submit(id, "try", files: [path])
+
+      assert_receive {:norn, ^id, ^ref, {:finished, {:error, {:attachment, ^path, ^reason}}}},
+                     1000
+
+      refute_received {:seen, _, _}
+    end
+  end
+
   test "project skills require trust, precedence is explicit and automatic discovery can be disabled",
        c do
     project = Path.join(c.tmp_dir, "repo")

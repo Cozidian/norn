@@ -7,7 +7,7 @@ export NORN_HOME="$work/runtime" XDG_DATA_HOME="$work/data" NORN_FIXTURE="$PWD/t
 export PATH="$work:$PATH"
 cat > "$work/codex" <<'SH'
 #!/bin/sh
-exec elixir --erl "+S 2:2" "$NORN_FIXTURE" smoke
+exec elixir --erl "+S 2:2" "$NORN_FIXTURE" "${NORN_TEST_MODE:-smoke}"
 SH
 chmod +x "$work/codex"
 test "$(command -v codex)" = "$work/codex"
@@ -55,4 +55,5 @@ if ./norn ask --ephemeral --provider codex --model fixture --context-bytes 1 "mu
 fi
 test ! -s "$work/out"
 grep -q "context_limit" "$work/err"
+NORN_TEST_MODE=tui python3 test/tui_smoke.py "$work/project"
 echo "CLI smoke test passed"

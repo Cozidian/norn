@@ -192,10 +192,14 @@ defmodule Norn do
   defp resolve_model(provider, model), do: Norn.Providers.resolve(provider || "ollama", model)
 
   @doc "Run one prompt and wait for its final answer."
-  def prompt(id, text) when is_binary(text), do: call(id, {:prompt, text, :sync})
+  def prompt(id, text) when is_binary(text), do: call(id, {:prompt, text, :sync, []})
 
-  @doc "Start a prompt and return its run reference. Attach first to receive events."
-  def submit(id, text) when is_binary(text), do: call(id, {:prompt, text, :async})
+  @doc """
+  Start a prompt and return its run reference. Attach first to receive events.
+  Pass indexed skill names in :skills and workspace paths in :files for one turn.
+  """
+  def submit(id, text, opts \\ []) when is_binary(text) and is_list(opts),
+    do: call(id, {:prompt, text, :async, Keyword.validate!(opts, [:skills, :files])})
 
   @doc "Return a snapshot and subscribe the caller to {:norn, session_id, run_ref, event} messages."
   def attach(id), do: call(id, :attach)

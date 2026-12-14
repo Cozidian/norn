@@ -3,6 +3,16 @@ defmodule Norn.Loop do
 
   def run(config, history, prompt, emit) do
     {config, history} = Norn.Skills.prepare(config, history, prompt, emit)
+    text = Norn.Turn.attach(config, prompt, emit)
+
+    # Attachments are input to this turn only. Keep their paths for context.
+    with {:ok, answer, [input | rest]} <- respond(config, history, text, emit) do
+      saved = Norn.Turn.reference(prompt, config.files)
+      {:ok, answer, [%{input | content: saved} | rest]}
+    end
+  end
+
+  defp respond(config, history, prompt, emit) do
     specs = config.catalog |> Enum.sort() |> Enum.map(fn {_, {_, spec}} -> spec end)
     input = %{role: :user, content: prompt}
     input = if config.image, do: Map.put(input, :image, config.image), else: input

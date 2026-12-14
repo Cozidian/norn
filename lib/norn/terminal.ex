@@ -210,6 +210,10 @@ defmodule Norn.Terminal do
   end
 
   defp new_session(id, config, provider, model) do
+    switch(Norn.session(session_options(id, config, provider, model)), id)
+  end
+
+  def session_options(id, config, provider, model) do
     opts =
       Keyword.merge(config,
         environment: Norn.info(id).environment,
@@ -217,18 +221,15 @@ defmodule Norn.Terminal do
         model: model
       )
 
-    opts =
-      if opts[:environment] != config[:environment] do
-        opts
-        |> Keyword.update!(:tools, fn tools ->
-          Enum.reject(tools, &match?({Norn.Tools.Host, _}, &1))
-        end)
-        |> Keyword.update!(:skills, &Norn.Skills.without_project/1)
-      else
-        opts
-      end
-
-    switch(Norn.session(opts), id)
+    if opts[:environment] != config[:environment] do
+      opts
+      |> Keyword.update!(:tools, fn tools ->
+        Enum.reject(tools, &match?({Norn.Tools.Host, _}, &1))
+      end)
+      |> Keyword.update!(:skills, &Norn.Skills.without_project/1)
+    else
+      opts
+    end
   end
 
   defp switch({:ok, sid}, _) do

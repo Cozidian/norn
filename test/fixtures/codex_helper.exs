@@ -107,6 +107,15 @@ defmodule Fixture do
   defp turn(mode, thread) do
     %{"method" => "turn/start", "id" => id, "params" => params} = read()
 
+    if mode == "tui" do
+      [%{"text" => text}] = params["input"]
+      true = thread["model"] == "model-b"
+      true = thread["developerInstructions"] =~ "Use the fixture instructions."
+      true = text =~ "review this"
+      true = text =~ ~s("path":"a.md")
+      true = text =~ ~s("content":"Norn")
+    end
+
     if mode == "smoke" do
       [%{"text" => text}] = params["input"]
 
@@ -125,6 +134,22 @@ defmodule Fixture do
 
     reply(id, %{turn: %{id: "turn"}})
     ids = %{threadId: "thread", turnId: "turn"}
+
+    if mode == "bad-model" do
+      send_json(%{
+        method: "turn/completed",
+        params: %{
+          threadId: "thread",
+          turn: %{
+            id: "turn",
+            status: "failed",
+            error: %{message: "The model is not supported. private-details"}
+          }
+        }
+      })
+
+      System.halt(0)
+    end
 
     send_json(%{
       method: "item/completed",

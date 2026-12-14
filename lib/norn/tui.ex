@@ -1,0 +1,131 @@
+defmodule Norn.TUI do
+  @moduledoc "Full-screen terminal client. All inference and approvals belong to Norn sessions."
+  alias Norn.TUI.{Input, State, View}
+
+  def available? do
+    opts = :io.getopts()
+    opts[:stdin] == true and opts[:stdout] == true and System.get_env("TERM") != "dumb"
+  end
+
+  def start(flags) do
+    store = unless flags["ephemeral"], do: Path.join(Norn.Journal.root(), "history")
+
+    with true <- available?(),
+         {:ok, config, owned} <- Norn.Options.build(Map.put_new(flags, "stream", true), store) do
+      try do
+        raw(fn -> run(State.init(config, flags["resume"])) end)
+      after
+        if owned && Process.alive?(owned), do: Norn.close_environment(owned)
+      end
+    else
+      false -> {:error, "The TUI needs a terminal. Use norn chat --plain or norn ask."}
+      error -> error
+    end
+  end
+
+  defp raw(fun) do
+    with :ok <- :shell.start_interactive({:noshell, :raw}) do
+      try do
+        # OTP raw mode leaves ISIG enabled on Linux. Receive Ctrl-C as input
+        # so a cancellation can unwind through the normal session API.
+        input = "/proc/#{System.pid()}/fd/0"
+
+        if File.exists?(input) && System.find_executable("stty") do
+          System.cmd("stty", ["-F", input, "-isig", "-ixon", "-iexten"], stderr_to_stdout: true)
+        end
+
+        IO.write("\e[?1049h\e[?2004h\e[2J")
+        fun.()
+      after
+        :shell.start_interactive({:noshell, :cooked})
+        IO.write("\e[0m\e[?25h\e[?2004l\e[?1049l")
+      end
+    end
+  end
+
+  defp run(state) do
+    owner = self()
+    reader = spawn_link(fn -> Input.read(owner) end)
+    {:ok, timer} = :timer.send_interval(80, :tick)
+    display = %{size: size(), tick: 0, color: is_nil(System.get_env("NO_COLOR")), previous: []}
+
+    try do
+      loop(state, draw(state, display), "", nil, false)
+    after
+      :timer.cancel(timer)
+      Process.unlink(reader)
+      Process.exit(reader, :kill)
+    end
+  end
+
+  defp loop(s, display, buffer, timer, dirty) do
+    receive do
+      :tick ->
+        size = size()
+        changed = display.size != size
+        display = %{display | size: size, tick: display.tick + 1}
+        display = if changed, do: %{display | previous: []}, else: display
+        display = if dirty || changed || s.run || s.job, do: draw(s, display), else: display
+        loop(s, display, buffer, timer, false)
+
+      {:input, bytes} ->
+        if timer, do: :erlang.cancel_timer(timer)
+        {keys, pending} = Input.decode(buffer <> bytes)
+
+        timer =
+          if pending != "" and not String.starts_with?(pending, "\e[200~"),
+            do: :erlang.start_timer(60, self(), :escape)
+
+        dispatch(keys, s, display, pending, timer)
+
+      {:timeout, ref, :escape} when ref == timer ->
+        dispatch([:escape], s, display, "", nil)
+
+      :eof ->
+        State.key(s, :quit)
+        :ok
+
+      event ->
+        loop(State.event(s, event), display, buffer, timer, true)
+    end
+  end
+
+  defp dispatch(keys, s, display, buffer, timer) do
+    result =
+      Enum.reduce_while(keys, s, fn key, state ->
+        case State.key(state, key) do
+          :quit -> {:halt, :quit}
+          updated -> {:cont, updated}
+        end
+      end)
+
+    if result == :quit do
+      :ok
+    else
+      display = if :redraw in keys, do: %{display | previous: []}, else: display
+      loop(result, display, buffer, timer, true)
+    end
+  end
+
+  defp size do
+    with {:ok, cols} when cols > 0 <- :io.columns(),
+         {:ok, rows} when rows > 0 <- :io.rows() do
+      {cols, rows}
+    else
+      _ -> {80, 24}
+    end
+  end
+
+  defp draw(state, display) do
+    {rows, {y, x}} = View.frame(state, display.size, display.tick, display.color)
+
+    updates =
+      for {line, i} <- Enum.with_index(rows), line != Enum.at(display.previous, i) do
+        ["\e[#{i + 1};1H\e[2K", line]
+      end
+
+    cursor = if state.run && !state.approval, do: "", else: "\e[?25h"
+    IO.write(["\e[?25l", updates, "\e[#{y};#{x}H", cursor])
+    %{display | previous: rows}
+  end
+end

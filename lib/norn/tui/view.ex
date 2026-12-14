@@ -1,0 +1,320 @@
+defmodule Norn.TUI.View do
+  @moduledoc false
+  alias Norn.TUI.Input
+
+  @styles %{
+    brand: "1;36",
+    title: "1",
+    dim: "90",
+    user: "1;35",
+    assistant: "36",
+    event: "90",
+    error: "1;31",
+    warn: "33",
+    active: "1;7;36",
+    normal: "0"
+  }
+
+  def frame(s, {cols, rows}, tick, color?) do
+    w = max(1, cols - 4)
+    {input, offset, cursor} = editor(s, max(1, w - 2), min(5, max(1, rows - 11)))
+    {top, bottom} = chrome(s, w, tick)
+    bottom = [{:dim, rule(w)} | input] ++ [{:dim, rule(w)} | bottom]
+    height = max(0, rows - length(top) - length(bottom))
+    body = body(s, w, height)
+    lines = Enum.take(top ++ body ++ bottom, -rows)
+
+    rendered =
+      for {style, text} <- lines do
+        text = "  " <> clip(single(text), w)
+        if color?, do: "\e[#{Map.fetch!(@styles, style)}m" <> text <> "\e[0m", else: text
+      end
+
+    {rendered, {max(1, rows - length(bottom) + 2 + offset), min(cols, cursor + 5)}}
+  end
+
+  defp chrome(s, w, tick) do
+    model =
+      if s.selection,
+        do: "#{s.selection.provider}  /  #{s.selection.model}",
+        else: "choose a model"
+
+    tokens = s.usage && s.usage.totals[:total_tokens]
+    stats = if tokens, do: "#{tokens} tokens", else: s.id || "new session"
+
+    workspace =
+      if s.root,
+        do: "  ·  " <> String.replace_prefix(s.root, System.user_home!() <> "/", "~/"),
+        else: "  ·  @ to open here"
+
+    top = [
+      {:brand, split("◈ NORN   #{model}", stats, w)},
+      {:dim, s.access <> workspace},
+      {:dim, rule(w)}
+    ]
+
+    hint =
+      cond do
+        s.approval ->
+          "Empty Enter denies   ·   Esc cancel   ·   PgUp review"
+
+        s.run ->
+          "Esc cancel   ·   PgUp/PgDn scroll"
+
+        s.menu && match?({:models, _, _}, s.menu.kind) ->
+          "↑↓ select   Enter choose   ← providers   Esc back   ^D quit"
+
+        s.menu ->
+          "↑↓ select   Enter choose   Esc back   ^D quit"
+
+        s.scroll > 0 ->
+          "PgUp/PgDn scroll   ·   Esc latest"
+
+        w < 54 ->
+          "/ menu  $ skill  @ file  ^D quit"
+
+        true ->
+          "/ commands    $ skill    @ file    ^P model    ^D quit"
+      end
+
+    status =
+      cond do
+        s.approval ->
+          {:warn, "Approval required  ·  " <> elem(s.approval, 0)}
+
+        s.run || s.job ->
+          spinner = Enum.at(~w(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏), rem(tick, 10))
+          {:brand, spinner <> if(s.job, do: " Loading choices…", else: " Working…")}
+
+        s.notice ->
+          {:warn, s.notice}
+
+        true ->
+          nil
+      end
+
+    {top, Enum.reject([status, {:dim, hint}], &is_nil/1)}
+  end
+
+  defp body(%{menu: %{} = m} = s, w, height) do
+    count = length(m.rows)
+    title = if count == 0, do: m.title, else: split(m.title, "#{m.at + 1} / #{count}", w)
+
+    note =
+      cond do
+        m.error ->
+          Enum.map(wrap(m.error, w), &{:warn, &1})
+
+        s.id && match?({:models, _, _}, m.kind) ->
+          [{:dim, "New conversation · previous chats stay in /sessions"}]
+
+        m.kind == :workspace ->
+          [{:warn, "Enter allows this directory. Esc keeps files private."}]
+
+        true ->
+          []
+      end
+
+    head = Enum.take([{:title, title}] ++ note ++ [{:normal, ""}], max(0, height - 1))
+    size = max(1, height - length(head))
+    start = max(0, min(m.at - div(size, 2), count - size))
+
+    items =
+      m.rows
+      |> Enum.slice(start, size)
+      |> Enum.with_index(start)
+      |> Enum.map(fn {{label, detail}, i} ->
+        active = i == m.at
+        marker = if active, do: "› ", else: "  "
+        checked = if {m.kind, label} in s.context, do: "✓ ", else: ""
+        suffix = if detail == "", do: "", else: "   " <> detail
+        {if(active, do: :active, else: :normal), marker <> checked <> label <> suffix}
+      end)
+
+    items =
+      cond do
+        s.job || (m.error && count == 0) ->
+          []
+
+        count > 0 ->
+          items
+
+        m.all != [] ->
+          [{:dim, "No matches. Backspace to edit or Esc to go back."}]
+
+        m.kind == :skills ->
+          [{:dim, "No indexed skills. Check norn skills list and --no-skills."}]
+
+        true ->
+          [{:dim, "No files found in this workspace."}]
+      end
+
+    pad(head ++ items, height)
+  end
+
+  defp body(s, w, height) do
+    pinned = Enum.map(s.skills.pinned, &("$" <> &1 <> " · pinned"))
+
+    selected =
+      Enum.map(s.context, fn {k, name} -> if(k == :files, do: "@", else: "$") <> name end)
+
+    context =
+      case pinned ++ selected ++ preview(s) do
+        [] ->
+          []
+
+        names ->
+          lines = wrap("◆ " <> Enum.join(names, "   "), w)
+          limit = max(1, min(4, div(height, 3)))
+
+          lines =
+            if length(lines) > limit,
+              do: ["◆ #{length(names)} selections · showing last" | Enum.take(lines, 1 - limit)],
+              else: lines
+
+          Enum.map(lines, &{:brand, &1})
+      end
+
+    room = max(0, height - length(context))
+
+    rows =
+      if s.log == [] and s.partial == "" and is_nil(s.approval),
+        do: welcome(w, room),
+        else: transcript(s, w, room)
+
+    Enum.take(rows ++ context, height)
+  end
+
+  # Use the runtime's selector, including its exclusions and precedence.
+  defp preview(%{draft: {left, right}} = s) do
+    if s.run || s.skills.pinned != [] || Keyword.has_key?(s.context, :skills) ||
+         left <> right == "" || String.starts_with?(left, "/") do
+      []
+    else
+      for item <- Norn.Skills.select(s.skills, left <> right), do: "$#{item.name} · auto"
+    end
+  end
+
+  defp welcome(w, height) do
+    lines =
+      if w >= 48 and height >= 8 do
+        [
+          {:brand, "  ╱╲  ╱╲     N O R N"},
+          {:brand, "  ╲ ╳ ╱      "},
+          {:dim, "  ╱╲╱╲╲      Ask a question or bring in context."},
+          {:normal, ""},
+          {:normal, "  $   Select a skill for this turn"},
+          {:normal, "  @   Attach a file from the workspace"},
+          {:normal, "  /   Browse commands and conversations"}
+        ]
+      else
+        [{:dim, "Type a prompt or / for commands"}]
+      end
+
+    pad(List.duplicate({:normal, ""}, div(max(0, height - length(lines)), 3)) ++ lines, height)
+  end
+
+  defp transcript(s, w, room) do
+    entries = if s.partial == "", do: s.log, else: [{:assistant, s.partial} | s.log]
+    entries = if s.approval, do: [{:warn, elem(s.approval, 2)} | entries], else: entries
+
+    lines =
+      entries
+      |> Stream.flat_map(fn {role, text} ->
+        {label, prefix} =
+          case role do
+            :user -> {"You", ""}
+            :assistant -> {"Norn", ""}
+            :event -> {nil, "· "}
+            :warn -> {"Review action", ""}
+            :error -> {"Failed", ""}
+          end
+
+        header = if label, do: [{:normal, ""}, {role, label}], else: []
+        style = if label == nil or role in [:warn, :error], do: role, else: :normal
+        rows = for line <- wrap(Input.clean(prefix <> text), w), do: {style, line}
+        Enum.reverse(header ++ rows)
+      end)
+      |> Enum.take(room + s.scroll)
+      |> Enum.take(-room)
+      |> Enum.reverse()
+
+    pad(lines, room)
+  end
+
+  defp editor(s, w, limit) do
+    {prefix, left, right, hint} =
+      cond do
+        s.menu ->
+          {"⌕ ", s.menu.query, "", "Type to filter"}
+
+        s.run && !s.approval && s.draft == {"", ""} ->
+          {"· ", "", "", "Waiting for response"}
+
+        true ->
+          {l, r} = s.draft
+          {"› ", l, r, if(s.approval, do: "Type your decision", else: "Message Norn…")}
+      end
+
+    if left == "" and right == "" do
+      {[{:dim, prefix <> hint}], 0, 0}
+    else
+      # Wrap the text on both sides of the cursor. Include a blank cell
+      # for the cursor when it falls exactly on the right edge.
+      before = wrap(Input.clean(left), w)
+      {last, previous} = List.pop_at(before, -1)
+      col = width(last)
+      after_cursor = wrap(last <> Input.clean(right), w)
+      edge = col == w
+      lines = previous ++ after_cursor
+      lines = if edge and length(after_cursor) == 1, do: lines ++ [""], else: lines
+      row = length(previous) + if(edge, do: 1, else: 0)
+      start = max(0, row - limit + 1)
+      visible = lines |> Enum.slice(start, limit) |> Enum.with_index(start)
+      rows = for {line, i} <- visible, do: {:title, if(i == 0, do: prefix, else: "  ") <> line}
+      {rows, row - start, if(edge, do: 0, else: col)}
+    end
+  end
+
+  defp rule(w), do: String.duplicate("─", w)
+
+  defp pad(lines, n),
+    do: Enum.take(lines, n) ++ List.duplicate({:normal, ""}, max(0, n - length(lines)))
+
+  defp single(text), do: text |> Input.clean() |> String.replace("\n", "↵")
+
+  defp split(left, right, w) do
+    gap = w - width(left) - width(right)
+    if gap > 1, do: left <> String.duplicate(" ", gap) <> right, else: left
+  end
+
+  defp wrap(text, w), do: String.split(text, "\n") |> Enum.flat_map(&chunks(&1, w, []))
+
+  defp chunks(text, w, acc) do
+    {line, rest} = cut(text, w)
+
+    if rest == "" or line == "",
+      do: Enum.reverse([line | acc]),
+      else: chunks(rest, w, [line | acc])
+  end
+
+  defp width(text), do: text |> String.graphemes() |> Enum.sum_by(&cells/1)
+  defp cells(<<cp::utf8, _::binary>>) when cp < 128, do: 1
+  defp cells(<<cp::utf8, _::binary>>), do: :prim_tty.npwcwidth(cp)
+
+  defp clip(text, w), do: elem(cut(text, w), 0)
+
+  defp cut(text, w) do
+    rest = skip(text, w)
+    {binary_part(text, 0, byte_size(text) - byte_size(rest)), rest}
+  end
+
+  defp skip("", _), do: ""
+  defp skip(text, n) when n <= 0, do: text
+
+  defp skip(text, n) do
+    {char, rest} = String.next_grapheme(text)
+    size = cells(char)
+    if size > n, do: text, else: skip(rest, n - size)
+  end
+end

@@ -58,7 +58,7 @@ defmodule Norn.Agents.CodexRPC do
 
       try do
         request(client, "initialize", %{
-          clientInfo: %{name: "norn", version: "0.4.0"},
+          clientInfo: %{name: "norn", version: to_string(Application.spec(:norn, :vsn))},
           capabilities: %{experimentalApi: true}
         })
 

@@ -1,4 +1,4 @@
-# Using Norn 0.4
+# Using Norn 0.5
 
 Build the local executable with `mix escript.build`. Use `./norn` in the checkout or put the executable on your PATH. You need Erlang/OTP 29 on the host. All commands also work through `mix norn` with Elixir 1.20.
 
@@ -14,7 +14,20 @@ printf 'Summarize these notes.\nOne\nTwo\n' | ./norn ask --provider codex --mode
 
 `ask` and `run` read one prompt from the arguments or all of stdin. They write the answer to stdout and exit nonzero on a failed run. Use `--stream` to see provisional output. A provider can still fail after emitting text. For scripts that require a complete answer, check the exit status and omit `--stream`.
 
-`chat` starts the interactive terminal. Type `/cancel` while a turn is running to interrupt it, `/branch` to copy the conversation or `/quit` to exit. Use this mode for a single terminal. The service below keeps working after you disconnect.
+## Interactive terminal
+
+Run `./norn` in a terminal for a provider picker or `./norn tui --provider codex` for the model picker. The selected provider supplies its catalog. An unlisted `--model` opens the picker with a warning. If the catalog fails, use ← to choose another provider or retry. A listed ID still depends on account access and model capabilities. Scripts and `chat --plain` can supply IDs directly without catalog validation.
+
+- **Compose** with Enter to send and Alt-Enter for a new line. Bracketed paste inserts text into the editor. Use Ctrl-A and Ctrl-E to jump, Ctrl-U to clear the text, ↑ and ↓ for recall, and PgUp and PgDn to read older output. Esc cancels a run or closes a picker. Ctrl-D exits.
+- **Choose context** with `$` or `@` at the start of a word. Type to search, then press Enter or Tab to select. Repeat to add more. Choose an item again to remove it, press Backspace on an empty draft to remove the last choice or use `/clear`. Type `$$` or `@@` for a literal symbol. Ctrl-K opens commands while editing.
+- **Choose skills** from the session's index. The preview marks automatic matches. An explicit choice replaces the automatic match for this turn and combines with any skills already pinned via `--skill`. A skill does not automatically activate other skills it mentions. Choose the specific skill you want.
+- **Attach files** from `--workspace DIR`. Without a workspace, `@` offers to start a new session with read access to the current directory. The picker lists up to 5,000 paths, skipping symlinks, `.git`, `node_modules`, `_build`, `deps`, `.venv` and `.cache`. Select up to 12 UTF-8 text files of at most 256 KiB each. The context budget still applies. For binary documents use the document tools.
+- **Review access** before sending. A selected file goes through the same `read_file` policy and environment as a tool call. If any read fails or is denied, the turn stops before inference. The provider receives file contents as user data. The attachment step retains paths in history. Model answers and separate tool calls can still record contents. Use `--ephemeral` to disable local journals.
+- **Switch models** with `/model` or Ctrl-P. A different model opens a fresh conversation in the same environment. This keeps existing messages with their original provider. Use `/sessions` to return, `/new` to start fresh or `/branch` to copy the conversation with its grants. `/quit` closes the local runtime. Use the service below for conversations that outlive the terminal.
+
+The full-screen client uses OTP terminal input and ANSI output. Set `NO_COLOR=1` to turn off styling. `chat` falls back to the line interface for redirected input or output and dumb terminals. The line interface retains `/skills`, `/new PROVIDER MODEL` and `/cancel`. Use `./norn help` for CLI options.
+
+Elixir clients can supply the same one-turn selections with `Norn.submit(id, "Review the draft", skills: ["editor"], files: ["draft.md"])`. Supply indexed names and workspace-relative paths. Attach first with `Norn.attach(id)` to receive events and approval requests.
 
 ## Share a running conversation
 

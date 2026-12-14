@@ -52,6 +52,7 @@ defmodule Norn.Options do
           timeout: :integer,
           image: :string,
           stream: :boolean,
+          plain: :boolean,
           follow: :boolean,
           approve: :boolean,
           delegate: :boolean,

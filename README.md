@@ -17,9 +17,12 @@ git clone https://github.com/Cozidian/norn.git
 cd norn
 mix run examples/demo.exs
 mix escript.build
+./norn
 ```
 
-The [offline demo](examples/demo.exs) uses scripted model responses and real tool calls. Two sessions change an Elixir module and a Markdown guide to agree on a 14-day trial. A fork tries a different policy. The demo checks the original files and restores a conversation from disk. It prints the temporary directory so you can inspect the result.
+The [offline demo](examples/demo.exs) uses scripted model responses and real tool calls. Two sessions change an Elixir module and a Markdown guide to agree on a 14-day trial. A fork tries a different policy. The demo checks the original files and restores a conversation from disk.
+
+`./norn` opens the interactive terminal. Choose a provider, then filter its model list by typing. Use ↑ and ↓ to move and Enter to select. Press `$` for skills, `@` for files or `/` for commands. Choosing a model sends no prompt.
 
 ## Connect a provider
 
@@ -27,12 +30,14 @@ Norn runs locally. Inference can run in the cloud. If `codex login status` alrea
 
 ```sh
 mix norn login codex --use-existing
+./norn --provider codex --workspace /path/to/project
+
+# For scripts
 mix norn models codex
 ./norn ask --provider codex --model MODEL_ID "Explain OTP in three sentences"
-./norn chat --provider codex --model MODEL_ID --workspace /path/to/project
 ```
 
-Use a model ID from the second command. For a separate Codex profile, use `mix norn login codex` for browser login or `mix norn login codex --device` for device authorization. See the [Codex setup guide](PROVIDERS.md#codex-through-chatgpt) if the browser reports `invalid_scope`.
+For scripts, replace `MODEL_ID` with an ID from `mix norn models codex`. For a separate Codex profile, use `mix norn login codex` for browser login or `mix norn login codex --device` for device authorization. See the [Codex setup guide](PROVIDERS.md#codex-through-chatgpt) if the browser reports `invalid_scope`.
 
 | Provider | Access | Execution |
 | --- | --- | --- |
@@ -75,17 +80,31 @@ Reconnect using the same ID in another terminal. Use `./norn sessions` to list s
 
 ## Interactive terminal
 
-Use `./norn chat` for a standalone terminal. A workspace grants text reads, search and syntax checks. Add `--write` for file creation and exact patches. Add `--approve` for per-action confirmation. Without a workspace, a plain chat has no file tools.
+Run `./norn`, `./norn tui` or `./norn chat` in a terminal. Use `./norn chat --plain` for line input. A workspace grants text reads, search and syntax checks. Add `--write` for file creation and exact patches. Add `--approve` for per-action confirmation.
+
+```sh
+./norn tui --provider codex --workspace . --write --approve
+```
+
+For example, type `$game`, choose an installed game skill, then type `@index` and select a template in the workspace. Write your request and press Enter. The selections above the prompt apply to that turn. The terminal previews automatic skill matches while you type. [More about selections and permissions](RUNTIME.md#interactive-terminal).
 
 | In the terminal | What happens |
 | --- | --- |
-| `/skills` | List indexed skills |
-| `/cancel` | Interrupt a running turn |
+| `/model` or Ctrl-P | Pick a model from the current provider |
+| `/provider` | Choose a provider and model for a new conversation |
+| `$` or `/skills` | Search indexed skills by name or description |
+| `@` or `/files` | Select a text file under the workspace root |
+| `/clear` | Remove pending skill and file selections |
+| Esc or `/cancel` | Interrupt a running turn |
+| ↑ and ↓ | Recall prompts or navigate a picker |
+| Alt-Enter | Insert a newline |
+| PgUp and PgDn | Scroll the conversation |
+| `/help` | Show keyboard shortcuts |
 | `/branch` | Copy the conversation in its current environment |
 | `/new` | Start an independent conversation in the current environment |
 | `/new openrouter MODEL_ID` | Share files and tool grants with a new conversation using a different provider |
 | `/usage` | Inspect reported token counts, cost and rate limits for this session |
-| `/sessions` | List live sessions in this runtime |
+| `/sessions` | Switch between conversations in this terminal |
 | `/switch ID` | Return to a conversation |
 | `/fork /new/path` | Copy the current conversation and workspace into a new environment |
 | `/save /outside/project/work.norn.json` | Save the completed conversation to a new file |
@@ -168,7 +187,7 @@ end
 
 Extensions are trusted Elixir code running on the host. Tools may also use typed JSON schemas. Use the [environment API](lib/norn/environment.ex) to route file operations to the selected backend.
 
-## Scope of 0.4
+## Scope of 0.5
 
 - Each session accepts one active prompt. Each environment serializes its operations. External editors and other runtimes can still change files.
 - Norn's model loop allows 12 model calls by default and up to 16 tools per response. The number of model calls is configurable with `max_steps:`. Codex manages its own loop. Inspect the actual results before relying on an answer.
@@ -191,4 +210,4 @@ mix test --include podman
 
 The default tests require Python 3. They exercise Ollama over loopback, simulate the cloud APIs and run a local Codex protocol fixture. They require no model downloads, API credentials or paid calls.
 
-Design influences include [Pi](https://github.com/earendil-works/pi), the [Microsoft Copilot SDK](https://github.com/microsoft/copilot-sdk) and the earlier [Loom](https://github.com/Cozidian/loom) experiments.
+Design influences include [Pi](https://github.com/earendil-works/pi), the [Microsoft Copilot SDK](https://github.com/microsoft/copilot-sdk) and the earlier [Loom](https://github.com/Cozidian/loom) experiments. The terminal draws inspiration from Codex, Claude Code and Grok Build.

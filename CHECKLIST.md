@@ -1,6 +1,6 @@
 # Runtime verification
 
-The checks below define the scope of Norn 0.4. Green means the listed behavior has been exercised. External provider availability is tracked separately.
+The checks below define the scope of Norn 0.5. Green means the listed behavior has been exercised. External provider availability is tracked separately.
 
 | Area | Verified behavior | Evidence |
 |---|---|---|
@@ -21,6 +21,7 @@ The checks below define the scope of Norn 0.4. Green means the listed behavior h
 | 🟢 Observability | Per-run records, replay, usage, timing, interruption markers and tool counts. | [Runtime tests](test/runtime_test.exs), [CLI verification](test/cli_smoke.sh) |
 | 🟢 Background service | A client can submit work, exit, reconnect and recover the conversation after a service restart. | [CLI verification](test/cli_smoke.sh) |
 | 🟢 CLI | Multiline stdin becomes a single prompt. Failed runs return nonzero. | [CLI verification](test/cli_smoke.sh), [configuration and history](RUNTIME.md) |
+| 🟢 Interactive terminal | Model validation, skill preview, file selection, approvals, prompt recall and terminal restoration. | [Keyboard and rendering tests](test/tui_test.exs), [terminal smoke test](test/tui_smoke.py), [turn permissions](test/skills_test.exs) |
 
 ## Manual verification
 

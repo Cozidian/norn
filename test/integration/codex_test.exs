@@ -75,4 +75,11 @@ defmodule Norn.CodexTest do
       Norn.close(id)
     end
   end
+
+  test "failed turns identify an unsupported model without leaking raw errors", %{tmp_dir: dir} do
+    {:ok, id} = Norn.session(model: {Codex, opts(dir, "bad-model")})
+    on_exit(fn -> Norn.close(id) end)
+    assert {:error, :codex_model_unavailable} = Norn.prompt(id, "task")
+    assert Norn.ProviderCLI.error(:codex_model_unavailable) =~ "/model"
+  end
 end

@@ -204,6 +204,7 @@ defmodule Norn.Journal do
   end
 
   def metric({:skills_selected, items}), do: {"skills_selected", %{skills: items}}
+  def metric({:files_selected, paths}), do: {"files_selected", %{paths: paths}}
   def metric({:usage, report}), do: {"usage", %{report: Map.take(report, @measurements)}}
   def metric({:tool_started, name, args}), do: {"tool_started", %{name: name, arguments: args}}
 
