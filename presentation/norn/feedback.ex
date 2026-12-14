@@ -27,6 +27,22 @@ defmodule Norn.Feedback do
       "\nType allow #{key} to run once. Empty Enter denies. "
   end
 
+  def approval("start_job", %{"command" => command} = args, key) do
+    "HOST Bash · background job as your user, starting in the workspace.\n" <>
+      "Can access files outside it. Continues after this turn for up to #{args["timeout_ms"] || 300_000} ms.\n" <>
+      inspect(command, printable_limit: :infinity) <>
+      "\nType allow #{key} to start once. Empty Enter denies. "
+  end
+
+  def approval("stop_job", %{"id" => id}, _), do: "Stop background job #{inspect(id)}? [y/N] "
+
+  def approval("start_container_job", %{"command" => command} = args, key) do
+    "Isolated background job · /bin/sh in a new Podman container.\n" <>
+      "Writable workspace, no network. Deadline #{args["timeout_ms"] || 300_000} ms.\n" <>
+      inspect(command, printable_limit: :infinity) <>
+      "\nType allow #{key} to start once. Empty Enter denies. "
+  end
+
   def approval("create_environment", args, _) do
     "Copy workspace files (including uncommitted files) to a private temporary directory for #{inspect(args["name"])}? [y/N] "
   end
@@ -43,7 +59,7 @@ defmodule Norn.Feedback do
   def approval(name, args, _key),
     do: "Allow #{name} #{inspect(args, printable_limit: :infinity, limit: :infinity)}? [y/N] "
 
-  def decision(name, key, input) when name in [@name, "bash"],
+  def decision(name, key, input) when name in [@name, "bash", "start_job", "start_container_job"],
     do: if(input == "allow " <> key, do: :allow, else: :deny)
 
   def decision(_, _, input), do: if(input in ["Y", "y"], do: :allow, else: :deny)
@@ -55,8 +71,9 @@ defmodule Norn.Feedback do
     end
   end
 
-  def started(name, %{"command" => command}) when name in ["bash", "run_command"],
-    do: name <> "  " <> inspect(command, printable_limit: :infinity)
+  def started(name, %{"command" => command})
+      when name in ["bash", "start_job", "start_container_job", "run_command"],
+      do: name <> "  " <> inspect(command, printable_limit: :infinity)
 
   def started("run_host_command", args),
     do: "run_host_command  " <> inspect(args, limit: :infinity, printable_limit: :infinity)

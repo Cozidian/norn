@@ -49,4 +49,59 @@ defmodule Norn.PodmanTest do
     Norn.close_environment(worker)
     refute Process.alive?(worker)
   end
+
+  test "an isolated background job uses its own worker and never inherits the host shell", %{
+    tmp_dir: tmp
+  } do
+    {:ok, env} = Norn.environment(tmp, backend: :podman)
+    on_exit(fn -> if Process.alive?(env), do: Norn.close_environment(env) end)
+    {:ok, id} = Norn.session(model: TestModel, mode: "isolated", environment: env)
+    {:ok, info} = Norn.attach(id)
+    assert "start_container_job" in info.tools
+    refute "start_job" in info.tools
+    assert {:error, :unknown_tool} = Norn.invoke(id, "start_job", %{"command" => "true"})
+
+    command =
+      "pwd; ls /sys/class/net; echo waiting > ready; while [ ! -f done ]; do sleep .05; done; echo finished"
+
+    assert {:ok, run} = Norn.Runtime.command(id, "start_job", %{"command" => command})
+
+    assert_receive {:norn, ^id, ^run,
+                    {:approval, key, "start_container_job", %{"command" => ^command}}},
+                   3000
+
+    :ok = Norn.decide(id, key, :allow)
+
+    assert_receive {:norn, ^id, ^run, {:job, %{id: job, status: "running", backend: "podman"}}},
+                   3000
+
+    assert_receive {:norn, ^id, ^run, {:finished, {:ok, _}}}, 3000
+
+    assert Enum.any?(1..100, fn _ ->
+             Process.sleep(50)
+             File.exists?(Path.join(tmp, "ready"))
+           end)
+
+    assert {:ok, "waiting\n"} = ask(id, "read_file", %{path: "ready"})
+    assert {:ok, "Created done"} = ask(id, "create_file", %{path: "done", content: "yes"})
+    assert {:ok, %{status: "completed", output: output}} = Norn.job(id, job, 5000)
+    assert output =~ "/workspace\nlo\nfinished"
+
+    cmd = "trap '' TERM; echo ready > cancel; sleep 1.4; echo survived > orphan"
+    {:ok, run} = Norn.Runtime.command(id, "start_job", %{"command" => cmd})
+    assert_receive {:norn, ^id, ^run, {:approval, key, "start_container_job", _}}, 3000
+    :ok = Norn.decide(id, key, :allow)
+    assert_receive {:norn, ^id, ^run, {:job, %{id: job, status: "running"}}}, 3000
+
+    assert Enum.any?(1..100, fn _ ->
+             Process.sleep(50)
+             File.exists?(Path.join(tmp, "cancel"))
+           end)
+
+    assert :ok = Norn.stop_job(id, job)
+    assert {:ok, %{status: "cancelled"}} = Norn.job(id, job, 5000)
+    Process.sleep(1500)
+    refute File.exists?(Path.join(tmp, "orphan"))
+    assert {:ok, "yes"} = ask(id, "read_file", %{path: "done"})
+  end
 end

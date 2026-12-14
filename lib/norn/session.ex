@@ -1,7 +1,7 @@
 defmodule Norn.Session do
   @moduledoc false
   use GenServer, restart: :temporary
-  alias Norn.{Inbox, Journal}
+  alias Norn.{Inbox, JobSet, Journal}
 
   def start_link({id, _, _, _} = args) do
     GenServer.start_link(__MODULE__, args,
@@ -21,6 +21,7 @@ defmodule Norn.Session do
       env_ref: if(config.environment, do: Process.monitor(config.environment)),
       run: nil,
       queue: if(recovered, do: Inbox.settle(recovered.queue, false), else: Inbox.new()),
+      jobs: if(recovered, do: recovered.jobs, else: []),
       command_count: 0,
       approval: nil,
       observers: %{},
@@ -80,6 +81,9 @@ defmodule Norn.Session do
     cond do
       s.run != nil ->
         {:reply, {:error, :busy}, s}
+
+      JobSet.running?(s.jobs) ->
+        {:reply, {:error, :jobs_running}, s}
 
       s.config.environment != env and s.config.environment != nil ->
         {:reply, {:error, :different_workspace}, s}
@@ -190,6 +194,52 @@ defmodule Norn.Session do
 
   def handle_call({:decision, _, _}, _, s), do: {:reply, {:error, :stale_request}, s}
 
+  def handle_call(:jobs, _, s), do: {:reply, {:ok, JobSet.list(s.jobs)}, s}
+  def handle_call({:job, id}, _, s), do: {:reply, JobSet.get(s.jobs, id), s}
+  def handle_call({:job_pid, id}, _, s), do: {:reply, JobSet.pid(s.jobs, id), s}
+
+  def handle_call({:stop_job, id}, _, s) do
+    case JobSet.stop(s.jobs, id) do
+      {:ok, jobs} ->
+        job = Enum.find(JobSet.list(jobs), &(&1.id == id))
+        notify(s, {:job, job})
+        {:reply, :ok, %{s | jobs: jobs}}
+
+      error ->
+        {:reply, error, s}
+    end
+  end
+
+  # Only the active task can spend a one-time approval, on the original
+  # backend and with exactly the command the user reviewed.
+  def handle_call(
+        {:launch_job, run, args},
+        {pid, _},
+        %{run: %{id: run, task: %{pid: pid}, job_grant: {name, args}}} = s
+      )
+      when is_map(args) do
+    s = put_in(s.run.job_grant, nil)
+
+    with true <- Norn.Access.job?(s.config, name),
+         {:ok, spec} <- JobSet.prepare(s.jobs, s.config.environment, run, name, args) do
+      record(s, "job_started", %{job: spec.meta})
+
+      case JobSet.launch(s.jobs, spec) do
+        {:ok, jobs} ->
+          notify(s, {:job, spec.meta})
+          {:reply, {:ok, spec.meta}, %{s | jobs: jobs, command_count: s.command_count + 1}}
+
+        {:error, failed, jobs} ->
+          {:reply, {:error, :job_unavailable}, finish_job(s, failed, jobs)}
+      end
+    else
+      {:error, _} = error -> {:reply, error, s}
+      _ -> {:reply, {:error, :denied}, s}
+    end
+  end
+
+  def handle_call({:launch_job, _, _}, _, s), do: {:reply, {:error, :denied}, s}
+
   def handle_call(:queue, _, s), do: {:reply, s.queue, s}
   def handle_call(:pause_queue, _, s), do: {:reply, :ok, set_queue(s, Inbox.pause(s.queue))}
 
@@ -221,6 +271,9 @@ defmodule Norn.Session do
 
   def handle_call({:enqueue, :steer, _, _, _}, _, %{run: nil} = s),
     do: {:reply, {:error, :idle}, s}
+
+  def handle_call({:enqueue, :steer, _, _, _}, _, %{run: %{tool: name}} = s)
+      when is_binary(name), do: {:reply, {:error, :tool_only}, s}
 
   def handle_call({:enqueue, _, _, _, expected}, _, s)
       when not is_nil(expected) and expected != s.run.id,
@@ -303,6 +356,19 @@ defmodule Norn.Session do
 
   def handle_call({:event, _, _}, _, s), do: {:reply, {:error, :stale_run}, s}
 
+  def handle_call({:invoke, name, args}, _, %{run: nil} = s) do
+    case Norn.Tool.validate(s.config.catalog, name, args) do
+      :ok ->
+        id = Journal.id()
+        {:reply, {:ok, id}, start_run(s, s.config, {:tool, name, args}, nil, id)}
+
+      error ->
+        {:reply, error, s}
+    end
+  end
+
+  def handle_call({:invoke, _, _}, _, s), do: {:reply, {:error, :busy}, s}
+
   def handle_call({:prompt, _, _, _}, _, %{run: run} = s) when not is_nil(run),
     do: {:reply, {:error, :busy}, s}
 
@@ -322,6 +388,12 @@ defmodule Norn.Session do
     record(s, "permission", %{name: a.name, request: a.id, action: choice})
     notify(s, {:approval_resolved, a.id, choice})
     GenServer.reply(a.from, choice)
+
+    s =
+      if a.name in ["start_job", "start_container_job"] and choice == :allow,
+        do: put_in(s.run.job_grant, {a.name, a.arguments}),
+        else: s
+
     %{s | approval: nil}
   end
 
@@ -351,8 +423,15 @@ defmodule Norn.Session do
 
   defp advance(s), do: s
 
-  defp start_run(s, config, text, from, id) do
-    config = Norn.Tools.Family.bind(config, s.id)
+  defp start_run(s, config, input, from, id) do
+    config = config |> Norn.Tools.Family.bind(s.id) |> Norn.Tools.Jobs.bind(s.id, id)
+
+    {text, tool} =
+      case input do
+        {:tool, name, _} -> {name, name}
+        prompt -> {prompt, nil}
+      end
+
     owner = self()
 
     emit = fn
@@ -373,6 +452,8 @@ defmodule Norn.Session do
       id: id,
       from: from,
       prompt: text,
+      tool: tool,
+      job_grant: nil,
       model_started: false,
       sending: nil,
       actions: [],
@@ -380,12 +461,12 @@ defmodule Norn.Session do
     }
 
     state = %{s | run: run, command_count: 0}
-    record(state, "started", %{prompt: text})
+    record(state, "started", %{prompt: text, tool: tool})
 
     task =
       Task.Supervisor.async(Norn.Runs, fn ->
         try do
-          Norn.Loop.run(config, history, text, emit)
+          Norn.Loop.run(config, history, input, emit)
         catch
           {:halt_run, reason} -> {:error, reason}
         end
@@ -396,7 +477,7 @@ defmodule Norn.Session do
         do: Process.send_after(self(), {:deadline, id}, config.limits.timeout)
 
     state = %{state | run: Map.merge(run, %{task: task, timer: timer})}
-    notify(state, {:started, text})
+    notify(state, if(tool, do: {:action_started, tool}, else: {:started, text}))
     state
   end
 
@@ -455,9 +536,24 @@ defmodule Norn.Session do
   def handle_info({:DOWN, ref, _, _, reason}, %{run: %{task: %{ref: ref}}} = s),
     do: {:noreply, finish(s, {:error, {:run_crashed, reason}}, Journal.interrupted(s.run))}
 
+  def handle_info({:job_finished, pid, result}, s) do
+    case JobSet.complete(s.jobs, pid, result) do
+      {:ok, jobs} -> {:noreply, finish_job(s, result, jobs)}
+      :stale -> {:noreply, s}
+    end
+  end
+
   def handle_info({:DOWN, ref, _, pid, _}, s) do
-    observers = if s.observers[pid] == ref, do: Map.delete(s.observers, pid), else: s.observers
-    {:noreply, %{s | observers: observers}}
+    case JobSet.down(s.jobs, ref) do
+      {:ok, job, jobs} ->
+        {:noreply, finish_job(s, job, jobs)}
+
+      :stale ->
+        observers =
+          if s.observers[pid] == ref, do: Map.delete(s.observers, pid), else: s.observers
+
+        {:noreply, %{s | observers: observers}}
+    end
   end
 
   def handle_info(_, s), do: {:noreply, s}
@@ -472,6 +568,13 @@ defmodule Norn.Session do
   defp stop_run(s, reason) do
     Task.shutdown(s.run.task, :brutal_kill)
     finish(s, {:error, reason}, Journal.interrupted(s.run))
+  end
+
+  defp finish_job(s, result, jobs) do
+    job = JobSet.summary(result)
+    :ok = Journal.append(s.config.store, s.id, "job_finished", %{job: job, run: job.run})
+    notify(s, {:job, job})
+    %{s | jobs: jobs}
   end
 
   defp finish(s, result, delta) do
@@ -502,7 +605,7 @@ defmodule Norn.Session do
         approval: nil,
         last: result,
         history: s.history ++ delta,
-        config: %{s.config | image: nil}
+        config: if(s.run.tool, do: s.config, else: %{s.config | image: nil})
     }
     |> advance()
   end
@@ -511,8 +614,11 @@ defmodule Norn.Session do
     :ok = Journal.append(s.config.store, s.id, type, Map.put(fields, :run, s.run && s.run.id))
   end
 
-  defp notify(s, event) do
-    for pid <- Map.keys(s.observers), do: send(pid, {:norn, s.id, s.run && s.run.id, event})
+  defp notify(s, {:job, job} = event), do: notify(s, job.run, event)
+  defp notify(s, event), do: notify(s, s.run && s.run.id, event)
+
+  defp notify(s, run, event) do
+    for pid <- Map.keys(s.observers), do: send(pid, {:norn, s.id, run, event})
   end
 
   defp snapshot(s) do
@@ -529,13 +635,14 @@ defmodule Norn.Session do
       selection: Norn.Providers.describe(s.config.model),
       usage: s.usage,
       queue: s.queue,
+      jobs: JobSet.list(s.jobs),
       command_count: s.command_count,
       history: s.history,
       last: s.last,
       tools: Map.keys(s.config.catalog),
       skills: Enum.map(Norn.Skills.list(s.config.skills), & &1.name),
       approval: s.approval && Map.delete(s.approval, :from),
-      active: s.run && Map.take(s.run, [:id, :prompt])
+      active: s.run && Map.take(s.run, [:id, :prompt, :tool])
     }
   end
 end

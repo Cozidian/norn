@@ -235,6 +235,12 @@ defmodule Norn.ProviderCLI do
   def error(:busy), do: "The session is working. Queue a follow-up or wait for this turn."
   def error(:stale_run), do: "This turn has already ended. Check the active prompt."
   def error(:idle), do: "There is no active turn."
+  def error(:job_limit), do: "Four jobs are active. Stop one with /jobs before starting another."
+  def error(:jobs_running), do: "Stop running jobs with /jobs before changing permissions."
+  def error(:job_finished), do: "This job has already ended."
+  def error(:unknown_job), do: "No such job in this session. Check /jobs."
+  def error(:job_unavailable), do: "Background jobs require Bash and Python 3 on a POSIX host."
+  def error(:tool_only), do: "This action runs without a model. There is no model turn to steer."
   def error(:unknown_item), do: "That message has already left the queue."
   def error(:queue_full), do: "The queue holds 16 messages. Use /queue to review them."
   def error(:queue_too_large), do: "Shorten the message or remove another item with /queue."
@@ -289,6 +295,7 @@ defmodule Norn.ProviderCLI do
   for code <- ~w(parent_read_only busy stale_run idle unknown_item queue_full queue_too_large
                  steering_in_flight steer_text_only superseded_by_steering stale_request
                  workspace_required invalid_attachments context_limit codex_login_required
+                 job_limit jobs_running job_finished unknown_job job_unavailable tool_only
                  codex_model_unavailable codex_usage_limit codex_turn_failed)a do
     def error(unquote(Atom.to_string(code))), do: error(unquote(code))
   end

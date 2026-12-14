@@ -144,6 +144,8 @@ The socket and embedded clients use the same [command handlers](lib/norn/runtime
 | subscribe | Snapshot followed by session events across multiple turns, including finished, queue and steered |
 | enqueue, steer | Prompt with optional files and skills for enqueue or an optional target run for steer |
 | queue, pause_queue, resume_queue, clear_queue, dequeue | Inspect or control pending turns. Pass item to dequeue. |
+| invoke | Supply a registered tool name and an arguments object. Returns a run ID. The usual policy and approval checks apply. |
+| start_job, jobs, job, stop_job | Request a command, list jobs, inspect one or stop one. Pass job for its ID and optionally wait_ms for a status read. |
 | permissions | Pass mode and optionally workspace. Returns the selected session ID. Changing directories starts a new conversation after the initial workspace grant. |
 | files | Workspace-relative choices for attachments |
 | memory, notes, remember, forget | Toggle recall with enabled, list notes, save scope/key/text or remove scope/key |
@@ -169,6 +171,34 @@ with socket.socket(socket.AF_UNIX) as client:
     for line in client.makefile():
         print(json.loads(line))
 ```
+
+## Background commands
+
+Type `/run mix test` in Agent or Isolated mode. Norn shows the exact command and execution environment. Type the displayed `allow REQUEST_ID` once to launch. A plain `y` declines. This shortcut uses a direct tool action, so starting it takes no model call. You can also ask a model to propose a job.
+
+Open `/jobs` to filter by command, status or ID. Select a job to follow its output. PgUp pauses following, `r` refreshes and `x` opens a stop confirmation. Esc returns to the list. Other turns can run while a job is active. Stop jobs before changing the session's grants. A separate session sharing the directory can see changed files, but only the owning session can read or stop its jobs.
+
+| Mode | Where a job runs |
+|---|---|
+| Agent | Host Bash in your workspace, with your OS permissions and access outside the workspace |
+| Isolated | A separate Podman container with the same writable directory and no external network, running /bin/sh |
+
+Background commands need Python 3 on a POSIX host. The [port adapter](priv/job.py) manages the OS process group. A [supervised Elixir worker](lib/norn/job.ex) owns the deadline, bounded output, cancellation and lifecycle of each job. The job can modify files concurrently with other actions. Use a separate workspace fork when needed. A program that leaves its process group may outlive a host job. Cancellation cannot undo writes.
+
+The default limit is five minutes with a maximum of 30 minutes. Each session holds four running jobs and 16 recent results. The worker keeps the latest 64 KiB of combined output. Logs can contain secrets. Command arguments, job metadata and explicitly requested tool results may enter the plaintext journal. Service jobs outlive disconnected clients. Closing the session or runtime ends them. Recovery keeps status summaries, marks unfinished jobs interrupted and never restarts them.
+
+~~~sh
+./norn job start "$id" 'mix test'
+./norn session info "$id"   # Review the approval and request ID.
+./norn allow "$id" REQUEST_ID
+./norn jobs "$id"
+./norn job show "$id" JOB_ID
+./norn job stop "$id" JOB_ID
+~~~
+
+From Elixir, subscribe before `Norn.invoke(id, "start_job", %{"command" => "mix test"})` or use `start_container_job` in Isolated mode. Resolve the normal approval with `Norn.decide/3`. A job event includes the job ID and status. Use `Norn.jobs/1`, `Norn.job/3` or `Norn.stop_job/2`. Waiting for a status update for up to 10,000 ms blocks only the caller. Models can use list_jobs, job_output and stop_job. Model requests to stop a job require approval.
+
+For any available tool, `./norn tool "$id" read_file '{"path":"README.md"}'` starts a single action and returns its run ID. Use `./norn watch "$id"` for the result. Direct actions follow session policy and are recorded separately from conversation messages. They can still have side effects.
 
 ## Share or isolate files
 

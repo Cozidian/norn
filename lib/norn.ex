@@ -209,6 +209,44 @@ defmodule Norn do
     do: call(id, {:prompt, text, :async, Keyword.validate!(opts, [:skills, :files])})
 
   @doc """
+  Start one tool action with the session's existing grants and approval rules.
+  No model runs. Attach first to receive the request and final result.
+  """
+  def invoke(id, name, args) when is_binary(name) and is_map(args),
+    do: call(id, {:invoke, name, args})
+
+  @doc "List running and recent background jobs belonging to this session."
+  def jobs(id), do: call(id, :jobs)
+
+  @doc "Read a job's status and bounded output. Optionally wait up to ten seconds."
+  def job(id, key, wait_ms \\ 0)
+      when is_binary(key) and is_integer(wait_ms) and wait_ms in 0..10_000 do
+    if wait_ms > 0 do
+      case call(id, {:job_pid, key}) do
+        pid when is_pid(pid) ->
+          ref = Process.monitor(pid)
+
+          receive do
+            {:DOWN, ^ref, _, _, _} -> :ok
+          after
+            wait_ms -> Process.demonitor(ref, [:flush])
+          end
+
+        _ ->
+          :ok
+      end
+    end
+
+    call(id, {:job, key})
+  end
+
+  @doc "Stop a session job. Cancelling a model turn does not stop independent jobs."
+  def stop_job(id, key) when is_binary(key), do: call(id, {:stop_job, key})
+
+  @doc false
+  def launch_job(id, run, args), do: call(id, {:launch_job, run, args})
+
+  @doc """
   Schedule a separate turn and return its run ID. Starts immediately when idle.
   Follow-ups run in order and pause on failure, cancellation or journal recovery.
   Attachment paths and skill names are validated again before dispatch.

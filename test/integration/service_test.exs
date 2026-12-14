@@ -349,4 +349,48 @@ defmodule Norn.ServiceTest do
     assert %{active: nil} = Norn.info(id)
     stop(root, task)
   end
+
+  test "a direct background action outlives its launching client without crossing sessions", %{
+    root: root
+  } do
+    task = start(root)
+    endpoint = {:socket, root}
+    workspace = Path.join(root, "notes")
+    File.mkdir!(workspace)
+    opts = %{provider: "test", model: "offline", mode: "agent", workspace: workspace}
+    {:ok, id} = Server.request(%{op: "new", options: opts}, root)
+    {:ok, peer} = Server.request(%{op: "branch", id: id}, root)
+    command = "printf ready; sleep 12"
+    args = %{"name" => "start_job", "arguments" => %{"command" => command}}
+    assert {:ok, run} = Norn.Client.command(endpoint, id, "invoke", args)
+
+    assert {:ok, %{active: %{id: ^run, tool: "start_job"}, approval: approval}, sub} =
+             Norn.Client.subscribe(endpoint, id)
+
+    key =
+      if approval do
+        approval.id
+      else
+        assert_receive {:norn, ^id, ^run, {:approval, key, "start_job", _}}, 1000
+        key
+      end
+
+    assert :ok = Norn.Client.command(endpoint, id, "allow", %{"request" => key})
+    assert_receive {:norn, ^id, ^run, {:job, %{id: job, status: "running"}}}, 1500
+    assert :ok = Norn.Client.unsubscribe(sub)
+    assert {:error, "unknown_job"} = Norn.Client.command(endpoint, peer, "job", %{"job" => job})
+
+    assert {:error, "invalid_request"} =
+             Norn.Client.command(endpoint, id, "job", %{"job" => job, "wait_ms" => 10_001})
+
+    assert {:ok, %{jobs: [%{id: ^job}], history: []}, sub} = Norn.Client.subscribe(endpoint, id)
+
+    assert {:ok, %{status: "running", output: "ready"}} =
+             Norn.Client.command(endpoint, id, "job", %{"job" => job, "wait_ms" => 500})
+
+    assert :ok = Norn.Client.command(endpoint, id, "stop_job", %{"job" => job})
+    assert_receive {:norn, ^id, ^run, {:job, %{id: ^job, status: "cancelled"}}}, 3000
+    assert :ok = Norn.Client.unsubscribe(sub)
+    stop(root, task)
+  end
 end

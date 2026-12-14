@@ -1,6 +1,10 @@
 defmodule Norn.Loop do
   @moduledoc false
 
+  def run(config, _history, {:tool, name, args}, emit) do
+    with {:ok, text} <- invoke(config, name, args, emit), do: {:ok, text, []}
+  end
+
   def run(config, history, prompt, emit) do
     {config, history} = Norn.Skills.prepare(config, history, prompt, emit)
     text = Norn.Turn.attach(config, prompt, emit)
@@ -146,7 +150,7 @@ defmodule Norn.Loop do
   defp valid_call?(%{name: name, arguments: args}), do: is_binary(name) and is_map(args)
   defp valid_call?(_), do: false
 
-  defp execute(config, %{name: name, arguments: args} = call, emit) do
+  defp invoke(config, name, args, emit) do
     result =
       with :ok <- Norn.Tool.validate(config.catalog, name, args),
            :allow <- emit.({:authorize, name, args}) do
@@ -159,9 +163,12 @@ defmodule Norn.Loop do
       end
 
     emit.({:tool_finished, name, result})
+    result
+  end
 
+  defp execute(config, %{name: name, arguments: args} = call, emit) do
     msg =
-      case result do
+      case invoke(config, name, args, emit) do
         {:ok, text} when is_binary(text) ->
           %{role: :tool, name: name, content: text}
 

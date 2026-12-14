@@ -1,6 +1,6 @@
 defmodule Norn.TUI.View do
   @moduledoc false
-  alias Norn.TUI.Input
+  alias Norn.TUI.{Input, Jobs}
 
   @styles %{
     brand: "1;36",
@@ -48,6 +48,8 @@ defmodule Norn.TUI.View do
         else: "  ·  @ to open here"
 
     brand = if s.endpoint == :local, do: "◈ NORN", else: "◈ NORN · service"
+    active = Enum.count(s.jobs, &Jobs.running?/1)
+    stats = if active == 0, do: stats, else: "#{active} running · /jobs  ·  #{stats}"
 
     top = [
       {:brand, split("#{brand}   #{model}", stats, w)},
@@ -59,6 +61,10 @@ defmodule Norn.TUI.View do
       cond do
         s.approval ->
           "Empty Enter denies   ·   Esc cancel   ·   PgUp review"
+
+        match?(%{kind: {:job, _}}, s.menu) ->
+          "Esc jobs   r refresh   PgUp/PgDn scroll" <>
+            if(s.menu.detail.status == "running", do: "   x stop", else: "")
 
         s.menu && match?({:models, _, _}, s.menu.kind) ->
           "↑↓ select   Enter choose   ← providers   Esc back   ^D quit"
@@ -119,6 +125,29 @@ defmodule Norn.TUI.View do
       end
 
     {top, Enum.reject([queue, status, {:dim, hint}], &is_nil/1)}
+  end
+
+  defp body(%{menu: %{kind: {:job, _}, detail: job}} = s, w, height) do
+    code = if is_integer(job.exit_code), do: " · exit #{job.exit_code}", else: ""
+    label = "Job #{job.status}#{code} · #{job.duration_ms} ms · #{job.bytes} bytes"
+    style = if job.status in ["failed", "interrupted", "timed_out"], do: :error, else: :brand
+    head = [{style, split(label, job.id, w)}, {:title, "$ " <> job.command}, {:dim, rule(w)}]
+
+    header =
+      if job.clipped, do: head ++ [{:warn, "Earlier output clipped · last 64 KiB"}], else: head
+
+    output =
+      case job[:output] do
+        nil -> "Only the job summary is available after recovery."
+        "" -> if Jobs.running?(job), do: "Waiting for output…", else: "No output"
+        text -> Input.clean(text)
+      end
+
+    room = max(0, height - length(header))
+    lines = wrap(output, w)
+    start = max(0, length(lines) - room - s.scroll)
+    body = for line <- Enum.slice(lines, start, room), do: {:normal, line}
+    pad(header ++ body, height)
   end
 
   defp body(%{menu: %{} = m} = s, w, height) do
@@ -282,6 +311,10 @@ defmodule Norn.TUI.View do
   defp editor(s, w, limit) do
     {prefix, left, right, hint} =
       cond do
+        match?(%{kind: {:job, _}}, s.menu) ->
+          live = Jobs.running?(s.menu.detail) && s.scroll == 0
+          {"· ", "", "", if(live, do: "Following output…", else: "Output snapshot")}
+
         s.menu ->
           {"⌕ ", s.menu.query, "", "Type to filter"}
 

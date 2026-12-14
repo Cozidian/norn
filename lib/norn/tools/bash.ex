@@ -16,8 +16,13 @@ defmodule Norn.Tools.Bash do
   def call("bash", args, env) when is_pid(env), do: Norn.Environment.execute(env, "bash", args)
   def call(_, _, _), do: {:error, :workspace_required}
 
+  def valid?(command) do
+    is_binary(command) and byte_size(command) in 1..16_384 and String.valid?(command) and
+      String.trim(command) != "" and not String.contains?(command, <<0>>)
+  end
+
   def execute(root, %{"command" => command}) do
-    with true <- byte_size(command) in 1..16_384 and not String.contains?(command, <<0>>),
+    with true <- valid?(command),
          timeout when is_binary(timeout) <- System.find_executable("timeout"),
          bash when is_binary(bash) <- System.find_executable("bash") do
       Norn.Tools.Host.run(timeout, bash, ["--noprofile", "--norc", "-c", command], root)

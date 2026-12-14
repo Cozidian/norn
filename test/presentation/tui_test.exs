@@ -177,7 +177,7 @@ defmodule Norn.TUITest do
   end
 
   test "command approvals require the exact ticket and edit previews strip controls" do
-    for name <- ["bash", "run_host_command"] do
+    for name <- ["bash", "start_job", "start_container_job", "run_host_command"] do
       assert Norn.Feedback.decision(name, "key", "y") == :deny
       assert Norn.Feedback.decision(name, "key", "allow another") == :deny
       assert Norn.Feedback.decision(name, "key", "allow key") == :allow
@@ -292,6 +292,33 @@ defmodule Norn.TUITest do
     assert s.draft == {"original draft", ""}
     s = keys(s, "\vsessions\r\e[B\r")
     assert s.draft == {"peer draft", ""}
+    State.key(s, :quit)
+  end
+
+  test "request, watch and stop a background command with no model turn", c do
+    s = State.init(c.config, nil) |> loaded() |> keys("\r/workspace #{c.tmp_dir}\ragent\r")
+    s = keys(s, "/run echo denied\r") |> until_event(& &1.approval)
+    assert render(s) =~ "HOST Bash"
+    assert render(s) =~ "allow "
+    s = keys(s, "y\r") |> until_event(&is_nil(&1.run))
+    assert Norn.jobs(s.id) == {:ok, []}
+    s = keys(s, "/run printf '\\033[2Jmarker'; sleep 8\r") |> until_event(& &1.approval)
+    {"start_job", ticket, _} = s.approval
+    s = keys(s, "allow #{ticket}\r") |> until_event(&is_nil(&1.run))
+    assert s.commands == 1
+    assert s.jobs |> hd() |> Map.fetch!(:status) == "running"
+    assert render(s) =~ "1 running"
+    assert Norn.info(s.id).history == []
+    s = keys(s, "/jobs\r\r")
+    assert {:job, id} = s.menu.kind
+    assert {:ok, %{output: "\e[2Jmarker"}} = Norn.job(s.id, id, 300)
+    s = Norn.TUI.Jobs.refresh(s)
+    assert render(s) =~ "[2Jmarker"
+    refute render(s) =~ "\e[2J"
+    s = keys(s, "xstop\r") |> until_event(fn s -> hd(s.jobs).status == "cancelled" end)
+    assert render(s) =~ "Job cancelled"
+    s = State.key(s, :escape)
+    assert s.menu.kind == :jobs
     State.key(s, :quit)
   end
 end

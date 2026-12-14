@@ -1,7 +1,7 @@
 defmodule Norn.TUI.State do
   @moduledoc false
   alias Norn.{Client, ProviderCLI, Providers}
-  alias Norn.TUI.{Input, Menu}
+  alias Norn.TUI.{Input, Jobs, Menu}
 
   defstruct config: nil,
             resume: nil,
@@ -25,6 +25,8 @@ defmodule Norn.TUI.State do
             context: [],
             menu: nil,
             job: nil,
+            jobs: [],
+            action: nil,
             log: [],
             scroll: 0,
             notice: nil,
@@ -128,12 +130,16 @@ defmodule Norn.TUI.State do
   def event(%{subscription: %{ref: ref}} = s, {:DOWN, ref, _, _, _}), do: disconnected(s)
 
   def event(%{id: id} = s, {:norn, id, _, {:queue, queue}}), do: %{s | queue: queue}
+  def event(%{id: id} = s, {:norn, id, _, {:job, job}}), do: Jobs.event(s, job)
+
+  def event(%{id: id} = s, {:norn, id, run, {:action_started, name}}),
+    do: %{s | run: run, action: name, commands: 0, partial: "", notice: nil}
 
   def event(%{id: id} = s, {:norn, id, run, {:started, prompt}}) do
     if run == s.run do
       s
     else
-      log(%{s | run: run, commands: 0, partial: "", notice: nil}, :user, prompt)
+      log(%{s | run: run, action: nil, commands: 0, partial: "", notice: nil}, :user, prompt)
     end
   end
 
@@ -147,6 +153,7 @@ defmodule Norn.TUI.State do
       s
       | run: nil,
         subscription: nil,
+        action: nil,
         approval: nil,
         decision: {"", ""},
         partial: "",
@@ -222,6 +229,7 @@ defmodule Norn.TUI.State do
         origin: info.origin,
         commands: info.command_count,
         queue: info.queue,
+        jobs: info.jobs,
         selection: info.selection,
         resume: nil,
         config: [mode: info.mode, memory: info.memory, persistent: info.persistent],
@@ -255,13 +263,16 @@ defmodule Norn.TUI.State do
         partial: "",
         decision: {"", ""},
         approval: nil,
+        action: nil,
         run: nil
     }
 
     s =
-      if info.active,
-        do: log(%{s | run: info.active.id}, :user, info.active.prompt),
-        else: s
+      case info.active do
+        nil -> s
+        %{tool: name, id: run} when is_binary(name) -> %{s | action: name, run: run}
+        active -> log(%{s | run: active.id}, :user, active.prompt)
+      end
 
     if a = info.approval, do: progress(s, {:approval, a.id, a.name, a.arguments}), else: s
   end
@@ -325,6 +336,7 @@ defmodule Norn.TUI.State do
     case String.trim(text(s)) do
       "" -> s
       "/steer " <> prompt -> steer(s, prompt)
+      "/run " <> cmd when not is_nil(s.id) -> Jobs.run(s, cmd)
       "/" <> cmd -> command(%{s | draft: {"", ""}}, cmd)
       _ when is_nil(s.id) -> show(s, Menu.providers())
       _ when is_nil(s.subscription) -> fail(s, "Reconnect with /sessions before sending.")
@@ -356,9 +368,11 @@ defmodule Norn.TUI.State do
     end
   end
 
+  defp menu_key(s, %{kind: {:job, id}}, key), do: Jobs.key(s, id, key)
+
   defp menu_key(s, menu, key) when key in [:escape, :interrupt] do
     if s.job, do: Task.shutdown(s.job, :brutal_kill)
-    s = %{s | job: nil, menu: nil}
+    s = %{s | job: nil, menu: nil, scroll: 0}
     if match?({:models, _, _}, menu.kind) and is_nil(s.id), do: show(s, Menu.providers()), else: s
   end
 
@@ -381,6 +395,8 @@ defmodule Norn.TUI.State do
        when cmd in [
               "new",
               "switch",
+              "run",
+              "jobs",
               "steer",
               "queue",
               "fork",
@@ -417,6 +433,9 @@ defmodule Norn.TUI.State do
 
   defp choose(s, :commands, label), do: command(s, label)
   defp choose(s, :sessions, id), do: switch(s, {:ok, id})
+  defp choose(s, :jobs, id), do: Jobs.open(s, id)
+  defp choose(s, {:stop_job, id}, "Keep"), do: Jobs.open(s, id)
+  defp choose(s, {:stop_job, id}, "Stop"), do: Jobs.stop(s, id)
 
   defp choose(s, :queue, action) when action in ["Pause", "Resume", "Clear all"],
     do:
@@ -543,6 +562,7 @@ defmodule Norn.TUI.State do
     PgUp/PgDn  scroll    Esc  close picker or stop run    Ctrl-D  exit
     While running, Enter queues a follow-up and Tab steers with plain text.
     /queue  edit, pause or resume pending messages    /cancel  stop this turn
+    /run COMMAND  request a background job    /jobs  inspect and stop jobs
     Select a skill or file again to remove it. /clear removes all selections.
     /workspace DIR   /permissions   /tools   /memory
     /fork DIR   /environments   /diff   /merge CHILD_ID PATH
@@ -558,6 +578,12 @@ defmodule Norn.TUI.State do
   end
 
   defp command(%{id: nil} = s, _), do: show(s, Menu.providers())
+
+  defp command(s, "run"),
+    do: %{s | draft: {"/run ", ""}, notice: "Background job · review before launch"}
+
+  defp command(s, "jobs"), do: Jobs.list(s)
+  defp command(s, "jobs " <> id), do: Jobs.open(s, id)
   defp command(s, "cancel"), do: if(s.run, do: key(s, :escape), else: fail(s, "No active turn."))
   defp command(s, "steer"), do: %{s | draft: {"/steer ", ""}}
 
@@ -633,12 +659,14 @@ defmodule Norn.TUI.State do
   defp command(s, _), do: %{s | notice: "Unknown command. Press / for commands."}
 
   defp show_tools(s) do
+    grouped = Enum.group_by(s.grants, fn {_, policy} -> to_string(policy) end, &elem(&1, 0))
+
     names =
-      s.grants
-      |> Enum.sort()
-      |> Enum.map_join("\n", fn {name, policy} ->
-        String.pad_trailing(name, 24) <> to_string(policy)
-      end)
+      for {key, label} <- [{"allow", "Allowed"}, {"ask", "Ask every time"}, {"deny", "Denied"}],
+          tools = grouped[key] do
+        label <> "  ·  " <> Enum.join(Enum.sort(tools), "   ")
+      end
+      |> Enum.join("\n")
 
     extra =
       if s.skills.entries != %{} and s.config[:mode] != "chat",
@@ -904,6 +932,16 @@ defmodule Norn.TUI.State do
 
   defp progress(s, {:tool_finished, name, {:error, reason}}),
     do: log(s, :error, "#{name} · #{ProviderCLI.error(reason)}")
+
+  defp progress(%{action: name} = s, {:finished, result}) when is_binary(name) do
+    s = %{s | run: nil, action: nil, approval: nil, partial: "", decision: {"", ""}}
+
+    case result do
+      {:ok, _} when name in ["start_job", "start_container_job"] -> s
+      {:ok, text} -> log(s, :event, Norn.Feedback.clip(text))
+      {:error, reason} -> fail(s, reason)
+    end
+  end
 
   defp progress(s, {:finished, result}) do
     s = %{s | run: nil, approval: nil, partial: "", decision: {"", ""}, notice: nil}

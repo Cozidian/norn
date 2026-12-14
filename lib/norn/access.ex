@@ -2,7 +2,7 @@ defmodule Norn.Access do
   @moduledoc "Build session grants from the selected mode. Never soften an explicit denial."
   alias Norn.Tools
   @modes ~w(chat read agent isolated)
-  @always_ask ~w(bash run_host_command memory_write memory_forget create_environment)
+  @always_ask ~w(bash run_host_command start_job start_container_job stop_job memory_write memory_forget create_environment)
   @writes ~w(create_file apply_patch replace_text create_document copy_skill_asset)
 
   def permissions(config) do
@@ -30,6 +30,17 @@ defmodule Norn.Access do
       Enum.all?(["create_file", "apply_patch"], fn name ->
         match?({Tools.Write, _}, config.catalog[name]) and action(config, name) != :deny
       end)
+  end
+
+  def job?(config, "start_job") do
+    match?({Tools.Bash, _}, config.catalog["bash"]) and
+      match?({Tools.Jobs, _}, config.catalog["start_job"]) and action(config, "start_job") == :ask
+  end
+
+  def job?(config, "start_container_job") do
+    match?({Tools.Shell, _}, config.catalog["run_command"]) and
+      match?({{Tools.Jobs, :podman}, _}, config.catalog["start_container_job"]) and
+      action(config, "start_container_job") == :ask
   end
 
   # Derive follow-up sessions from effective grants, never a cached client
@@ -94,6 +105,12 @@ defmodule Norn.Access do
       config.mode == "read" and name in ["memory_write", "memory_forget"] ->
         :deny
 
+      name == "start_job" and action(config, "bash") == :deny ->
+        :deny
+
+      name == "start_container_job" and action(config, "run_command") == :deny ->
+        :deny
+
       name == "copy_skill_asset" ->
         checks = [selected, action(config, "create_file"), action(config, "read_skill_resource")]
 
@@ -146,11 +163,18 @@ defmodule Norn.Access do
               [Tools.Read, Tools.Code] ++ Enum.filter(base, &(&1 == Tools.Documents))
 
             "agent" ->
-              [Tools.Read, Tools.Code, Tools.Write, Tools.Bash, Tools.Family] ++
+              [Tools.Read, Tools.Code, Tools.Write, Tools.Bash, Tools.Jobs, Tools.Family] ++
                 Enum.reject(base, &(&1 == Tools.Shell))
 
             "isolated" ->
-              [Tools.Read, Tools.Code, Tools.Write, Tools.Shell, Tools.Family]
+              [
+                Tools.Read,
+                Tools.Code,
+                Tools.Write,
+                Tools.Shell,
+                {Tools.Jobs, :podman},
+                Tools.Family
+              ]
           end
 
         memory = memory == true and mode != "chat"
@@ -162,7 +186,7 @@ defmodule Norn.Access do
   def fork_catalog(catalog, backend) do
     catalog =
       Map.drop(catalog, ["run_host_command", "bash"])
-      |> Map.reject(fn {_, {tool, _}} -> match?({Norn.MCP, _}, tool) end)
+      |> Map.reject(fn {_, {tool, _}} -> match?({Norn.MCP, _}, tool) or tool == Tools.Jobs end)
 
     if backend == :podman do
       Map.reject(catalog, fn {_, {tool, _}} ->
@@ -170,6 +194,7 @@ defmodule Norn.Access do
       end)
     else
       Map.delete(catalog, "run_command")
+      |> Map.reject(fn {_, {tool, _}} -> tool == {Tools.Jobs, :podman} end)
     end
   end
 end

@@ -9,6 +9,7 @@ defmodule Norn.Application do
       {DynamicSupervisor, name: Norn.Environments, strategy: :one_for_one},
       {Task.Supervisor, name: Norn.Runs},
       {Task.Supervisor, name: Norn.Clients},
+      {DynamicSupervisor, name: Norn.Jobs, strategy: :one_for_one},
       {DynamicSupervisor, name: Norn.Sessions, strategy: :one_for_one}
     ]
 

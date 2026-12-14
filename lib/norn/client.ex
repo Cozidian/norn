@@ -178,6 +178,8 @@ defmodule Norn.Client do
 
   defp decode_event(%{"type" => "delta"} = e), do: {:delta, e["delta"]}
   defp decode_event(%{"type" => "started"} = e), do: {:started, e["prompt"]}
+  defp decode_event(%{"type" => "action_started"} = e), do: {:action_started, e["name"]}
+  defp decode_event(%{"type" => "job"} = e), do: {:job, decode("job", e["job"])}
   defp decode_event(%{"type" => "queue"} = e), do: {:queue, decode("queue", e["queue"])}
   defp decode_event(%{"type" => "steered"} = e), do: {:steered, e["item"], e["prompt"]}
   defp decode_event(%{"type" => "finished", "ok" => true} = e), do: {:finished, {:ok, e["text"]}}
@@ -235,7 +237,8 @@ defmodule Norn.Client do
       environment: fields(data["environment"], [:root, :backend]),
       selection: fields(data["selection"], [:provider, :model, :kind]),
       history: history,
-      active: fields(data["active"], [:id, :prompt]),
+      active: fields(data["active"], [:id, :prompt, :tool]),
+      jobs: decode("jobs", data["jobs"] || []),
       queue: decode("queue", data["queue"]),
       approval: fields(data["approval"], [:id, :name, :arguments]),
       skill_index: %{entries: entries, pinned: index["pinned"], automatic: index["automatic"]},
@@ -261,6 +264,15 @@ defmodule Norn.Client do
   end
 
   defp decode("notes", rows), do: Enum.map(rows, &fields(&1, [:key, :scope, :text]))
+
+  defp decode("job", job),
+    do:
+      fields(
+        job,
+        ~w(id run command status backend started_at timeout_ms duration_ms bytes clipped exit_code output)a
+      )
+
+  defp decode("jobs", jobs), do: Enum.map(jobs, &decode("job", &1))
   defp decode("children", rows), do: Enum.map(rows, &fields(&1, [:name, :id, :backend, :status]))
   defp decode("sessions", rows), do: Enum.map(rows, &fields(&1, [:id, :provider, :model, :turns]))
   defp decode("diff", rows), do: Enum.map(rows, &fields(&1, [:path, :state, :preview]))

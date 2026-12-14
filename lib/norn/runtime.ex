@@ -97,6 +97,27 @@ defmodule Norn.Runtime do
   def command(id, "cancel", q), do: Norn.cancel(id, q["run"])
   def command(id, "close", _), do: Norn.close(id)
 
+  def command(id, "invoke", %{"name" => name, "arguments" => args})
+      when is_binary(name) and is_map(args), do: Norn.invoke(id, name, args)
+
+  def command(id, "jobs", _), do: Norn.jobs(id)
+
+  def command(id, "start_job", %{"command" => cmd}) when is_binary(cmd) do
+    with %{tools: tools} <- Norn.info(id) do
+      name = if "start_container_job" in tools, do: "start_container_job", else: "start_job"
+      Norn.invoke(id, name, %{"command" => cmd})
+    end
+  end
+
+  def command(id, "job", %{"job" => job} = q) when is_binary(job) do
+    case Map.get(q, "wait_ms", 0) do
+      n when is_integer(n) and n in 0..10_000 -> Norn.job(id, job, n)
+      _ -> {:error, :invalid_request}
+    end
+  end
+
+  def command(id, "stop_job", %{"job" => job}) when is_binary(job), do: Norn.stop_job(id, job)
+
   def command(id, "queue", _) do
     with %{} = queue <- Norn.queue(id), do: {:ok, queue}
   end

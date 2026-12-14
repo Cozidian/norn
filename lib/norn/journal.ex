@@ -148,6 +148,7 @@ defmodule Norn.Journal do
         header: header,
         history: Norn.Checkpoint.messages(header["messages"]),
         queue: Norn.Inbox.new(),
+        jobs: [],
         usage: Norn.Usage.new(),
         pending: nil,
         last: nil
@@ -173,7 +174,14 @@ defmodule Norn.Journal do
     do: %{s | queue: Norn.Inbox.drop(s.queue, id)}
 
   defp apply_event(%{"type" => "started", "prompt" => prompt} = e, s),
-    do: %{s | pending: %{prompt: prompt, actions: []}, queue: Norn.Inbox.drop(s.queue, e["run"])}
+    do: %{
+      s
+      | pending: %{prompt: prompt, tool: e["tool"], actions: []},
+        queue: Norn.Inbox.drop(s.queue, e["run"])
+    }
+
+  defp apply_event(%{"type" => t, "job" => job}, s) when t in ["job_started", "job_finished"],
+    do: %{s | jobs: Norn.JobSet.restore(s.jobs, job)}
 
   defp apply_event(%{"type" => t} = e, s) when t in ["tool_started", "tool_finished"] do
     update_in(s.pending.actions, &[Map.drop(e, ["at", "run"]) | &1])
@@ -191,7 +199,13 @@ defmodule Norn.Journal do
 
   defp apply_event(%{"type" => "finished", "messages" => messages} = e, s) do
     delta = Norn.Checkpoint.messages(messages)
-    last = if e["ok"], do: {:ok, List.last(delta).content}, else: {:error, e["error"]}
+
+    last =
+      cond do
+        !e["ok"] -> {:error, e["error"]}
+        delta == [] -> {:ok, get_in(s.pending.actions, [Access.at(0), "output"]) || ""}
+        true -> {:ok, List.last(delta).content}
+      end
 
     %{
       s
@@ -204,6 +218,7 @@ defmodule Norn.Journal do
 
   defp apply_event(_, s), do: s
 
+  def interrupted(%{tool: tool}) when is_binary(tool), do: []
   def interrupted(%{actions: []}), do: []
 
   def interrupted(run) do

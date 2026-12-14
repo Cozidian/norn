@@ -136,6 +136,35 @@ try:
     assert saved["history"][-1]["content"] == "Norn"
     assert saved["active"] is None
     cli("session", "close", sid)
+
+    # No provider request is necessary to approve and inspect a background job.
+    sid = cli("session", "new", "--provider", "codex", "--model", "model-b",
+              "--workspace", sys.argv[1], "--mode", "agent")
+    cli("job", "start", sid, "printf 'offline job'; sleep 25")
+    pending = b""
+    proc = subprocess.Popen(["./norn", "tui", "--session", sid],
+                            stdin=slave, stdout=slave, stderr=slave)
+    expect("HOST Bash")
+    expect("Approval required")
+    ticket = json.loads(cli("session", "info", sid))["approval"]["id"]
+    send(f"allow {ticket}\r")
+    expect("Job running")
+    send("/jobs\r")
+    expect("Background jobs")
+    send("\r")
+    expect("Following output")
+    jobs = json.loads(cli("jobs", sid))
+    assert len(jobs) == 1
+    job = jobs[0]["id"]
+    assert json.loads(cli("job", "show", sid, job))["output"] == "offline job"
+    send("xstop\r")
+    expect("Job cancelled")
+    send("\x04")
+    expect("\x1b[?1049l")
+    assert proc.wait(timeout=5) == 0
+    assert original == termios.tcgetattr(slave)
+    assert json.loads(cli("session", "info", sid))["history"] == []
+    cli("session", "close", sid)
 finally:
     if proc.poll() is None:
         proc.kill()

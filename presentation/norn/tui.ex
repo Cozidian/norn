@@ -68,7 +68,14 @@ defmodule Norn.TUI do
         changed = display.size != size
         display = %{display | size: size, tick: display.tick + 1}
         display = if changed, do: %{display | previous: []}, else: display
-        display = if dirty || changed || s.run || s.job, do: draw(s, display), else: display
+        refreshed = if rem(display.tick, 8) == 0, do: Norn.TUI.Jobs.refresh(s), else: s
+
+        display =
+          if dirty || changed || s.run || s.job || refreshed != s,
+            do: draw(refreshed, display),
+            else: display
+
+        s = refreshed
         loop(s, display, buffer, timer, false)
 
       {:input, bytes} ->

@@ -101,6 +101,8 @@ To try an installed game skill, choose Directory and enter a path such as `~/Gam
 | Enter during a run | Queue a new turn with its own files and skills |
 | Tab during a run | Send a text correction to the active turn |
 | `/queue` | Review, edit, remove, pause or resume pending messages |
+| `/run mix test` | Review a background command in Agent or Isolated mode, without a model call |
+| `/jobs` | Follow a job's output, see its exit code or stop it |
 | `/model` or Ctrl-P | Pick a model from the current provider |
 | `/provider` | Choose a provider and model for a new conversation |
 | `/workspace DIR` | Choose permissions for a directory, creating its last component if needed |

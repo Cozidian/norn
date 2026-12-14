@@ -16,6 +16,8 @@ defmodule Norn.CLI do
   norn ask --session ID [--skill NAME] [--file PATH] [PROMPT] | submit --session ID [PROMPT]
   norn enqueue --session ID [PROMPT] | steer --session ID [--run-id RUN] [TEXT]
   norn queue ID [pause|resume|clear|remove ITEM]
+  norn jobs ID | job start ID 'COMMAND' | job show ID JOB | job stop ID JOB
+  norn tool ID NAME JSON
   norn watch ID | cancel ID | allow ID REQUEST | deny ID REQUEST
   norn logs ID [--follow] | stats ID | history [ID] | tools [--mcp SERVER.json]
   norn team PLAN.json
@@ -114,6 +116,20 @@ defmodule Norn.CLI do
   end
 
   def run(["sessions"]), do: remote(%{op: "list"})
+  def run(["jobs", id]), do: remote(%{op: "jobs", id: id})
+  def run(["job", "show", id, key]), do: remote(%{op: "job", id: id, job: key})
+  def run(["job", "stop", id, key]), do: remote(%{op: "stop_job", id: id, job: key})
+
+  def run(["job", "start", id, command]),
+    do: remote(%{op: "start_job", id: id, command: command})
+
+  def run(["tool", id, name, json]) do
+    case JSON.decode(json) do
+      {:ok, %{} = args} -> remote(%{op: "invoke", id: id, name: name, arguments: args})
+      _ -> {:error, :invalid_arguments}
+    end
+  end
+
   def run(["queue", id]), do: remote(%{op: "queue", id: id})
 
   def run(["queue", id, action]) when action in ["pause", "resume", "clear"],
