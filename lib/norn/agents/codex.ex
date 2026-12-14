@@ -147,7 +147,7 @@ defmodule Norn.Agents.Codex do
           result =
             RPC.request(c, "turn/start", %{
               threadId: id,
-              input: [%{type: "text", text: prompt(messages)}]
+              input: [%{type: "text", text: prompt(messages)}] ++ images(List.last(messages))
             })
 
           turn_id = result["turn"]["id"]
@@ -168,6 +168,9 @@ defmodule Norn.Agents.Codex do
       end
     end)
   end
+
+  defp images(%{image: url}), do: [%{type: "image", url: url}]
+  defp images(_), do: []
 
   defp instructions(messages) do
     system = for %{role: :system, content: text} <- messages, into: "", do: text <> "\n"
@@ -191,6 +194,14 @@ defmodule Norn.Agents.Codex do
 
   defp watch(c, %{thread: thread, turn: turn} = state) do
     case RPC.read(c) do
+      %{
+        "method" => "item/agentMessage/delta",
+        "params" => %{"threadId" => ^thread, "turnId" => ^turn, "delta" => delta}
+      }
+      when is_binary(delta) ->
+        state.emit.({:delta, delta})
+        watch(c, state)
+
       %{
         "method" => "item/tool/call",
         "id" => id,

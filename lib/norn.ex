@@ -16,10 +16,30 @@ defmodule Norn do
 
   @doc """
   Start a supervised conversation. Provide a model module or {module, options}.
-  Optional keys are :environment, :tools, :system and :max_steps (default 12).
+  Options include :environment, :tools, :system, :policy, :name, :stream,
+  :store (a private directory), :context_bytes, :max_tokens, :max_cost,
+  :timeout (milliseconds), :image (data URL) and :max_steps (default 12).
   """
+  @session_keys [
+    :environment,
+    :provider,
+    :model,
+    :system,
+    :tools,
+    :max_steps,
+    :store,
+    :name,
+    :policy,
+    :context_bytes,
+    :max_tokens,
+    :max_cost,
+    :timeout,
+    :image,
+    :stream,
+    :managed_environment
+  ]
   def session(opts) do
-    opts = Keyword.validate!(opts, [:environment, :provider, :model, :system, :tools, :max_steps])
+    opts = Keyword.validate!(opts, @session_keys)
 
     history =
       case Keyword.get(opts, :system) do
@@ -41,23 +61,126 @@ defmodule Norn do
 
   @doc "Open a saved conversation with a fresh model, environment and tool grants."
   def resume(path, opts) do
-    opts = Keyword.validate!(opts, [:environment, :provider, :model, :tools, :max_steps])
+    opts = Keyword.validate!(opts, @session_keys -- [:system])
     with {:ok, history} <- Norn.Checkpoint.load(path), do: open_session(opts, history)
   end
 
-  defp open_session(opts, history) do
+  @doc "Reopen an existing private journal by ID. Grants must be supplied afresh."
+  def recover(id, opts) do
+    opts = Keyword.validate!(opts, @session_keys -- [:system])
+    store = Keyword.get(opts, :store, Norn.Journal.store())
+
+    with {:ok, state} <- Norn.Journal.restore(store, id) do
+      h = state.header
+      limits = h["limits"] || %{}
+
+      defaults = [
+        stream: h["stream"],
+        provider: h["provider"],
+        model: h["model"],
+        name: h["name"],
+        store: store,
+        max_tokens: limits["tokens"],
+        max_cost: limits["cost"],
+        context_bytes: limits["context"],
+        timeout: limits["timeout"],
+        max_steps: limits["steps"] || 12
+      ]
+
+      opts = Keyword.merge(defaults, opts)
+      opts = if is_binary(opts[:model]), do: opts, else: Keyword.delete(opts, :provider)
+      open_session(opts, state.history, {id, state})
+    end
+  end
+
+  @doc "Branch at a completed turn, keeping the current environment and grants."
+  def branch(id, opts \\ []) do
+    opts = Keyword.validate!(opts, [:turn, :name, :context])
+
+    with {:ok, config, history} <- call(id, :branch),
+         {:ok, messages} <- branch_history(history, opts) do
+      start(%{config | parent: id, name: opts[:name], image: nil}, messages)
+    end
+  end
+
+  defp branch_history(history, opts) do
+    count = Enum.count(history, &(&1.role == :user))
+    n = if opts[:context] == :empty, do: 0, else: Keyword.get(opts, :turn, count)
+
+    if is_integer(n) and n >= 0 and n <= count do
+      {messages, _} =
+        Enum.reduce_while(history, {[], n}, fn
+          %{role: :user}, {_, 0} = state -> {:halt, state}
+          m, {acc, left} -> {:cont, {[m | acc], if(m.role == :user, do: left - 1, else: left)}}
+        end)
+
+      {:ok, Enum.reverse(messages)}
+    else
+      {:error, :invalid_turn}
+    end
+  end
+
+  @doc "Resolve one pending approval. Requests are unique and expire with the run."
+  def decide(id, request, decision) when decision in [:allow, :deny],
+    do: call(id, {:decision, request, decision})
+
+  defp open_session(opts, history, recovery \\ nil) do
     env = Keyword.get(opts, :environment)
     steps = Keyword.get(opts, :max_steps, 12)
 
-    with {:ok, model} <- resolve_model(opts[:provider], opts[:model]),
+    limits = %{
+      context: Keyword.get(opts, :context_bytes, 196_608),
+      tokens: opts[:max_tokens],
+      cost: opts[:max_cost],
+      timeout: Keyword.get(opts, :timeout, 360_000),
+      steps: steps
+    }
+
+    policy = Keyword.get(opts, :policy, %{})
+
+    with :ok <- validate_limits(limits, policy),
+         {:ok, model} <- resolve_model(opts[:provider], opts[:model]),
          true <- is_integer(steps) and steps > 0,
          :ok <- check_environment(env),
          {:ok, catalog} <- Tool.catalog(Keyword.get(opts, :tools, [])) do
-      start(%{model: model, environment: env, catalog: catalog, max_steps: steps}, history)
+      config = %{
+        model: model,
+        environment: env,
+        catalog: catalog,
+        max_steps: steps,
+        limits: limits,
+        policy: policy,
+        name: opts[:name],
+        store: opts[:store],
+        parent: nil,
+        stream: opts[:stream],
+        managed_environment: opts[:managed_environment],
+        image: opts[:image]
+      }
+
+      start(config, history, recovery)
     else
       false -> {:error, :invalid_max_steps}
       error -> error
     end
+  end
+
+  defp validate_limits(limits, policy) do
+    cond do
+      !valid_limits?(limits) ->
+        {:error, :invalid_budget_or_timeout}
+
+      !is_map(policy) or !Enum.all?(Map.values(policy), &(&1 in [:allow, :deny, :ask])) ->
+        {:error, :invalid_policy}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp valid_limits?(l) do
+    Enum.all?([l.tokens, l.context, l.timeout], &(is_nil(&1) or (is_integer(&1) and &1 > 0))) and
+      (is_nil(l.cost) or (is_number(l.cost) and l.cost > 0))
   end
 
   defp resolve_model(nil, nil), do: {:error, :missing_model}
@@ -101,10 +224,12 @@ defmodule Norn do
     with true <- context in [:inherit, :empty],
          {:ok, config, history, backend} <- call(id, {:fork, into}),
          {:ok, env} <- environment(into, backend: Keyword.get(opts, :backend, backend)) do
+      :ok = Environment.track(env, config.environment)
+
       messages =
         if context == :inherit, do: history, else: Enum.filter(history, &(&1.role == :system))
 
-      case start(%{config | environment: env}, messages) do
+      case start(%{config | environment: env, parent: id, name: nil, image: nil}, messages) do
         {:error, _} = error ->
           close_environment(env)
           error
@@ -115,6 +240,21 @@ defmodule Norn do
     else
       false -> {:error, :invalid_context}
       error -> error
+    end
+  end
+
+  @doc "Preview file changes in a live workspace fork."
+  def diff(id), do: changes(id, :all)
+
+  @doc "Fast-forward explicitly selected changed text files in a live fork."
+  def merge(id, paths) when is_list(paths), do: changes(id, paths)
+
+  defp changes(id, paths) do
+    case info(id) do
+      %{environment: nil} -> {:error, :no_environment}
+      %{environment: pid, active: nil} -> Environment.changes(pid, paths)
+      %{active: _} -> {:error, :busy}
+      err -> err
     end
   end
 
@@ -138,10 +278,10 @@ defmodule Norn do
 
   defp check_environment(_), do: {:error, :invalid_environment}
 
-  defp start(config, history) do
-    id = Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
+  defp start(config, history, recovery \\ nil) do
+    {id, state} = recovery || {Norn.Journal.id(), nil}
 
-    case DynamicSupervisor.start_child(Norn.Sessions, {Session, {id, config, history}}) do
+    case DynamicSupervisor.start_child(Norn.Sessions, {Session, {id, config, history, state}}) do
       {:ok, _} -> {:ok, id}
       error -> error
     end

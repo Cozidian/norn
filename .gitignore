@@ -27,3 +27,6 @@ norn-*.tar
 .env
 .env.*
 *.norn.json
+
+# Built CLI
+/norn

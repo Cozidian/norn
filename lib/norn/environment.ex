@@ -27,6 +27,10 @@ defmodule Norn.Environment do
     do: GenServer.call(pid, {:execute, operation, args}, :infinity)
 
   def snapshot(pid, path), do: GenServer.call(pid, {:snapshot, Path.expand(path)}, :infinity)
+  def track(pid, parent), do: GenServer.call(pid, {:track, parent}, :infinity)
+  def changes(pid, paths), do: GenServer.call(pid, {:changes, paths}, :infinity)
+  @doc false
+  def lease(pid), do: GenServer.call(pid, :lease, :infinity)
   def close(pid), do: GenServer.stop(pid)
 
   @impl true
@@ -34,16 +38,57 @@ defmodule Norn.Environment do
     result = if backend == :podman, do: Podman.open(root), else: {:ok, nil}
 
     case result do
-      {:ok, port} -> {:ok, %{root: root, backend: backend, port: port}}
+      {:ok, port} -> {:ok, %{root: root, backend: backend, port: port, leases: MapSet.new()}}
       {:error, reason} -> {:stop, reason}
     end
   end
 
   @impl true
+  def handle_call(:lease, {pid, _}, s) do
+    {:reply, :ok, %{s | leases: MapSet.put(s.leases, Process.monitor(pid))}}
+  end
+
   def handle_call(:info, _from, state), do: {:reply, Map.take(state, [:root, :backend]), state}
+
+  def handle_call({:track, parent}, _, s) do
+    {:reply, :ok, Map.put(s, :fork, {parent, Norn.Changes.baseline(s.root)})}
+  end
+
+  def handle_call({:changes, paths}, _, %{fork: {parent, base}} = s) do
+    result =
+      try do
+        GenServer.call(parent, {:compare, s.root, base, paths}, :infinity)
+      catch
+        :exit, _ -> {:error, :parent_closed}
+      end
+
+    case result do
+      {:ok, updated} when is_list(paths) ->
+        refreshed = Norn.Changes.refresh(base, s.root, updated)
+        {:reply, result, %{s | fork: {parent, refreshed}}}
+
+      _ ->
+        {:reply, result, s}
+    end
+  end
+
+  def handle_call({:changes, _}, _, s), do: {:reply, {:error, :not_forked}, s}
+
+  def handle_call({:compare, child, base, paths}, _, s),
+    do: {:reply, Norn.Changes.compare(s.root, child, base, paths), s}
 
   def handle_call({:snapshot, destination}, _from, state) do
     {:reply, copy_workspace(state.root, destination), state}
+  end
+
+  def handle_call({:execute, op, args}, _, s)
+      when op in ["read_document", "verify_artifact", "create_document"] do
+    result =
+      if s.backend == :local,
+        do: Norn.Tools.Documents.execute(s.root, op, args),
+        else: {:error, :local_documents_only}
+
+    {:reply, result, s}
   end
 
   def handle_call({:execute, operation, args}, _from, state) do
@@ -61,6 +106,16 @@ defmodule Norn.Environment do
 
   @impl true
   def handle_info({port, {:exit_status, _}}, %{port: port} = state), do: {:stop, :normal, state}
+
+  def handle_info({:DOWN, ref, :process, _, _}, s) do
+    leases = MapSet.delete(s.leases, ref)
+
+    if MapSet.member?(s.leases, ref) and MapSet.size(leases) == 0,
+      do: {:stop, :normal, s},
+      else: {:noreply, %{s | leases: leases}}
+  end
+
+  def handle_info(_, s), do: {:noreply, s}
 
   @impl true
   def terminate(_reason, %{port: port}) when is_port(port), do: Podman.close(port)

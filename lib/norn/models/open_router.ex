@@ -24,6 +24,13 @@ defmodule Norn.Models.OpenRouter do
     Cloud.post("openrouter", "/chat/completions", Cloud.tools(body, tools), opts, &parse/1)
   end
 
+  defp encode(%{role: :user, image: url, content: text}) do
+    %{
+      role: :user,
+      content: [%{type: "text", text: text}, %{type: "image_url", image_url: %{url: url}}]
+    }
+  end
+
   defp encode(%{replay: message}), do: message
 
   defp encode(%{role: :assistant, calls: calls}) do

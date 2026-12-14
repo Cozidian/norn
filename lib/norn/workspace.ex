@@ -23,6 +23,15 @@ defmodule Norn.Workspace do
     end
   end
 
+  def execute(root, "apply_patch", %{"path" => path, "edits" => edits})
+      when is_list(edits) and length(edits) in 1..64 do
+    with {:ok, contents} <- read(root, path),
+         {:ok, updated} <- Enum.reduce_while(edits, {:ok, contents}, &edit/2),
+         :ok <- patch(root, path, {:ok, contents}, updated) do
+      {:ok, "Updated #{path}"}
+    end
+  end
+
   def execute(root, "replace_text", %{"path" => path, "old" => old, "new" => new})
       when is_binary(old) and old != "" and is_binary(new) do
     with {:ok, contents} <- read(root, path),
@@ -39,12 +48,124 @@ defmodule Norn.Workspace do
     end
   end
 
+  def execute(root, "search", %{"text" => query}) when is_binary(query) and query != "" do
+    hits =
+      paths(root)
+      |> Stream.take(5000)
+      |> Stream.flat_map(fn path ->
+        case read(root, path) do
+          {:ok, text} ->
+            text
+            |> String.split("\n")
+            |> Stream.with_index(1)
+            |> Stream.filter(fn {line, _} -> String.contains?(line, query) end)
+            |> Stream.map(fn {line, n} -> "#{path}:#{n}: " <> String.slice(line, 0, 240) end)
+
+          _ ->
+            []
+        end
+      end)
+      |> Enum.take(100)
+
+    {:ok, Enum.join(hits, "\n")}
+  end
+
+  def execute(root, "read_lines", %{"path" => path, "start" => start} = args)
+      when is_integer(start) and start > 0 do
+    with {:ok, text} <- read(root, path) do
+      lines = String.split(text, "\n") |> Enum.slice(start - 1, min(200, args["count"] || 80))
+
+      {:ok,
+       Enum.with_index(lines, start) |> Enum.map_join("\n", fn {line, n} -> "#{n}  #{line}" end)}
+    end
+  end
+
+  def execute(root, "diagnose", %{"path" => path}) do
+    with {:ok, text} <- read(root, path) do
+      result =
+        case Path.extname(path) do
+          ".json" ->
+            JSON.decode(text)
+
+          ext when ext in [".ex", ".exs"] ->
+            Code.string_to_quoted(text, static_atoms_encoder: fn name, _ -> {:ok, name} end)
+
+          _ ->
+            {:error, :unsupported_format}
+        end
+
+      case result do
+        {:ok, _} -> {:ok, "Syntax OK"}
+        {:error, reason} -> {:error, inspect(reason, limit: 10)}
+      end
+    end
+  end
+
   def execute(_, _, _), do: {:error, :invalid_operation}
+
+  defp edit(%{"old" => old, "new" => new}, {:ok, current})
+       when is_binary(old) and old != "" and is_binary(new) do
+    case String.split(current, old, parts: 3) do
+      [before, trailing] ->
+        updated = before <> new <> trailing
+
+        if byte_size(updated) <= @limit,
+          do: {:cont, {:ok, updated}},
+          else: {:halt, {:error, :too_large}}
+
+      [_] ->
+        {:halt, {:error, :text_not_found}}
+
+      _ ->
+        {:halt, {:error, :ambiguous_match}}
+    end
+  end
+
+  defp edit(_, _), do: {:halt, {:error, :invalid_patch}}
+
+  def paths(root), do: paths(root, "")
+
+  defp paths(root, relative) do
+    case File.ls(Path.join(root, relative)) do
+      {:ok, files} ->
+        Stream.flat_map(files, fn file ->
+          path = if relative == "", do: file, else: Path.join(relative, file)
+
+          if file == ".git" or !String.valid?(file) do
+            []
+          else
+            case File.lstat(Path.join(root, path)) do
+              {:ok, %{type: :regular}} -> [path]
+              {:ok, %{type: :directory}} -> paths(root, path)
+              _ -> []
+            end
+          end
+        end)
+
+      _ ->
+        []
+    end
+  end
+
+  def patch(root, path, :missing, new) do
+    with {:ok, _} <- execute(root, "create_file", %{"path" => path, "content" => new}), do: :ok
+  end
+
+  def patch(root, path, {:ok, old}, new) do
+    with {:ok, ^old} <- read(root, path),
+         :ok <- text(new),
+         {:ok, file} <- resolve(root, path) do
+      replace(file, new)
+    else
+      {:ok, _} -> {:error, :conflict}
+      err -> err
+    end
+  end
 
   # Refuse symlink components even when the final path does not exist yet.
   # These checks protect against mistakes in trusted local directories, not
   # concurrent hostile modification of a directory by another OS process.
-  defp resolve(root, path) when is_binary(path) do
+  def resolve(root, path) when is_binary(path) do
     parts = Path.split(path)
 
     if path == "" or Path.type(path) != :relative or ".." in parts or
@@ -65,7 +186,7 @@ defmodule Norn.Workspace do
     end
   end
 
-  defp resolve(_, _), do: {:error, :invalid_path}
+  def resolve(_, _), do: {:error, :invalid_path}
 
   defp read(root, path) do
     with {:ok, file} <- resolve(root, path),

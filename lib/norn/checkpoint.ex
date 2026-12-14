@@ -27,6 +27,8 @@ defmodule Norn.Checkpoint do
     :invalid -> {:error, :invalid_checkpoint}
   end
 
+  def messages(list) when is_list(list), do: Enum.map(list, &decode/1)
+
   defp decode(%{"role" => "assistant", "content" => "", "calls" => [_ | _] = calls}) do
     %{role: :assistant, content: "", calls: Enum.map(calls, &decode_call/1)}
   end

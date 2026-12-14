@@ -13,7 +13,7 @@ defmodule Norn.Models.Ollama do
 
     payload = %{
       model: model,
-      stream: false,
+      stream: is_function(opts[:on_delta]),
       messages: Enum.map(messages, &message/1),
       tools: Enum.map(tools, &tool/1)
     }
@@ -23,7 +23,12 @@ defmodule Norn.Models.Ollama do
 
     options = [timeout: timeout, connect_timeout: 3_000, autoredirect: false]
 
-    case :httpc.request(:post, request, options, body_format: :binary) do
+    result =
+      if opts[:on_delta],
+        do: Norn.Streaming.request("ollama", request, options, opts[:on_delta]),
+        else: :httpc.request(:post, request, options, body_format: :binary)
+
+    case result do
       {:ok, {{_, 200, _}, _, body}} ->
         parse(JSON.decode(body))
 
@@ -60,6 +65,11 @@ defmodule Norn.Models.Ollama do
     %{input_tokens: input, output_tokens: output, total_tokens: total}
   end
 
+  defp message(%{role: :user, image: url, content: text}) do
+    {_, bytes} = Norn.Image.split(url)
+    %{role: "user", content: text, images: [bytes]}
+  end
+
   defp message(%{role: :assistant, calls: calls}) do
     tool_calls =
       Enum.with_index(calls, fn call, idx ->
@@ -75,15 +85,12 @@ defmodule Norn.Models.Ollama do
   defp message(%{role: role, content: text}), do: %{role: Atom.to_string(role), content: text}
 
   defp tool(spec) do
-    properties =
-      Map.new(spec.fields, fn {name, desc} -> {name, %{type: "string", description: desc}} end)
-
     %{
       type: "function",
       function: %{
         name: spec.name,
         description: spec.description,
-        parameters: %{type: "object", properties: properties, required: Map.keys(properties)}
+        parameters: Norn.Models.Cloud.schema(spec)
       }
     }
   end

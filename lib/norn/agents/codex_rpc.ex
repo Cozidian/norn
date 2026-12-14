@@ -36,10 +36,7 @@ defmodule Norn.Agents.CodexRPC do
     with {:ok, cmd, args, dir} <- command(opts),
          cwd = Path.join(dir, "empty"),
          :ok <- File.mkdir_p(cwd) do
-      env = [
-        {~c"CODEX_API_KEY", false},
-        {~c"CODEX_ACCESS_TOKEN", false} | Norn.Auth.scrub_env()
-      ]
+      env = Norn.Auth.scrub_env()
 
       env =
         case opts[:profile] || profile(opts) do
@@ -61,7 +58,7 @@ defmodule Norn.Agents.CodexRPC do
 
       try do
         request(client, "initialize", %{
-          clientInfo: %{name: "norn", version: "0.2.0"},
+          clientInfo: %{name: "norn", version: "0.3.0"},
           capabilities: %{experimentalApi: true}
         })
 

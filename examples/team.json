@@ -1,0 +1,9 @@
+{
+  "options": {"provider": "codex", "model": "MODEL_ID", "timeout": 120000},
+  "max_concurrency": 2,
+  "jobs": [
+    {"id": "outline", "prompt": "Outline a one-page guide to sharing a workspace."},
+    {"id": "review", "prompt": "List three common mistakes when sharing a workspace."},
+    {"id": "editor", "depends_on": ["outline", "review"], "prompt": "Use both results to draft the guide in 200 words."}
+  ]
+}

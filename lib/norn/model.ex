@@ -11,8 +11,12 @@ defmodule Norn.Model do
           optional(:name) => String.t(),
           optional(:call_id) => String.t(),
           optional(:failed) => boolean(),
+          optional(:image) => String.t(),
           optional(:replay) => term()
         }
+  @callback chat_stream([message()], [Norn.Tool.spec()], keyword(), (binary() -> term())) ::
+              tuple()
+  @optional_callbacks chat_stream: 4
   @callback chat([message()], [Norn.Tool.spec()], keyword()) ::
               {:ok, String.t()}
               | {:tools, [call()]}

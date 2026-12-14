@@ -25,6 +25,18 @@ defmodule Norn.Models.Anthropic do
     Cloud.post("anthropic", "/messages", Cloud.tools(body, tools), opts, &parse/1)
   end
 
+  defp encode(%{role: :user, image: url, content: text}) do
+    {mime, bytes} = Norn.Image.split(url)
+
+    %{
+      role: :user,
+      content: [
+        %{type: "image", source: %{type: "base64", media_type: mime, data: bytes}},
+        %{type: "text", text: text}
+      ]
+    }
+  end
+
   defp encode({:results, messages}) do
     results =
       for m <- messages,

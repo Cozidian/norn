@@ -1,0 +1,31 @@
+# Runtime verification
+
+The checks below define the scope of Norn 0.3. Green means the listed behavior has been exercised. External provider availability is tracked separately.
+
+| Area | Verified behavior | Evidence |
+|---|---|---|
+| 🟢 OTP supervision | A crashed model leaves the session usable. A killed session can recover from its journal. | [Session tests](test/norn_test.exs), [recovery tests](test/runtime_test.exs) |
+| 🟢 Provider adapters | OpenAI, Anthropic, Gemini, OpenRouter, Ollama and Codex handle model messages and tools through their adapters. | [Cloud fixtures](test/cloud_test.exs), [Ollama loopback](test/integration/ollama_test.exs), [Codex fixture](test/integration/codex_test.exs) |
+| 🟢 Shared sessions | Independent clients can observe, interrupt and grant actions on the same session. | [Socket tests](test/integration/service_test.exs) |
+| 🟢 Isolated environments | A Podman fork can execute independently. A live fork can merge selected text edits with conflict checks. | [Container test](test/integration/podman_test.exs), [merge tests](test/capabilities_test.exs) |
+| 🟢 Persistence | A write survives a failed turn with its evidence intact. Branches can copy a chosen number of turns. | [Runtime tests](test/runtime_test.exs) |
+| 🟢 Context | Bounded working history keeps whole recent turns. Token and cost limits persist across recovery. | [Runtime tests](test/runtime_test.exs) |
+| 🟢 Streaming | Early deltas can arrive before the response ends. Partially received tools are withheld. Runs can be cancelled. | [Stream tests](test/streaming_test.exs), [service tests](test/integration/service_test.exs) |
+| 🟢 Tool system | Native and external tools support discovery, typed arguments, optional fields and validation. | [Capabilities](test/capabilities_test.exs) |
+| 🟢 Coding | Literal search, numbered reads, syntax checks, atomic single-file patches and fork previews. | [Capabilities](test/capabilities_test.exs) |
+| 🟢 Documents and images | DOCX and XLSX round trips, PDF text extraction, artifact checks and image request encoding. | [Office tests](test/capabilities_test.exs), [image fixtures](test/cloud_test.exs), [manual verification](#manual-verification) |
+| 🟢 Permissions | A named action can be denied or approved once. Recovery clears capabilities. | [Approval tests](test/runtime_test.exs), [client tests](test/integration/service_test.exs) |
+| 🟢 Instructions and skills | Built-in profiles combine with explicitly selected project instructions and skill content. | [Profile tests](test/capabilities_test.exs) |
+| 🟢 MCP | A local stdio server advertises a typed tool and accepts a validated call. | [MCP test](test/capabilities_test.exs), [fixture](test/fixtures/mcp.py) |
+| 🟢 Subagents | Supervised delegation and parallel dependency graphs with selective result sharing, deadlines and concurrency limits. | [Team tests](test/team_test.exs) |
+| 🟢 Observability | Per-run records, replay, usage, timing, interruption markers and tool counts. | [Runtime tests](test/runtime_test.exs), [CLI verification](test/cli_smoke.sh) |
+| 🟢 Background service | A client can submit work, exit, reconnect and recover the conversation after a service restart. | [CLI verification](test/cli_smoke.sh) |
+| 🟢 CLI | Multiline stdin becomes a single prompt. Failed runs return nonzero. | [CLI verification](test/cli_smoke.sh), [configuration and history](RUNTIME.md) |
+
+## Manual verification
+
+- A live Codex request through an existing ChatGPT CLI profile returned the requested synthetic text. The other providers were tested with fixtures and local HTTP. **Live inference on those five providers remains unverified.**
+- LibreOffice opened Norn-generated Word and spreadsheet files, exported both as PDFs, and preserved the sample text and values. Norn extracted the expected text from the Word document's PDF with Poppler.
+- The Podman check uses the rebuilt worker image locally. Standard CI uses offline fixtures and independent CLI processes.
+
+See the [runtime guide](RUNTIME.md) for trust boundaries, limits, platform requirements and usage.

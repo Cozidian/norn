@@ -68,6 +68,27 @@ defmodule Norn.CloudTest do
   end
 
   for {provider, module} <- @adapters do
+    test "#{provider} image goes to the model without entering the checkpoint", %{tmp_dir: dir} do
+      provider = unquote(provider)
+      module = unquote(module)
+      opts = [model: "test", transport: transport([List.last(responses(provider))])]
+
+      bytes =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+
+      path = Path.join(dir, "sample.png")
+      File.write!(path, Base.decode64!(bytes))
+      assert {:ok, url} = Norn.Image.load(path)
+      {:ok, id} = Norn.session(model: {module, opts}, image: url)
+      assert {:ok, _} = Norn.prompt(id, "inspect")
+      assert_received {:request, :post, _, _, body}
+      assert JSON.encode!(body) =~ bytes
+      file = Path.join(dir, "turn.json")
+      assert :ok = Norn.checkpoint(id, file)
+      refute File.read!(file) =~ bytes
+      Norn.close(id)
+    end
+
     test "#{provider} routes parallel tool results by ID and keeps credentials and opaque state out of checkpoints",
          %{tmp_dir: dir} do
       provider = unquote(provider)

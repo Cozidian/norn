@@ -1,6 +1,6 @@
 # Providers in Norn
 
-Choose the provider and model separately. The model ID is passed through unchanged, including the slash in an OpenRouter ID.
+See the [runtime guide](RUNTIME.md) for standalone queries, streamed output, configuration, budgets and shared sessions. Choose the provider and model separately. The model ID is passed through unchanged, including the slash in an OpenRouter ID.
 
 ```sh
 mix norn providers
@@ -35,7 +35,7 @@ mix norn --provider codex --model MODEL_ID --workspace /path/to/workspace
 mix norn quota codex
 ```
 
-The [Codex app server](https://developers.openai.com/codex/app-server/) owns the agent loop. Norn opens an ephemeral thread for each prompt and supplies prior conversation as text. It requires ChatGPT authentication, requests a read-only sandbox without the default execution environment, and checks sandbox and approval settings before the turn. Norn forwards dynamic tool requests through the session's existing grants. The dynamic tool and environment fields use the experimental protocol. Usage is subject to your ChatGPT account's limits. The default turn deadline is five minutes.
+The [Codex app server](https://developers.openai.com/codex/app-server/) owns the agent loop. Norn opens an ephemeral thread for each prompt and supplies prior conversation as text. It requires ChatGPT authentication, requests a read-only sandbox without the default execution environment, and checks sandbox and approval settings before the turn. Norn forwards dynamic tool requests through the session's existing grants. The dynamic tool and environment fields use the experimental protocol. Usage is subject to your ChatGPT account's limits. The default Codex deadline is five minutes. Text deltas are provisional until the turn completes.
 
 The Codex process runs on the host, even if a Podman worker handles Norn tools. Keep the Codex profile free of additional plugins, external tools and credentials. Treat the installed CLI as trusted host software. Closing a session or cancelling the local run cannot guarantee an upstream request stopped consuming credits.
 
@@ -77,7 +77,7 @@ Run a local [Ollama](https://docs.ollama.com/capabilities/tool-calling) daemon. 
 - Never put credentials in prompts, model IDs, workspace files or command arguments. Norn keeps provider configuration and temporary response blocks out of checkpoints. A transcript still includes text returned by tools and any secrets pasted into the chat.
 - The terminal command `/usage` shows measured totals, the fraction of reports with each measurement and the latest reported limits. Missing reports, interrupted calls and unknown costs can make totals incomplete. OpenRouter can return a USD cost. Norn does not estimate prices.
 - `/new PROVIDER MODEL_ID` shares the workspace and granted tools with a fresh conversation. Use this to change providers without sending the previous conversation. Forking inherits the selected provider. Resuming a saved checkpoint with a different provider shares that checkpoint's history on the next prompt.
-- The built-in API adapters run tools through Norn. Their HTTP timeout defaults to 120 seconds per request. There is no automatic retry or provider fallback by Norn.
+- The built-in API adapters run tools through Norn. Pass `--stream` to a one-shot request or `stream: true` to an SDK session for incremental output. Norn validates the complete response before dispatching streamed tool calls. Their HTTP timeout defaults to 120 seconds per request. There is no automatic retry or provider fallback by Norn.
 
 ## Embed or extend
 

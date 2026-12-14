@@ -14,6 +14,8 @@ defmodule Norn.Auth do
 
   def scrub_env do
     for key <- [
+          "CODEX_API_KEY",
+          "CODEX_ACCESS_TOKEN",
           "GOOGLE_APPLICATION_CREDENTIALS",
           "CLOUDSDK_AUTH_ACCESS_TOKEN" | List.flatten(Map.values(@vars))
         ],

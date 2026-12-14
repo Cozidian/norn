@@ -100,12 +100,19 @@ defmodule Fixture do
           sandbox: %{type: "readOnly", networkAccess: mode == "unsafe"}
         })
 
-        if mode != "unsafe", do: turn()
+        if mode != "unsafe", do: turn(mode)
     end
   end
 
-  defp turn do
-    %{"method" => "turn/start", "id" => id} = read()
+  defp turn(mode) do
+    %{"method" => "turn/start", "id" => id, "params" => params} = read()
+
+    if mode == "smoke" do
+      [%{"text" => text}] = params["input"]
+      true = text in ["read a.md", "line one\nline two"]
+      Process.sleep(500)
+    end
+
     reply(id, %{turn: %{id: "turn"}})
     ids = %{threadId: "thread", turnId: "turn"}
 
@@ -134,6 +141,13 @@ defmodule Fixture do
       params:
         Map.put(ids, :tokenUsage, %{total: %{inputTokens: 20, outputTokens: 10, totalTokens: 30}})
     })
+
+    for thread <- ["foreign", "thread"], delta <- ["Nor", "n"] do
+      send_json(%{
+        method: "item/agentMessage/delta",
+        params: %{threadId: thread, turnId: "turn", delta: delta}
+      })
+    end
 
     for {thread, text} <- [{"thread", "Norn"}, {"foreign", "wrong thread"}] do
       send_json(%{

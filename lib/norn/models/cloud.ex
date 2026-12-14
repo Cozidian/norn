@@ -1,6 +1,8 @@
 defmodule Norn.Models.Cloud do
   @moduledoc false
 
+  def schema(%{schema: schema}), do: schema
+
   def schema(spec) do
     fields =
       Map.new(spec.fields, fn {name, description} ->

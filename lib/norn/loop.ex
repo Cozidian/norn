@@ -3,31 +3,65 @@ defmodule Norn.Loop do
 
   def run(config, history, prompt, emit) do
     specs = config.catalog |> Enum.sort() |> Enum.map(fn {_, {_, spec}} -> spec end)
-    messages = history ++ [%{role: :user, content: prompt}]
+    input = %{role: :user, content: prompt}
+    input = if config.image, do: Map.put(input, :image, config.image), else: input
+
+    messages = history ++ [input]
     {mod, opts} = config.model
     invoke = fn call -> execute(config, call, emit) end
 
     case Norn.Providers.describe(config.model).kind do
       :agent ->
+        messages = fit(messages, config.limits.context, emit)
         emit.(:model_started)
 
         with {:ok, text, actions} <- mod.run(messages, specs, opts, emit, invoke) do
-          complete(messages ++ actions, text)
+          complete([input | actions], text)
         end
 
       :model ->
-        step(config.model, messages, specs, emit, invoke, config.max_steps)
+        step(config, history, [input], specs, emit, invoke, config.max_steps)
     end
   end
 
-  defp step(_, _, _, _, _, 0), do: {:error, :step_limit}
+  defp fit(messages, limit, emit) do
+    case Norn.Context.fit(messages, limit) do
+      {:ok, context, n} ->
+        if n > 0, do: emit.({:compacted, n})
+        context
 
-  defp step({provider, opts} = model, messages, specs, emit, invoke, remaining) do
+      {:error, reason} ->
+        throw({:halt_run, reason})
+    end
+  end
+
+  defp step(_, _, _, _, _, _, 0), do: {:error, :step_limit}
+
+  defp step(config, history, current, specs, emit, invoke, remaining) do
+    {provider, opts} = config.model
+    messages = fit(history ++ current, config.limits.context, emit)
     emit.(:model_started)
 
-    case report(provider.chat(messages, specs, opts), emit) do
+    opts =
+      if config.stream &&
+           provider in [
+             Norn.Models.Ollama,
+             Norn.Models.OpenAI,
+             Norn.Models.OpenRouter,
+             Norn.Models.Anthropic,
+             Norn.Models.Gemini
+           ], do: Keyword.put(opts, :on_delta, fn chunk -> emit.({:delta, chunk}) end), else: opts
+
+    response =
+      if function_exported?(provider, :chat_stream, 4) do
+        provider.chat_stream(messages, specs, opts, fn chunk -> emit.({:delta, chunk}) end)
+      else
+        provider.chat(messages, specs, opts)
+      end
+
+    case report(response, emit) do
       {:ok, text} when is_binary(text) ->
-        complete(messages, text)
+        complete(current, text)
 
       {:tools, [_ | _] = calls, replay} when is_list(calls) ->
         ids = for %{id: id} <- calls, do: id
@@ -36,7 +70,16 @@ defmodule Norn.Loop do
           request = %{role: :assistant, content: "", calls: calls}
           request = if replay, do: Map.put(request, :replay, replay), else: request
           results = Enum.map(calls, invoke)
-          step(model, messages ++ [request | results], specs, emit, invoke, remaining - 1)
+
+          step(
+            config,
+            history,
+            current ++ [request | results],
+            specs,
+            emit,
+            invoke,
+            remaining - 1
+          )
         else
           {:error, :invalid_tool_calls}
         end
@@ -55,7 +98,7 @@ defmodule Norn.Loop do
     if String.trim(text) == "" do
       {:error, :empty_answer}
     else
-      history = Enum.map(messages, &Map.delete(&1, :replay))
+      history = Enum.map(messages, &Map.drop(&1, [:replay, :image]))
       {:ok, text, history ++ [%{role: :assistant, content: text}]}
     end
   end
@@ -70,15 +113,32 @@ defmodule Norn.Loop do
     {:tools, calls, replay}
   end
 
-  defp report({:tools, calls}, _), do: {:tools, calls, nil}
+  defp report({:tools, calls}, emit) do
+    emit.({:usage, %{}})
+    {:tools, calls, nil}
+  end
+
+  defp report({:ok, _} = result, emit) do
+    emit.({:usage, %{}})
+    result
+  end
+
   defp report(reply, _), do: reply
 
   defp valid_call?(%{name: name, arguments: args}), do: is_binary(name) and is_map(args)
   defp valid_call?(_), do: false
 
   defp execute(config, %{name: name, arguments: args} = call, emit) do
-    emit.({:tool_started, name, args})
-    result = Norn.Tool.invoke(config.catalog, config.environment, name, args)
+    result =
+      with :ok <- Norn.Tool.validate(config.catalog, name, args),
+           :allow <- emit.({:authorize, name, args}) do
+        emit.({:tool_started, name, args})
+        Norn.Tool.invoke(config.catalog, config.environment, name, args)
+      else
+        :deny -> {:error, :denied}
+        error -> error
+      end
+
     emit.({:tool_finished, name, result})
 
     msg =

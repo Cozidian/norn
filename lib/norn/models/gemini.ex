@@ -31,6 +31,11 @@ defmodule Norn.Models.Gemini do
     end
   end
 
+  defp encode(%{role: :user, image: url, content: text}) do
+    {mime, bytes} = Norn.Image.split(url)
+    %{role: "user", parts: [%{inlineData: %{mimeType: mime, data: bytes}}, %{text: text}]}
+  end
+
   defp encode({:results, messages}) do
     parts =
       for m <- messages do

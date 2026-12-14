@@ -61,6 +61,9 @@ defmodule Norn.CodexTest do
     Norn.attach(id)
     assert {:ok, "Norn"} = Norn.prompt(id, "read a.md")
     assert_received {:norn, ^id, _, {:agent_progress, "Reading"}}
+    assert_received {:norn, ^id, _, {:delta, "Nor"}}
+    assert_received {:norn, ^id, _, {:delta, "n"}}
+    refute_received {:norn, ^id, _, {:delta, _}}
     assert_received {:norn, ^id, _, {:tool_finished, "create_file", {:error, :unknown_tool}}}
     assert %{selection: %{kind: :agent}, usage: %{totals: %{total_tokens: 30}}} = Norn.info(id)
   end

@@ -8,6 +8,7 @@ defmodule Norn.Application do
       {Registry, keys: :unique, name: Norn.Registry},
       {DynamicSupervisor, name: Norn.Environments, strategy: :one_for_one},
       {Task.Supervisor, name: Norn.Runs},
+      {Task.Supervisor, name: Norn.Clients},
       {DynamicSupervisor, name: Norn.Sessions, strategy: :one_for_one}
     ]
 

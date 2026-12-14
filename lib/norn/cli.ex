@@ -1,0 +1,348 @@
+defmodule Norn.CLI do
+  @moduledoc "Norn command-line client and runtime entry point."
+  alias Norn.{Options, Journal, Server, ProviderCLI}
+
+  @help """
+  norn ask [PROMPT] [--provider NAME --model ID] [--stream] [--image FILE]
+  norn chat [--profile NAME] [--workspace DIR] [--write] [--podman --shell]
+  norn start | serve | status | stop
+  norn session new [--name NAME] [--share ID] [--workspace DIR]
+  norn sessions | session attach ID | session info ID | session close ID
+  norn session open ID [--workspace DIR] [--write]
+  norn session branch ID [--turn N] | session fork ID DIR [--podman]
+  norn session diff ID | session merge ID FILE ...
+  norn ask --session ID [PROMPT] | submit --session ID [PROMPT]
+  norn watch ID | cancel ID | allow ID REQUEST | deny ID REQUEST
+  norn logs ID [--follow] | stats ID | history [ID] | tools [--mcp SERVER.json]
+  norn team PLAN.json
+  Options: --skill FILE --instructions --delegate --approve --policy JSON --documents
+           --max-tokens N --max-cost USD --max-steps N --context-bytes N
+           --timeout MS --ephemeral --resume CHECKPOINT
+  """
+  def main(args) do
+    Application.ensure_all_started(:norn)
+    Process.put(:norn_executable, Path.expand(to_string(:escript.script_name())))
+
+    case run(args) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        IO.puts(:stderr, ProviderCLI.error(reason))
+        System.halt(1)
+    end
+  end
+
+  def run(args) when args in [[], ["--help"], ["help"]] do
+    IO.puts(@help)
+    ProviderCLI.run(["help"])
+  end
+
+  def run([cmd | _] = args) when cmd in ["providers", "models", "login", "logout", "quota"],
+    do: ProviderCLI.run(args)
+
+  def run(["serve"]), do: Server.serve()
+  def run(["start"]), do: start()
+  def run(["status"]), do: remote(%{op: "status"})
+
+  def run(["stop"]) do
+    with :ok <- remote(%{op: "stop"}) do
+      socket = Server.socket(Journal.root())
+
+      if Enum.any?(1..100, fn _ ->
+           Process.sleep(25)
+           !File.exists?(socket)
+         end), do: :ok, else: {:error, :shutdown_timeout}
+    end
+  end
+
+  def run(["sessions"]), do: remote(%{op: "list"})
+  def run([op, id]) when op in ["cancel", "watch"], do: remote(%{op: op, id: id}, op == "watch")
+  def run([op, id, key]) when op in ["allow", "deny"], do: remote(%{op: op, id: id, request: key})
+  def run(["session", "attach", id]), do: attach(id)
+  def run(["session", op, id]) when op in ["info", "close", "diff"], do: remote(%{op: op, id: id})
+  def run(["session", "merge", id | paths]), do: remote(%{op: "merge", id: id, paths: paths})
+
+  def run(["session", "new" | args]),
+    do: options(args, fn opts -> remote(%{op: "new", options: opts}) end)
+
+  def run(["session", "open", id | args]),
+    do: options(args, fn opts -> remote(%{op: "open", id: id, options: opts}) end)
+
+  def run(["session", "branch", id | args]) do
+    case Options.parse(args) do
+      {:ok, opts, []} -> remote(%{op: "branch", id: id, name: opts["name"], turn: opts["turn"]})
+      _ -> {:error, :invalid_options}
+    end
+  end
+
+  def run(["session", "fork", id, dir | args]) when args in [[], ["--podman"]],
+    do: remote(%{op: "fork", id: id, into: Path.expand(dir), podman: args != []})
+
+  def run(["logs", id | args]) when args in [[], ["--follow"]],
+    do: logs(Journal.store(), id, args != [], 0)
+
+  def run(["stats", id]) do
+    with {:ok, metrics} <- Journal.stats(Journal.store(), id), do: print(metrics)
+  end
+
+  def run(["history"]), do: IO.puts(Enum.join(Journal.list(history()), "\n"))
+
+  def run(["history", "export", id, file]) do
+    with {:ok, state} <- Journal.restore(history(), id) do
+      delta = if state.pending, do: Journal.interrupted(state.pending), else: []
+      Norn.Checkpoint.save(file, state.history ++ delta)
+    end
+  end
+
+  def run(["history", id]), do: logs(history(), id, false, 0)
+
+  def run(["team", path]) do
+    with {:ok, bytes} <- File.read(path),
+         {:ok, plan} <- JSON.decode(bytes),
+         {:ok, results} <- Norn.Team.plan(plan),
+         do: print(results)
+  end
+
+  def run(["tools" | args]) do
+    options(args, fn flags ->
+      with {:ok, opts, owned} <- Options.build(flags, nil) do
+        if owned, do: Norn.close_environment(owned)
+        print(Enum.flat_map(opts[:tools], &Norn.Tool.discover/1))
+      end
+    end)
+  end
+
+  def run(["chat" | args]), do: options(args, &Norn.Terminal.chat/1)
+
+  def run([cmd | args]) when cmd in ["ask", "run", "submit"] do
+    with {:ok, flags, words} <- Options.parse(args),
+         {:ok, prompt} <- input(words) do
+      cond do
+        flags["session"] && Map.keys(Map.drop(flags, ["session", "stream"])) != [] ->
+          {:error, "A running session already has its own configuration."}
+
+        flags["session"] ->
+          remote(
+            %{
+              op: if(cmd == "submit", do: "submit", else: "ask"),
+              id: flags["session"],
+              prompt: prompt
+            },
+            flags["stream"]
+          )
+
+        cmd == "submit" ->
+          {:error, :session_required}
+
+        true ->
+          with {:ok, opts} <- Options.config(flags), do: ask(opts, prompt)
+      end
+    end
+  end
+
+  def run(["--" <> _ | _] = args) do
+    if match?({:ok, _}, :io.columns()), do: run(["chat" | args]), else: run(["ask" | args])
+  end
+
+  def run(_), do: {:error, "Invalid command. Run norn help."}
+
+  defp history, do: Path.join(Journal.root(), "history")
+
+  defp options(args, fun) do
+    with {:ok, flags, rest} <- Options.parse(args),
+         true <- rest == [],
+         {:ok, opts} <- Options.config(flags) do
+      fun.(opts)
+    else
+      false -> {:error, :unexpected_arguments}
+      err -> err
+    end
+  end
+
+  defp input(words) do
+    text = if words == [], do: IO.read(:stdio, :eof), else: Enum.join(words, " ")
+
+    if is_binary(text) and String.trim(text) != "",
+      do: {:ok, String.trim_trailing(text, "\n")},
+      else: {:error, :empty_prompt}
+  end
+
+  defp ask(flags, prompt) do
+    store = unless flags["ephemeral"], do: history()
+
+    with {:ok, id} <- Options.open(flags, store) do
+      env = Norn.info(id).environment
+
+      try do
+        {:ok, _} = Norn.attach(id)
+        with {:ok, run} <- Norn.submit(id, prompt), do: wait(id, run, flags["stream"], "")
+      after
+        Norn.close(id)
+        if env && !flags["share"] && Process.alive?(env), do: Norn.close_environment(env)
+      end
+    end
+  end
+
+  defp wait(id, run, stream, seen) do
+    receive do
+      {:norn, ^id, ^run, {:finished, {:ok, text}}} ->
+        answer(text, seen)
+
+      {:norn, ^id, ^run, {:finished, {:error, _} = err}} ->
+        err
+
+      {:norn, ^id, ^run, {:delta, chunk}} when stream == true ->
+        IO.write(chunk)
+        wait(id, run, stream, seen <> chunk)
+
+      {:norn, ^id, ^run, {:approval, key, name, args}} ->
+        decision =
+          if match?({:ok, _}, :io.columns()) do
+            IO.write(:stderr, "Allow #{name} #{inspect(args)}? [y/N] ")
+            if IO.gets("") in ["y\n", "Y\n"], do: :allow, else: :deny
+          else
+            :deny
+          end
+
+        Norn.decide(id, key, decision)
+        wait(id, run, stream, seen)
+
+      {:norn, ^id, nil, :closed} ->
+        {:error, :session_closed}
+
+      {:norn, ^id, ^run, _} ->
+        wait(id, run, stream, seen)
+    after
+      2000 ->
+        case Norn.info(id) do
+          %{active: %{id: ^run}} -> wait(id, run, stream, seen)
+          _ -> {:error, :interrupted}
+        end
+    end
+  end
+
+  defp answer(text, seen),
+    do: if(seen != "" and String.ends_with?(seen, text), do: IO.puts(""), else: IO.puts(text))
+
+  defp print(value) when is_binary(value), do: IO.puts(value)
+  defp print(value), do: IO.puts(JSON.encode!(value))
+
+  defp remote(query, stream \\ false) do
+    key = make_ref()
+
+    callback = fn
+      %{"request" => request} = e ->
+        IO.puts(
+          :stderr,
+          "#{inspect(e)}\nUse norn allow #{query.id} #{request} or norn deny #{query.id} #{request}"
+        )
+
+      %{"delta" => chunk} when stream == true ->
+        IO.write(chunk)
+        Process.put(key, Process.get(key, "") <> chunk)
+
+      _ ->
+        :ok
+    end
+
+    try do
+      with {:ok, result} <- Server.request(query, Journal.root(), callback) do
+        if is_binary(result), do: answer(result, Process.get(key, "")), else: print(result)
+      end
+    after
+      Process.delete(key)
+    end
+  end
+
+  defp attach(id) do
+    with {:ok, data} <- Server.request(%{op: "info", id: id}) do
+      for %{"role" => role, "content" => text} <- data["history"],
+          role in ["user", "assistant"],
+          text != "",
+          do: IO.puts("#{role}> #{text}")
+
+      if data["active"], do: remote(%{op: "watch", id: id}, true)
+      chat(id)
+    end
+  end
+
+  defp chat(id) do
+    case IO.gets("norn> ") do
+      line when is_binary(line) ->
+        case String.trim(line) do
+          "/quit" ->
+            :ok
+
+          "" ->
+            chat(id)
+
+          prompt ->
+            result =
+              if prompt == "/usage",
+                do: remote(%{op: "info", id: id}),
+                else: remote(%{op: "ask", id: id, prompt: prompt}, true)
+
+            if match?({:error, _}, result), do: IO.puts(:stderr, inspect(result))
+            chat(id)
+        end
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp logs(store, id, follow, offset) do
+    with {:ok, events} <- Journal.events(store, id) do
+      for event <- Enum.drop(events, offset), do: print(event)
+
+      if follow do
+        Process.sleep(350)
+        logs(store, id, true, length(events))
+      else
+        :ok
+      end
+    end
+  end
+
+  defp start do
+    with :ok <- Journal.prepare(Journal.root()) do
+      case Server.request(%{op: "status"}) do
+        {:ok, status} ->
+          print(status)
+
+        _ ->
+          args =
+            case Process.get(:norn_executable) do
+              nil -> ["mix", "norn", "serve"]
+              path -> [path, "serve"]
+            end
+
+          log = Path.join(Journal.root(), "service.log")
+
+          {_, 0} =
+            System.cmd("sh", [
+              "-c",
+              ~S(log=$1; shift; nohup "$@" </dev/null >>"$log" 2>&1 &),
+              "norn",
+              log | args
+            ])
+
+          await_service(100, log)
+      end
+    end
+  end
+
+  defp await_service(0, log), do: {:error, "Runtime failed to start. See #{log}"}
+
+  defp await_service(left, log) do
+    case Server.request(%{op: "status"}) do
+      {:ok, state} ->
+        print(state)
+
+      _ ->
+        Process.sleep(100)
+        await_service(left - 1, log)
+    end
+  end
+end

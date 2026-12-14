@@ -12,7 +12,9 @@ defmodule Norn.HTTP do
 
   def request(provider, method, path, body, opts) do
     url = Map.fetch!(@bases, provider) <> path
-    transport = Keyword.get(opts, :transport, &send_request/5)
+
+    transport =
+      Keyword.get(opts, :transport, &send_request(&1, &2, &3, &4, &5, provider, opts[:on_delta]))
 
     with {:ok, headers} <- headers(provider, path) do
       case transport.(method, url, headers, body, Keyword.get(opts, :timeout, 120_000)) do
@@ -26,8 +28,9 @@ defmodule Norn.HTTP do
         {:ok, status, headers, _} ->
           {:error, {:http, provider, status, limits(headers)}}
 
-        {:error, :timeout} ->
-          {:error, :timeout}
+        {:error, reason}
+        when reason in [:timeout, :incomplete_response, :invalid_stream, :stream_too_large] ->
+          {:error, reason}
 
         _ ->
           {:error, {:connection_failed, provider}}
@@ -57,7 +60,22 @@ defmodule Norn.HTTP do
     end
   end
 
-  defp send_request(method, url, headers, body, timeout) do
+  defp send_request(method, url, headers, body, timeout, provider, emit) do
+    {url, body} =
+      cond do
+        is_nil(emit) ->
+          {url, body}
+
+        provider == "google" ->
+          {String.replace_suffix(url, ":generateContent", ":streamGenerateContent?alt=sse"), body}
+
+        provider == "openrouter" ->
+          {url, Map.merge(body, %{stream: true, stream_options: %{include_usage: true}})}
+
+        true ->
+          {url, Map.put(body, :stream, true)}
+      end
+
     headers = for {k, v} <- headers, do: {to_charlist(k), to_charlist(v)}
     target = to_charlist(url)
 
@@ -73,7 +91,12 @@ defmodule Norn.HTTP do
       ssl: :httpc.ssl_verify_host_options(true)
     ]
 
-    case :httpc.request(method, req, options, body_format: :binary) do
+    result =
+      if emit,
+        do: Norn.Streaming.request(provider, req, options, emit),
+        else: :httpc.request(method, req, options, body_format: :binary)
+
+    case result do
       {:ok, {{_, code, _}, headers, body}} -> {:ok, code, headers, body}
       {:error, _} = error -> error
     end

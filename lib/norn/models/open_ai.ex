@@ -13,13 +13,26 @@ defmodule Norn.Models.OpenAI do
           type: "function",
           name: spec.name,
           description: spec.description,
-          strict: true,
-          parameters: Map.put(Cloud.schema(spec), :additionalProperties, false)
+          strict: !Map.has_key?(spec, :schema),
+          parameters:
+            if(Map.has_key?(spec, :schema),
+              do: spec.schema,
+              else: Map.put(Cloud.schema(spec), :additionalProperties, false)
+            )
         }
       end
 
     body = Cloud.tools(%{model: Keyword.fetch!(opts, :model), store: false, input: input}, tools)
     Cloud.post("openai", "/responses", body, opts, &parse/1)
+  end
+
+  defp encode(%{role: :user, image: url, content: text}) do
+    [
+      %{
+        role: :user,
+        content: [%{type: "input_text", text: text}, %{type: "input_image", image_url: url}]
+      }
+    ]
   end
 
   defp encode(%{replay: items}), do: items

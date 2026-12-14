@@ -11,6 +11,26 @@ defmodule Norn.Tools.Write do
         fields: %{"path" => "Relative file name", "content" => "Complete text"}
       },
       %{
+        name: "apply_patch",
+        description:
+          "Apply one or more exact unique text replacements in order as a single file update.",
+        schema: %{
+          "type" => "object",
+          "properties" => %{
+            "path" => %{"type" => "string"},
+            "edits" => %{
+              "type" => "array",
+              "items" => %{
+                "type" => "object",
+                "properties" => %{"old" => %{"type" => "string"}, "new" => %{"type" => "string"}},
+                "required" => ["old", "new"]
+              }
+            }
+          },
+          "required" => ["path", "edits"]
+        }
+      },
+      %{
         name: "replace_text",
         description: "Replace exactly one occurrence of text in a file.",
         fields: %{
