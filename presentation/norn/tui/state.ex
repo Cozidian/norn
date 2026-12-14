@@ -742,6 +742,7 @@ defmodule Norn.TUI.State do
     /run COMMAND  request a background job    /jobs  inspect and stop jobs
     /changes  inspect a text edit    u  review undo
     /context  message budget and limits    /usage  provider reports
+    /doctor  check this runtime and session offline
     Select a skill or file again to remove it. /clear removes all selections.
     /workspace DIR   /permissions   /tools   /memory
     /fork DIR   /environments   /diff   /merge CHILD_ID PATH
@@ -799,6 +800,13 @@ defmodule Norn.TUI.State do
   defp command(s, "forget " <> _ = cmd), do: memory_command(s, cmd)
   defp command(s, "permissions"), do: permissions(s, s.root || File.cwd!())
   defp command(s, "workspace " <> dir), do: permissions(s, Path.expand(dir))
+
+  defp command(s, "doctor") do
+    case request(s, "doctor") do
+      {:ok, report} -> log(%{s | scroll: 0}, :event, Norn.Doctor.render(report))
+      {:error, reason} -> fail(s, reason)
+    end
+  end
 
   defp command(s, "tools") do
     case request(s, "info", %{"history" => "none"}) do

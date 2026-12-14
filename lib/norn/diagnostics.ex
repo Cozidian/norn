@@ -1,0 +1,89 @@
+defmodule Norn.Diagnostics do
+  @moduledoc """
+  Passive runtime diagnostics for clients. The report uses a fixed set of
+  fields. No provider callbacks, credential stores, shell commands or
+  workspace operations are needed. A session ID must already be live.
+  """
+  @programs ~w(codex bash python3 pdftotext podman secret-tool gcloud)
+  @tools ~w(read_file create_file replace_text apply_patch bash run_command start_job
+            start_container_job read_document create_document memory_search)
+
+  def report(id \\ nil) do
+    with {:ok, session} <- capabilities(id) do
+      root = Norn.Journal.root()
+
+      {:ok,
+       %{
+         "norn" => to_string(Application.spec(:norn, :vsn)),
+         "elixir" => System.version(),
+         "otp" => System.otp_release(),
+         "config" => config(Path.join(root, "config.json")),
+         "storage" => %{
+           "runtime" => directory(root),
+           "history" => directory(Path.join(root, "history")),
+           "sessions" => directory(Path.join(root, "sessions"))
+         },
+         "programs" => Map.new(@programs, &{&1, is_binary(System.find_executable(&1))}),
+         "session" => session
+       }}
+    end
+  end
+
+  defp config(file) do
+    case File.lstat(file) do
+      {:error, :enoent} ->
+        "defaults"
+
+      {:ok, %{type: :regular, size: size}} when size <= 1_048_576 ->
+        case Norn.Options.config(%{}) do
+          {:ok, _} -> "loaded"
+          {:error, :unknown_profile} -> "unknown_profile"
+          _ -> "invalid"
+        end
+
+      {:ok, _} ->
+        "unchecked"
+
+      _ ->
+        "unreadable"
+    end
+  end
+
+  defp directory(path) do
+    case File.lstat(path) do
+      {:error, :enoent} ->
+        "absent"
+
+      {:ok, %{type: :directory, mode: mode}} ->
+        if Bitwise.band(mode, 0o077) == 0, do: "private", else: "shared"
+
+      _ ->
+        "invalid"
+    end
+  end
+
+  defp capabilities(nil), do: {:ok, nil}
+
+  defp capabilities(id) do
+    with %{} = s <- Norn.info(id, history: :none) do
+      workspace = if s.environment, do: to_string(Norn.Environment.info(s.environment).backend)
+
+      grants =
+        for {name, choice} <- Map.take(s.permissions, @tools),
+            into: %{},
+            do: {name, to_string(choice)}
+
+      {:ok,
+       %{
+         "workspace" => workspace,
+         "mode" => s.mode || "custom",
+         "skills" => length(s.skill_index.entries),
+         "automatic_skills" => s.skill_index.automatic,
+         "memory" => s.memory == true,
+         "persistent" => s.persistent,
+         "codex" => s.selection.provider == "codex",
+         "grants" => grants
+       }}
+    end
+  end
+end

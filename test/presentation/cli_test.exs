@@ -55,4 +55,23 @@ defmodule Norn.CLITest do
     assert {:error, :context_limit} =
              Norn.CLI.run(~w(ask --provider test --model offline --context-bytes 1 test))
   end
+
+  test "doctor explains missing workspace access without sending an inference request" do
+    {:ok, id} = Norn.session(provider: "codex", model: "offline", mode: "chat")
+    on_exit(fn -> Norn.close(id) end)
+    assert {:ok, data} = Norn.Client.command(:local, id, "doctor")
+    data = put_in(data, ["programs", "codex"], false)
+    message = Norn.Doctor.render(data)
+    assert message =~ "no workspace"
+    assert message =~ "/workspace DIR"
+    assert message =~ "create off"
+    assert message =~ "Make codex available"
+    assert message =~ "No indexed skills"
+    assert Norn.info(id).usage.reports == 0
+
+    assert "" ==
+             capture_io(fn ->
+               assert {:error, _} = Norn.CLI.run(~w(doctor --login))
+             end)
+  end
 end

@@ -8,6 +8,7 @@ defmodule Norn.TUI.Menu do
     {"permissions", "Chat, Read, Agent or Isolated"},
     {"workspace", "Open a directory and select permissions"},
     {"tools", "Inspect tools and approval rules"},
+    {"doctor", "Check this runtime and session offline"},
     {"run", "Propose a background command"},
     {"jobs", "Watch output or stop background jobs"},
     {"changes", "Review or undo text edits in this session"},

@@ -47,7 +47,7 @@ defmodule Norn.ArchitectureTest do
     name = Atom.to_string(atom)
 
     Enum.any?(
-      ~w(Norn.TUI Norn.CLI Norn.Feedback Norn.Arguments Norn.ProviderCLI Norn.Terminal Mix.Tasks.Norn),
+      ~w(Norn.TUI Norn.CLI Norn.Doctor Norn.Feedback Norn.Arguments Norn.ProviderCLI Norn.Terminal Mix.Tasks.Norn),
       fn prefix ->
         name == "Elixir." <> prefix or String.starts_with?(name, "Elixir." <> prefix <> ".")
       end

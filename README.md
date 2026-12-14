@@ -17,6 +17,7 @@ git clone https://github.com/Cozidian/norn.git
 cd norn
 mix run examples/demo.exs
 mix escript.build
+./norn doctor
 ./norn
 ```
 
@@ -131,6 +132,7 @@ To try an installed game skill, choose Directory and enter a path such as `~/Gam
 | `/provider` | Choose a provider and model for a new conversation |
 | `/workspace DIR` | Choose permissions for a directory, creating its last component if needed |
 | `/permissions` and `/tools` | Change the current grants and inspect the effective rules |
+| `/doctor` | Check the runtime, workspace access, skill count and local programs offline |
 | `/memory` | Inspect saved notes and opt in to sending them to the provider |
 | `/remember project tests mix test` | Save a project note under the key `tests` |
 | `/remember global style Use metric units` | Save a preference across projects |

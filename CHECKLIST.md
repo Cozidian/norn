@@ -5,6 +5,7 @@ The checks below define the scope of Norn 0.8. Green means the listed behavior h
 | Area | Verified behavior | Evidence |
 |---|---|---|
 | 🟢 Headless runtime | Compile and exercise the runtime without presentation modules. Check compiled dependencies and terminal I/O in CI. | [Architecture tests](test/architecture_test.exs), [CI](.github/workflows/ci.yml) |
+| 🟢 Diagnostics | Inspect effective grants, configuration and local programs without invoking providers or opening saved sessions. | [Runtime checks](test/diagnostics_test.exs), [socket tests](test/integration/service_test.exs), [terminal checks](test/tui_smoke.py) |
 | 🟢 Client consistency | Reconnect to a pending approval in a new TUI process. Check shared turn selections, tool events and merge permissions after a downgrade. | [Service tests](test/integration/service_test.exs), [terminal smoke test](test/tui_smoke.py) |
 | 🟢 Workspace modes | Live grant changes, approval-gated Bash and edits, globbing, Podman execution and child visibility. | [Access tests](test/access_test.exs), [Podman tests](test/integration/podman_test.exs), [terminal tests](test/presentation/tui_test.exs) |
 | 🟢 Memory | Private per-project and global notes, consent, cross-process recall and deletion. | [Access tests](test/access_test.exs), [CLI smoke test](test/cli_smoke.sh) |
@@ -39,7 +40,8 @@ The checks below define the scope of Norn 0.8. Green means the listed behavior h
 All 0.8 provider checks used offline fixtures or loopback servers. Live logins, account entitlements and model performance remain unverified for this version.
 
 - A synthetic 0.7.0 journal and checkpoint with a tool call and multilingual text reopened in 0.8.0. The recovered transcript matched the checkpoint, usage totals survived, and the original workspace and tools stayed disconnected.
-- An offline workload exercised 48 sessions with 16 pending turns each, split between local and Unix socket clients. All 768 results matched their queued IDs in order. Recovery preserved the prompts and usage totals. No client tasks, run tasks or job workers remained after shutdown.
+- An offline workload exercised 512 sessions in groups of 16, split between local and Unix socket clients. Each session started with 16 queued turns. All 8,192 results matched their IDs in order. Recovery preserved the prompts and usage totals. No client tasks, run tasks or job workers remained after shutdown.
+- A test VM halted with 64 active turns after each had created one file in a shared temporary workspace. A new VM recovered the journals with no workspace grants. Each journal recorded exactly one creation and an interrupted turn. Each follow-up remained paused until explicitly resumed.
 
 Earlier manual checks are recorded here for context.
 

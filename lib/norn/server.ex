@@ -192,6 +192,19 @@ defmodule Norn.Server do
   defp dispatch(%{"op" => op} = q, _, _) when op in ["providers", "models"],
     do: Runtime.command(nil, op, q)
 
+  # Diagnostics must never recover a session or repair its journal.
+  defp dispatch(%{"op" => "doctor", "id" => id}, store, _) when is_binary(id) do
+    if Norn.Directory.store(id) == {:ok, Path.expand(store)},
+      do: Runtime.command(id, "doctor"),
+      else: {:error, :not_found}
+  end
+
+  defp dispatch(%{"op" => "doctor", "id" => nil}, _, _),
+    do: Runtime.command(nil, "doctor")
+
+  defp dispatch(%{"op" => "doctor"} = q, _, _) when not is_map_key(q, "id"),
+    do: Runtime.command(nil, "doctor")
+
   defp dispatch(%{"op" => "list"}, store, _) do
     rows =
       for id <- Journal.list(store) do

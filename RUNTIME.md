@@ -2,6 +2,20 @@
 
 Build the local executable with `mix escript.build`. Use `./norn` in the checkout or put the executable on your PATH. You need Erlang/OTP 29 on the host. All commands also work through `mix norn` with Elixir 1.20.
 
+## Check your setup offline
+
+```sh
+./norn doctor
+./norn doctor --service
+./norn doctor --session "$id" --json
+```
+
+Run `/doctor` in the terminal to check the current session. If a skill loads but the agent cannot create a file, look for **no workspace** or **create off**. Use `/workspace DIR` to choose a project, then `/permissions` to review access. **Ask** means you decide on each request. **Deny** means a policy or mode blocks the tool. Use `/tools` for the complete list.
+
+The report checks program names on the runtime's PATH, storage directory modes and whether the default configuration loads. A missing optional program matters only for the features that use it. The service can have a different PATH from the terminal. Compare `doctor` with `doctor --service` after updating the executable. Add `--json` at the end for scripts.
+
+These checks never start provider programs, request credentials, query a model, scan project files or reopen a closed session. The report excludes paths, key values, prompts and tool arguments. It cannot verify account access, program versions or the Podman worker image.
+
 ## Run a single request
 
 ```sh
@@ -197,6 +211,7 @@ An active snapshot includes elapsed milliseconds, model steps, tool counts, eigh
 | Operation | Request fields and result |
 |---|---|
 | info, sessions, children | Session snapshot with effective permissions, live conversations or direct forks |
+| doctor | Offline runtime checks. Include a live session ID for workspace, skill and permission summaries. |
 | providers, models | No session needed. List registered names or pass provider to look up its model IDs on this runtime. |
 | context | Last working transcript size, session limits, provider and usage without message contents |
 | saved, resume, rename | Browse saved history, reopen a target ID or set a name of up to 80 characters |

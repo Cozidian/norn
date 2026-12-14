@@ -38,6 +38,15 @@ test "$(./norn memory list)" = '[]'
 ./norn start
 trap './norn stop >/dev/null 2>&1 || true' EXIT
 session="$(./norn session new --provider codex --model fixture --workspace "$work/project")"
+./norn doctor --service --json | python3 -c '
+import sys, json
+d = json.load(sys.stdin)
+assert d["config"] == "loaded" and d["programs"]["codex"] and d["session"] is None'
+./norn doctor --session "$session" --json | python3 -c '
+import sys, json
+s = json.load(sys.stdin)["session"]
+assert s["workspace"] == "local" and s["grants"]["read_file"] == "allow"
+assert s["skills"] == 1 and "create_file" not in s["grants"]'
 ./norn submit --session "$session" "fixture layout read a.md"
 test "$(./norn watch "$session")" = Norn
 ./norn stats "$session" | grep -q '"read_file":1'

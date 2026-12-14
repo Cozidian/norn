@@ -9,6 +9,7 @@ defmodule Norn.Runtime do
   def command(id, op, args \\ %{})
 
   def command(_, "providers", _), do: {:ok, Norn.Providers.list()}
+  def command(id, "doctor", _), do: Norn.Diagnostics.report(id)
 
   # Resolve credentials and adapter settings in the process running the
   # model. A client can choose a provider, never its transport or secrets.

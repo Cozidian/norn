@@ -703,4 +703,26 @@ defmodule Norn.ServiceTest do
     assert List.last(items) == :closed
     stop(root, task)
   end
+
+  test "doctor reads only live grants in this service without reopening a journal", %{root: root} do
+    task = start(root)
+    endpoint = {:socket, root}
+    assert {:ok, %{"session" => nil}} = Norn.Client.command(endpoint, nil, "doctor")
+    opts = %{"provider" => "test", "model" => "offline", "skills" => false, "mode" => "chat"}
+    assert {:ok, id} = Server.request(%{op: "new", options: opts}, root)
+    assert {:ok, report} = Norn.Client.command(endpoint, id, "doctor")
+
+    assert %{"mode" => "chat", "workspace" => nil, "grants" => %{}, "skills" => 0} =
+             report["session"]
+
+    assert {:ok, ^report} = Norn.Client.command(:local, id, "doctor")
+    assert :ok = Norn.close(id)
+    file = Path.join([root, "sessions", id <> ".jsonl"])
+    File.write!(file, "partial", [:append])
+    bytes = File.read!(file)
+    assert {:error, "not_found"} = Norn.Client.command(endpoint, id, "doctor")
+    assert {:error, :not_found} = Norn.info(id)
+    assert File.read!(file) == bytes
+    stop(root, task)
+  end
 end
