@@ -9,6 +9,8 @@ defmodule Norn.TUI.State do
             sessions: [],
             configs: %{},
             owned: [],
+            setup: false,
+            commands: 0,
             selection: nil,
             root: nil,
             access: "",
@@ -27,9 +29,10 @@ defmodule Norn.TUI.State do
             history: [],
             recall: nil
 
-  def init(config, resume) do
+  def init(config, resume, setup \\ false) do
     state = %__MODULE__{
       config: config,
+      setup: setup,
       resume: resume,
       skills: config[:skills],
       root: root(config[:environment]),
@@ -49,6 +52,11 @@ defmodule Norn.TUI.State do
     tools = opts[:tools]
 
     cond do
+      opts[:mode] == "chat" -> "Chat"
+      opts[:mode] == "read" -> "Read"
+      opts[:mode] == "agent" and Norn.Tools.Bash in tools -> "Agent · ask edits + Bash"
+      opts[:mode] == "agent" -> "Agent · ask edits · no Bash"
+      opts[:mode] == "isolated" -> "Isolated · Podman"
       !opts[:environment] -> "No workspace"
       Norn.Tools.Shell in tools -> "Container · shell"
       Norn.Tools.Write in tools and opts[:policy]["*"] == :ask -> "Writes · ask"
@@ -125,7 +133,8 @@ defmodule Norn.TUI.State do
         do: Norn.resume(s.resume, Keyword.delete(opts, :system)),
         else: Norn.session(opts)
 
-    switch(s, result)
+    s = switch(s, result)
+    if s.setup && s.id, do: permissions(%{s | setup: false}, File.cwd!()), else: s
   end
 
   defp switch(s, {:error, reason}), do: fail(%{s | menu: nil}, reason)
@@ -149,8 +158,8 @@ defmodule Norn.TUI.State do
         selection: info.selection,
         sessions: Enum.uniq([id | s.sessions]),
         resume: nil,
-        config: config,
-        configs: Map.put(s.configs, id, config),
+        config: opts,
+        configs: Map.put(s.configs, id, opts),
         skills: opts[:skills],
         usage: info.usage,
         access: access(opts),
@@ -217,7 +226,8 @@ defmodule Norn.TUI.State do
   def key(s, key) when key in ["$", "@"] do
     {before, _} = s.draft
 
-    if before == "" or String.ends_with?(before, [" ", "\n"]) do
+    if before == "" or
+         (not String.starts_with?(before, "/") and String.ends_with?(before, [" ", "\n"])) do
       command(s, if(key == "$", do: "skills", else: "files"))
     else
       insert(s, key)
@@ -282,7 +292,17 @@ defmodule Norn.TUI.State do
   end
 
   defp menu_key(s, %{kind: :commands, query: cmd}, " ")
-       when cmd in ["new", "switch", "fork", "save"] do
+       when cmd in [
+              "new",
+              "switch",
+              "fork",
+              "save",
+              "workspace",
+              "remember",
+              "forget",
+              "merge",
+              "diff"
+            ] do
     %{s | menu: nil, draft: {"/#{cmd} ", ""}}
   end
 
@@ -310,42 +330,34 @@ defmodule Norn.TUI.State do
   defp choose(s, :commands, label), do: command(s, label)
   defp choose(s, :sessions, id), do: switch(s, {:ok, id})
 
-  defp choose(s, :workspace, dir) do
-    prior = Enum.find(s.owned, &(Process.alive?(&1) and root(&1) == dir))
+  defp choose(s, {:permissions, _}, "directory"), do: command(s, "workspace")
+  defp choose(s, {:permissions, dir}, mode), do: grant(s, dir, mode)
+  defp choose(s, :memory, "View"), do: notes(s, false)
+  defp choose(s, :memory, "Forget"), do: notes(s, true)
 
-    case if(prior, do: {:ok, prior}, else: Norn.environment(dir)) do
-      {:ok, env} ->
-        opts =
-          s.config
-          |> Keyword.put(:environment, env)
-          |> Keyword.update!(:tools, &[Norn.Tools.Read | &1])
+  defp choose(s, :memory, scope) when scope in ["Global", "Project"],
+    do: %{
+      s
+      | draft: {"/remember " <> String.downcase(scope) <> " ", ""},
+        notice: "Enter KEY followed by the note"
+    }
 
-        next = %{
-          s
-          | config: opts,
-            root: root(env),
-            access: access(opts),
-            owned: Enum.uniq([env | s.owned])
-        }
+  defp choose(s, :memory, choice), do: memory(s, choice == "Enable")
+  defp choose(s, :forget, key), do: command(s, "forget " <> key)
+  defp choose(s, {:forget, _, _}, "Cancel"), do: s
 
-        if s.id do
-          case Norn.session(
-                 Keyword.merge(opts, provider: s.selection.provider, model: s.selection.model)
-               ) do
-            {:ok, id} ->
-              command(switch(next, {:ok, id}), "files")
-
-            {:error, reason} ->
-              unless prior, do: Norn.close_environment(env)
-              fail(s, reason)
-          end
-        else
-          command(next, "files")
-        end
-
-      {:error, reason} ->
-        fail(s, reason)
+  defp choose(s, {:forget, scope, key}, "Forget") do
+    case Norn.Memory.forget(scope, s.config[:environment], key) do
+      :ok -> log(s, :event, "Forgot #{scope} note #{key}")
+      {:error, r} -> fail(s, r)
     end
+  end
+
+  defp choose(s, :diff, id), do: command(s, "diff " <> id)
+
+  defp choose(s, :workspace, dir) do
+    next = grant(s, dir, "read")
+    if next.root, do: command(next, "files"), else: next
   end
 
   defp choose(s, kind, label) do
@@ -370,16 +382,21 @@ defmodule Norn.TUI.State do
   defp command(s, cmd) when cmd in ["skill", "skills"], do: show(s, Menu.skills(s.skills))
 
   defp command(s, cmd) when cmd in ["file", "files"] do
-    if s.root do
-      root = s.root
-      load(s, Menu.new(:files, "Workspace files", []), fn -> Menu.files(root) end)
-    else
-      show(
-        s,
-        Menu.new(:workspace, "No workspace · grant read access in a new session?", [
-          {File.cwd!(), "Read only"}
-        ])
-      )
+    cond do
+      s.config[:mode] == "chat" ->
+        permissions(s, s.root || File.cwd!())
+
+      s.root ->
+        root = s.root
+        load(s, Menu.new(:files, "Workspace files", []), fn -> Menu.files(root) end)
+
+      true ->
+        show(
+          s,
+          Menu.new(:workspace, "No workspace · grant read access here?", [
+            {File.cwd!(), "Read only"}
+          ])
+        )
     end
   end
 
@@ -393,6 +410,8 @@ defmodule Norn.TUI.State do
     ↑↓  recall     Alt-Enter  newline    Ctrl-U  clear input
     PgUp/PgDn  scroll    Esc  close picker or stop run    Ctrl-D  exit
     Select a skill or file again to remove it. /clear removes all selections.
+    /workspace DIR   /permissions   /tools   /memory
+    /fork DIR   /environments   /diff   /merge CHILD_ID PATH
     A model change starts a fresh conversation. /sessions returns to earlier ones.
     """)
   end
@@ -405,11 +424,44 @@ defmodule Norn.TUI.State do
   end
 
   defp command(%{id: nil} = s, _), do: show(s, Menu.providers())
+  defp command(s, cmd) when cmd in ["memory", "remember", "forget"], do: memory_command(s, cmd)
+  defp command(s, "remember " <> _ = cmd), do: memory_command(s, cmd)
+  defp command(s, "forget " <> _ = cmd), do: memory_command(s, cmd)
+  defp command(s, "permissions"), do: permissions(s, s.root || File.cwd!())
+  defp command(s, "workspace " <> dir), do: permissions(s, Path.expand(dir))
+
+  defp command(s, "tools") do
+    names =
+      Norn.info(s.id).permissions
+      |> Enum.sort()
+      |> Enum.map_join("\n", fn {name, policy} ->
+        String.pad_trailing(name, 24) <> to_string(policy)
+      end)
+
+    extra =
+      if s.skills.entries != %{} and s.config[:mode] != "chat",
+        do: "\nSkill resources appear when a selected skill declares them.",
+        else: ""
+
+    log(
+      s,
+      :event,
+      "#{s.access}\n" <>
+        if(names == "", do: "No base tools. Use /permissions.", else: names) <> extra
+    )
+  end
+
+  defp command(s, "environments"), do: environments(s, :sessions)
+  defp command(s, "diff"), do: environments(s, :diff)
+  defp command(s, "diff " <> id), do: diff(s, id)
+  defp command(s, "merge " <> args), do: merge(s, args)
   defp command(s, "sessions"), do: show(s, Menu.sessions(s.sessions, s.id))
   defp command(s, "usage"), do: log(s, :event, ProviderCLI.usage(s.usage))
   defp command(s, "new"), do: open(s, s.selection.provider, s.selection.model)
   defp command(s, "branch"), do: switch(s, Norn.branch(s.id))
-  defp command(s, cmd) when cmd in ["fork", "save"], do: %{s | draft: {"/#{cmd} ", ""}}
+
+  defp command(s, cmd) when cmd in ["fork", "save", "workspace", "merge"],
+    do: %{s | draft: {"/#{cmd} ", ""}}
 
   defp command(s, "fork " <> path) do
     case Norn.fork(s.id, into: path) do
@@ -431,6 +483,254 @@ defmodule Norn.TUI.State do
 
   defp command(s, _), do: %{s | notice: "Unknown command. Press / for commands."}
 
+  defp memory_command(s, cmd),
+    do: if(s.config[:store], do: note_command(s, cmd), else: fail(s, :ephemeral_memory))
+
+  defp note_command(s, "memory"), do: show(s, Menu.memory(s.config[:memory]))
+  defp note_command(s, "remember " <> args), do: remember(s, args)
+
+  defp note_command(s, "forget " <> args) do
+    case String.split(args, " ", parts: 2, trim: true) do
+      [scope, key] ->
+        show(
+          s,
+          Menu.new({:forget, scope, key}, "Forget #{scope} note #{key}?", [
+            {"Cancel", "Keep note"},
+            {"Forget", "Delete permanently"}
+          ])
+        )
+
+      _ ->
+        fail(s, "Use /forget global|project KEY")
+    end
+  end
+
+  defp note_command(s, cmd), do: %{s | draft: {"/#{cmd} ", ""}}
+
+  defp permissions(s, dir) do
+    container =
+      s.root == dir && s.config[:environment] &&
+        Norn.Environment.info(s.config[:environment]).backend == :podman
+
+    show(s, Menu.permissions(dir, container, dir == s.root and !container))
+  end
+
+  defp grant(s, dir, mode) do
+    current = s.config[:environment]
+
+    cond do
+      mode == "chat" ->
+        reconfigure(%{s | context: []}, Norn.Access.configure(s.config, mode, false))
+
+      dir == s.root and mode == "isolated" and Norn.Environment.info(current).backend == :local ->
+        # Do not replace the live local environment or bind it twice.
+        case Norn.fork(s.id,
+               into: Norn.Tools.Family.destination("isolated"),
+               backend: :podman,
+               context: :empty
+             ) do
+          {:ok, id} ->
+            child = switch(%{s | owned: [Norn.info(id).environment | s.owned]}, {:ok, id})
+            grant(child, child.root, "isolated")
+
+          {:error, reason} ->
+            fail(s, reason)
+        end
+
+      dir == s.root ->
+        reconfigure(s, Norn.Access.configure(s.config, mode, s.config[:memory]))
+
+      true ->
+        open_workspace(s, dir, mode)
+    end
+  end
+
+  defp open_workspace(s, dir, mode) do
+    backend = if mode == "isolated", do: :podman, else: :local
+
+    known =
+      Enum.find(s.owned ++ Enum.map(Map.values(s.configs), & &1[:environment]), fn env ->
+        is_pid(env) and Process.alive?(env) and root(env) == dir
+      end)
+
+    result = if known, do: {:ok, known}, else: Norn.Environment.open_or_create(dir, backend)
+
+    with {:ok, env} <- result do
+      # A new directory after the first gets fresh grants and a fresh transcript.
+      base =
+        if s.root do
+          s.config
+          |> Keyword.put(:tools, [])
+          |> Keyword.update!(:skills, &Norn.Skills.without_project/1)
+          |> Keyword.delete(:system)
+        else
+          s.config
+        end
+
+      outcome =
+        with {:ok, opts} <-
+               Norn.Access.configure(
+                 Keyword.put(base, :environment, env),
+                 mode,
+                 s.config[:memory]
+               ) do
+          cond do
+            is_nil(s.id) ->
+              {:ok, %{s | config: opts, root: dir, access: access(opts)}}
+
+            is_nil(s.root) ->
+              with :ok <- Norn.permissions(s.id, opts), do: {:ok, updated(%{s | root: dir}, opts)}
+
+            true ->
+              with {:ok, id} <- Norn.session(opts),
+                   do: {:ok, switch(%{s | config: opts}, {:ok, id})}
+          end
+        end
+
+      case outcome do
+        {:ok, next} ->
+          if known, do: next, else: %{next | owned: [env | s.owned]}
+
+        {:error, r} ->
+          unless known, do: Norn.close_environment(env)
+          fail(s, r)
+      end
+    else
+      {:error, r} -> fail(s, r)
+    end
+  end
+
+  defp updated(s, opts) do
+    %{
+      s
+      | config: opts,
+        configs: Map.put(s.configs, s.id, opts),
+        access: access(opts),
+        notice: "Updated · /tools to inspect grants"
+    }
+  end
+
+  defp reconfigure(s, {:error, r}), do: fail(s, r)
+
+  defp reconfigure(s, {:ok, opts}) do
+    case Norn.permissions(s.id, opts) do
+      :ok -> updated(s, opts)
+      {:error, r} -> fail(s, r)
+    end
+  end
+
+  defp memory(s, enabled) do
+    cond do
+      is_nil(s.config[:store]) ->
+        fail(s, :ephemeral_memory)
+
+      s.config[:mode] == "chat" ->
+        fail(s, :chat_has_no_tools)
+
+      true ->
+        tools = List.delete(s.config[:tools], Norn.Tools.Memory)
+        tools = if enabled, do: [Norn.Tools.Memory | tools], else: tools
+        reconfigure(s, {:ok, Keyword.merge(s.config, tools: tools, memory: enabled)})
+    end
+  end
+
+  defp notes(s, forget?) do
+    case Norn.Memory.recall(s.config[:environment], "") do
+      {:ok, []} ->
+        log(
+          s,
+          :event,
+          "No saved notes. Use /remember project KEY TEXT or /remember global KEY TEXT."
+        )
+
+      {:ok, items} ->
+        rows = Enum.map(items, &{&1.scope <> " " <> &1.key, &1.text})
+
+        if forget?,
+          do: show(s, Menu.new(:forget, "Choose note to forget", rows)),
+          else:
+            log(s, :event, Enum.map_join(rows, "\n", fn {key, text} -> "#{key} · #{text}" end))
+
+      {:error, r} ->
+        fail(s, r)
+    end
+  end
+
+  defp remember(s, args) do
+    with [scope, key, text] <- String.split(args, " ", parts: 3, trim: true),
+         :ok <- Norn.Memory.save(scope, s.config[:environment], key, text) do
+      log(
+        s,
+        :event,
+        "Saved #{scope} note #{key}" <>
+          if(s.config[:memory], do: "", else: " · /memory to enable recall")
+      )
+    else
+      {:error, r} -> fail(s, r)
+      _ -> fail(s, "Use /remember global|project KEY TEXT")
+    end
+  end
+
+  defp environments(s, kind) do
+    origin = Norn.info(s.id).origin
+
+    parent =
+      if origin && origin in s.sessions && kind == :sessions,
+        do: [{origin, "Parent workspace"}],
+        else: []
+
+    rows =
+      for child <- Norn.Tools.Family.describe(s.id) do
+        {child.id, "#{child.name || "fork"} · #{child.backend} · #{child.status}"}
+      end
+
+    if parent ++ rows == [],
+      do: log(s, :event, "No live children. Use /fork DIR to make a separate copy."),
+      else:
+        show(
+          s,
+          Menu.new(
+            kind,
+            if(kind == :diff, do: "Preview changes", else: "Workspaces · Enter to switch"),
+            parent ++ rows
+          )
+        )
+  end
+
+  defp diff(s, id) do
+    if id in Norn.children(s.id) do
+      case Norn.diff(id) do
+        {:ok, []} ->
+          log(s, :event, "No changes in #{id}")
+
+        {:ok, rows} ->
+          changes =
+            Enum.map_join(rows, "\n", fn row -> "#{row.state}  #{row.path}\n#{row.preview}" end)
+
+          log(s, :event, changes <> "\nUse /merge #{id} PATH to import a file.")
+
+        {:error, r} ->
+          fail(s, r)
+      end
+    else
+      fail(s, :not_a_child)
+    end
+  end
+
+  defp merge(s, args) do
+    with [id, path] <- String.split(args, " ", parts: 2, trim: true),
+         true <- id in Norn.children(s.id),
+         %{permissions: %{"create_file" => create, "apply_patch" => edit}}
+         when create != :deny and edit != :deny <- Norn.info(s.id),
+         {:ok, merged} <- Norn.merge(id, [path]) do
+      log(s, :event, if(merged == [], do: "No changes", else: "Merged #{path}"))
+    else
+      false -> fail(s, :not_a_child)
+      {:error, r} -> fail(s, r)
+      _ -> fail(s, "Use /merge CHILD_ID PATH in a writable parent.")
+    end
+  end
+
   defp submit(s, prompt) do
     names = Keyword.get_values(s.context, :skills)
     files = Keyword.get_values(s.context, :files)
@@ -441,6 +741,7 @@ defmodule Norn.TUI.State do
         %{
           s
           | run: ref,
+            commands: 0,
             draft: {"", ""},
             partial: "",
             context: [],
@@ -473,10 +774,43 @@ defmodule Norn.TUI.State do
   defp progress(s, {:files_selected, paths}),
     do: log(s, :event, Enum.map_join(paths, "   ", &("@" <> &1)))
 
+  defp progress(s, {:memory_loaded, count}), do: log(s, :event, "Memory · #{count} notes")
+
   defp progress(s, {:tool_started, name, args}) do
-    path = if is_binary(args["path"]), do: "  " <> args["path"], else: ""
-    log(s, :event, name <> path)
+    s =
+      if name in ["bash", "run_command", "run_host_command"],
+        do: %{s | commands: s.commands + 1},
+        else: s
+
+    log(s, :event, Norn.Feedback.started(name, args))
   end
+
+  defp progress(s, {:tool_finished, "create_environment", {:ok, _}}) do
+    track_children(s)
+  end
+
+  defp progress(s, {:tool_finished, name, {status, result}})
+       when name in ["bash", "run_command", "run_host_command"] do
+    output = if is_binary(result), do: result, else: ProviderCLI.error(result)
+
+    log(
+      s,
+      if(status == :ok, do: :event, else: :error),
+      Norn.Feedback.clip(output)
+    )
+  end
+
+  defp progress(s, {:tool_finished, name, {:ok, result}})
+       when name in [
+              "create_file",
+              "apply_patch",
+              "replace_text",
+              "copy_skill_asset",
+              "create_document",
+              "memory_write",
+              "memory_forget"
+            ],
+       do: log(s, :event, "✓ " <> Norn.Feedback.clip(result))
 
   defp progress(s, {:tool_finished, name, {:error, reason}}),
     do: log(s, :error, "#{name} · #{ProviderCLI.error(reason)}")
@@ -495,13 +829,36 @@ defmodule Norn.TUI.State do
     }
 
     case result do
-      {:ok, text} -> log(s, :assistant, text)
-      {:error, :cancelled} -> log(s, :event, "Cancelled · ↑ recalls your prompt")
-      {:error, reason} -> log(s, :error, ProviderCLI.error(reason) <> "  ↑ recall")
+      {:ok, text} ->
+        log(s, :assistant, text) |> log(:event, "Commands started by Norn · #{s.commands}")
+
+      {:error, :cancelled} ->
+        log(s, :event, "Cancelled · ↑ recalls your prompt")
+
+      {:error, reason} ->
+        log(s, :error, ProviderCLI.error(reason) <> "  ↑ recall")
     end
   end
 
   defp progress(s, _), do: s
+
+  defp track_children(s) do
+    Enum.reduce(Norn.children(s.id) -- s.sessions, s, fn id, state ->
+      info = Norn.info(id)
+      opts = Terminal.session_options(id, s.config, info.selection.provider, info.selection.model)
+
+      log(
+        %{
+          state
+          | owned: [info.environment | state.owned],
+            sessions: state.sessions ++ [id],
+            configs: Map.put(state.configs, id, opts)
+        },
+        :event,
+        "Child #{id} · #{root(info.environment)} · /environments to switch"
+      )
+    end)
+  end
 
   defp fail(s, reason), do: %{s | notice: ProviderCLI.error(reason)}
   defp log(s, role, text), do: %{s | log: [{role, text} | s.log]}

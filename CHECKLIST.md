@@ -1,9 +1,12 @@
 # Runtime verification
 
-The checks below define the scope of Norn 0.5. Green means the listed behavior has been exercised. External provider availability is tracked separately.
+The checks below define the scope of Norn 0.6. Green means the listed behavior has been exercised. External provider availability is tracked separately.
 
 | Area | Verified behavior | Evidence |
 |---|---|---|
+| 🟢 Workspace modes | Live grant changes, approval-gated Bash and edits, globbing, Podman execution and child visibility. | [Access tests](test/access_test.exs), [Podman tests](test/integration/podman_test.exs), [terminal tests](test/tui_test.exs) |
+| 🟢 Memory | Private per-project and global notes, consent, cross-process recall and deletion. | [Access tests](test/access_test.exs), [CLI smoke test](test/cli_smoke.sh) |
+| 🟢 Skill handoffs | Linked skill instructions, declared templates, isolated paths and exclusive asset copying. | [Skill tests](test/skills_test.exs) |
 | 🟢 OTP supervision | A crashed model leaves the session usable. A killed session can recover from its journal. | [Session tests](test/norn_test.exs), [recovery tests](test/runtime_test.exs) |
 | 🟢 Provider adapters | OpenAI, Anthropic, Gemini, OpenRouter, Ollama and Codex handle model messages and tools through their adapters. | [Cloud fixtures](test/cloud_test.exs), [Ollama loopback](test/integration/ollama_test.exs), [Codex fixture](test/integration/codex_test.exs) |
 | 🟢 Shared sessions | Independent clients can observe, interrupt and grant actions on the same session. | [Socket tests](test/integration/service_test.exs) |

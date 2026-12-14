@@ -12,6 +12,7 @@ defmodule Norn.Session do
   @impl true
   def init({id, config, history, recovered}) do
     Process.flag(:trap_exit, true)
+    if config.origin, do: Registry.register(Norn.Registry, {:offspring, config.origin, id}, nil)
 
     state = %{
       id: id,
@@ -58,6 +59,22 @@ defmodule Norn.Session do
   @impl true
   def handle_call(:info, _, s), do: {:reply, snapshot(s), s}
 
+  def handle_call({:permissions, env, mode, memory, catalog}, _, s) do
+    cond do
+      s.run != nil ->
+        {:reply, {:error, :busy}, s}
+
+      s.config.environment != env and
+          (s.config.environment != nil or s.config.managed_environment == true) ->
+        {:reply, {:error, :different_workspace}, s}
+
+      true ->
+        config = %{s.config | mode: mode, catalog: catalog, memory: memory, environment: env}
+        monitor = s.env_ref || if(env, do: Process.monitor(env))
+        {:reply, :ok, %{s | config: config, env_ref: monitor}}
+    end
+  end
+
   def handle_call(:attach, {pid, _}, s) do
     observers = Map.put_new_lazy(s.observers, pid, fn -> Process.monitor(pid) end)
     {:reply, {:ok, snapshot(s)}, %{s | observers: observers}}
@@ -72,7 +89,9 @@ defmodule Norn.Session do
   def handle_call(:branch, _, %{run: nil} = s), do: {:reply, {:ok, s.config, s.history}, s}
   def handle_call(:branch, _, s), do: {:reply, {:error, :busy}, s}
 
-  def handle_call({:fork, _}, _, %{run: run} = s) when not is_nil(run),
+  # An approved create_environment tool runs inside this session's own
+  # task. Other clients must still wait for the current turn to finish.
+  def handle_call({:fork, _}, {pid, _}, %{run: %{task: task}} = s) when task.pid != pid,
     do: {:reply, {:error, :busy}, s}
 
   def handle_call({:fork, _}, _, %{config: %{environment: nil}} = s),
@@ -100,9 +119,7 @@ defmodule Norn.Session do
   def handle_call({:decision, _, _}, _, s), do: {:reply, {:error, :stale_request}, s}
 
   def handle_call({:event, id, {:authorize, name, args}}, from, %{run: %{id: id}} = s) do
-    action = Map.get(s.config.policy, name, Map.get(s.config.policy, "*", :allow))
-
-    case Norn.Tools.Host.policy(name, action) do
+    case Norn.Access.action(s.config, name) do
       :ask ->
         key = Journal.id()
         record(s, "approval_requested", %{name: name, request: key, arguments: args})
@@ -139,6 +156,7 @@ defmodule Norn.Session do
   end
 
   defp start_run(s, config, text, from) do
+    config = Norn.Tools.Family.bind(config, s.id)
     owner = self()
     id = Journal.id()
 
@@ -293,6 +311,11 @@ defmodule Norn.Session do
     %{
       id: s.id,
       name: s.config.name,
+      origin: s.config.origin,
+      mode: s.config.mode,
+      memory: s.config.memory,
+      permissions:
+        Map.new(s.config.catalog, fn {name, _} -> {name, Norn.Access.action(s.config, name)} end),
       environment: s.config.environment,
       selection: Norn.Providers.describe(s.config.model),
       usage: s.usage,

@@ -5,6 +5,24 @@ defmodule Norn.PodmanTest do
   alias Norn.Tools
   import TestModel, only: [ask: 3]
 
+  test "isolated mode includes worker shell and glob, excludes host programs", %{tmp_dir: tmp} do
+    flags = %{"mode" => "isolated", "workspace" => tmp, "skills" => false}
+    assert {:ok, opts, env} = Norn.Options.build(flags, nil)
+    on_exit(fn -> Norn.close_environment(env) end)
+    {:ok, id} = Norn.session([model: TestModel] ++ opts)
+    tools = Norn.info(id).tools
+    assert "run_command" in tools
+    refute "bash" in tools
+    refute "run_host_command" in tools
+
+    assert {:ok, "Created example.txt"} =
+             ask(id, "create_file", %{path: "example.txt", content: "ready"})
+
+    assert {:ok, "example.txt"} = ask(id, "glob", %{pattern: "**/*.txt"})
+    assert {:ok, "ready\nexit status 0\n"} = ask(id, "run_command", %{command: "cat example.txt"})
+    assert {:error, :use_isolated_mode} = Norn.Access.configure(opts, "agent", false)
+  end
+
   test "fork starts an isolated Elixir worker, shares its files, then stops", %{tmp_dir: tmp} do
     source = Path.join(tmp, "parent")
     File.mkdir!(source)

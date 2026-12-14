@@ -6,6 +6,12 @@ defmodule Norn.Tools.Code do
   def tools,
     do: [
       %{
+        name: "glob",
+        description:
+          "Find up to 500 workspace files by relative pattern. * and ? match within one component, ** spans directories.",
+        fields: %{"pattern" => "For example **/*.md"}
+      },
+      %{
         name: "search",
         description: "Find literal text in workspace files (up to 100 matches).",
         fields: %{"text" => "Search string"}

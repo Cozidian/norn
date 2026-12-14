@@ -1,4 +1,4 @@
-# Using Norn 0.5
+# Using Norn 0.6
 
 Build the local executable with `mix escript.build`. Use `./norn` in the checkout or put the executable on your PATH. You need Erlang/OTP 29 on the host. All commands also work through `mix norn` with Elixir 1.20.
 
@@ -20,14 +20,37 @@ Run `./norn` in a terminal for a provider picker or `./norn tui --provider codex
 
 - **Compose** with Enter to send and Alt-Enter for a new line. Bracketed paste inserts text into the editor. Use Ctrl-A and Ctrl-E to jump, Ctrl-U to clear the text, ↑ and ↓ for recall, and PgUp and PgDn to read older output. Esc cancels a run or closes a picker. Ctrl-D exits.
 - **Choose context** with `$` or `@` at the start of a word. Type to search, then press Enter or Tab to select. Repeat to add more. Choose an item again to remove it, press Backspace on an empty draft to remove the last choice or use `/clear`. Type `$$` or `@@` for a literal symbol. Ctrl-K opens commands while editing.
-- **Choose skills** from the session's index. The preview marks automatic matches. An explicit choice replaces the automatic match for this turn and combines with any skills already pinned via `--skill`. A skill does not automatically activate other skills it mentions. Choose the specific skill you want.
-- **Attach files** from `--workspace DIR`. Without a workspace, `@` offers to start a new session with read access to the current directory. The picker lists up to 5,000 paths, skipping symlinks, `.git`, `node_modules`, `_build`, `deps`, `.venv` and `.cache`. Select up to 12 UTF-8 text files of at most 256 KiB each. The context budget still applies. For binary documents use the document tools.
+- **Choose skills** from the session's index. The preview marks automatic matches. An explicit choice replaces the automatic match for this turn and combines with any skills already pinned via `--skill`. The model can request a declared [linked skill or asset](#installed-skills).
+- **Attach files** from `--workspace DIR`. Without a workspace, `@` offers read access to the current directory. The picker lists up to 5,000 paths, skipping symlinks, `.git`, `node_modules`, `_build`, `deps`, `.venv` and `.cache`. Select up to 12 UTF-8 text files of at most 256 KiB each. The context budget still applies. For binary documents use the document tools.
 - **Review access** before sending. A selected file goes through the same `read_file` policy and environment as a tool call. If any read fails or is denied, the turn stops before inference. The provider receives file contents as user data. The attachment step retains paths in history. Model answers and separate tool calls can still record contents. Use `--ephemeral` to disable local journals.
 - **Switch models** with `/model` or Ctrl-P. A different model opens a fresh conversation in the same environment. This keeps existing messages with their original provider. Use `/sessions` to return, `/new` to start fresh or `/branch` to copy the conversation with its grants. `/quit` closes the local runtime. Use the service below for conversations that outlive the terminal.
 
 The full-screen client uses OTP terminal input and ANSI output. Set `NO_COLOR=1` to turn off styling. `chat` falls back to the line interface for redirected input or output and dumb terminals. The line interface retains `/skills`, `/new PROVIDER MODEL` and `/cancel`. Use `./norn help` for CLI options.
 
 Elixir clients can supply the same one-turn selections with `Norn.submit(id, "Review the draft", skills: ["editor"], files: ["draft.md"])`. Supply indexed names and workspace-relative paths. Attach first with `Norn.attach(id)` to receive events and approval requests.
+
+## Memory
+
+Memory is opt-in. Use `/memory` to inspect local notes, enable recall or turn it off. Use `--memory` to enable it at launch. The selection follows the session's grants when opening another model. An enabled provider receives notes at the next prompt. Turning recall off prevents future loading. Ephemeral sessions disable memory.
+
+```text
+/remember global units Use metric measurements
+/remember project verify Run mix test before handing off
+/forget project verify
+```
+
+The same notes can be managed offline. Project operations require an existing workspace.
+
+```sh
+./norn memory put global units "Use metric measurements"
+./norn memory put project verify "Run mix test" --workspace .
+./norn memory list --workspace .
+./norn memory forget project verify --workspace .
+```
+
+Each note lives in a private Markdown file under `$NORN_HOME/memory/global/` or `$NORN_HOME/memory/project-<sha256>/`. The hash uses the expanded workspace path. Sessions in one directory share project notes, while copies and moved projects have separate keys. Keep the runtime directory outside workspaces. Each scope holds up to 32 notes of 2,048 bytes each. Saving an existing key replaces it.
+
+Each turn includes up to 12 notes ordered by key, reserving space for both scopes. They are supplied as user data, with project preferences taking precedence over global ones. `memory_search` can retrieve more by substring. Model calls to `memory_write` and `memory_forget` require approval and are denied in Read mode. Direct user commands manage the files locally. Automatic recall omits the injected text from the saved user message. Tool calls and model replies can still include notes. Forgetting a note leaves old journals, checkpoints and provider copies intact. Avoid storing secrets.
 
 ## Share a running conversation
 
@@ -95,7 +118,21 @@ The editor and reader have independent histories and grants. They see each other
 
 Only a live fork with its parent environment available supports `diff` and `merge`. The service keeps hashes of the initial text files in memory. `diff` previews the first 500 lines and limits each preview to 2,048 characters. Inspect full files before merging. Explicitly selected new and modified UTF-8 files up to 256 KiB can be applied if the parent still matches the baseline. A conflict blocks the selection. Binary files, deletions, and automatic conflict resolution are outside this operation. Each replacement is atomic individually. An I/O failure midway through a batch can leave earlier files applied.
 
+### Child workspaces
+
+Type `/fork /path/to/new-directory` to copy the current workspace and conversation. Switch back with `/environments`. From the parent, use `/diff` to select a live child and `/merge CHILD_ID relative/path` to import one reviewed file. The source stays unchanged until you merge. A branch shares its workspace and appears in `/sessions`.
+
+In Agent and Isolated modes, the model can request `create_environment`. Approval creates an idle copy in a private temporary directory with the same backend and system instructions. The tool copies no prior turns, launches no extra inference and cannot merge files. It allows up to eight direct live children. `list_environments` returns their IDs, names, backends and status. `environment_diff` exposes change previews for direct children only. In the SDK use `Norn.children(id)` or `Norn.Tools.Family.describe(id)`.
+
+Workspace copies drop host Bash, named host programs, MCP and the parent project's skill index. Local copies separate file edits, but share the host OS. Temporary directories can remain after exit. Move important work to a durable location. The live parent link and merge baseline last for this runtime only.
+
 ## Tools and permissions
+
+The default TUI offers the current directory after model selection. Select Directory to enter a different path. Confirming can create a missing final directory under an existing parent. Use `/permissions` while idle to change tools without losing the conversation. Switching to another directory starts a new conversation. `/tools` lists base tools and their effective approval rules. Already-sent context stays in the transcript when you reduce permissions.
+
+- `--mode chat` disables workspace tools and memory. `--mode read --workspace .` grants read tools. `glob` supports `*`, `?` and recursive `**` in relative paths, with up to 500 results.
+- `--mode agent --workspace .` asks for approval on every file change and host Bash invocation. Check the edit preview, then type `y` or press Enter to deny. Bash starts in the workspace with your OS privileges and can reach other files and the network. Type `allow REQUEST_ID` for that exact command. GNU timeout limits the run to 15 seconds and Norn captures up to 64 KiB. The TUI shows a clipped preview. Command counts cover Norn-dispatched invocations only.
+- `--mode isolated --workspace DIR` mounts that directory read-write in the [Podman worker](README.md#rootless-podman-on-linux). Changing a live local workspace to Isolated creates a temporary Podman fork instead. The parent keeps the original. Use `/environments` to return. The container shell runs without approval by default. Add `--approve` to review each tool.
 
 ```sh
 ./norn tools --workspace . --write
@@ -127,7 +164,8 @@ The CLI indexes the names and descriptions of installed skills at session creati
 - To trust project instructions, add `--project-skills`. This gives `.agents/skills` in the explicit workspace or current directory priority. Project skill directories must be real directories. Only enable this for projects you trust. Use `skill_dirs` in the JSON defaults or a profile to replace the personal search roots with a list of absolute paths.
 - The front matter must contain a name and description. The reader supports plain or quoted scalars and indented descriptions using `>` or `|`. The header must end within the first 8 KiB. `disable-model-invocation: true` makes a skill manual. Each instruction file or guide is limited to 64 KiB of UTF-8 text.
 - A local keyword match selects at most one automatic skill per prompt, favoring an exact name. Pin one or more skills by repeating `--skill NAME` or `--skill /path/to/SKILL.md`. Pinning named skills replaces automatic selection. Plain Markdown files supplied explicitly still work as static instructions. Use `--no-skills` to disable automatic selection or `/skills` to list indexed names during local chat.
-- Matched instructions and at most one relevant linked guide go to the selected provider for that turn. Other referenced guides can be read with `read_skill_resource`. Only relative Markdown links to `.md` or `.txt` files within the skill folder are eligible. Absolute paths, parent traversal and symlinks inside the skill are refused. The directory remains separate from the working project. No file tools or command permissions are necessary for matching.
+- Matched instructions and at most one relevant linked guide go to the provider for that turn. A backtick-quoted installed skill name or a Markdown link to `../NAME/SKILL.md` can expose that skill through `read_skill_resource`. Resolution uses the trusted index, skips manual entries, deduplicates cycles and stops at eight additional skills. Request `SKILL.md` with the linked skill name.
+- A declared relative Markdown link or backtick-quoted text asset such as `template.html` can be read from the skill directory. Norn supports selected text, source and markup formats up to 64 KiB. Absolute paths, hidden components, traversal and internal symlinks are refused. `copy_skill_asset` needs file creation access, respects the resource and creation policies and never overwrites or executes the asset.
 - A `skills_selected` event records names and chosen guides. Automatic instruction text is transient. Explicitly requested tool results, user messages and model responses may still contain guide text in the journal. Use `--ephemeral` for private local work. Reopen a service session with `session open` to select skills again after recovery. For the Elixir SDK, opt in with `Norn.session(model: model, skills: :auto)` or pass the catalog returned by `Norn.Skills.configure/1`.
 
 ### Approved host commands

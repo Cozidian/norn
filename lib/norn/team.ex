@@ -43,7 +43,7 @@ defmodule Norn.Team do
          Enum.all?(jobs, fn j ->
            is_binary(j.id) and is_binary(j.prompt) and Keyword.keyword?(j.options) and
              is_list(j.depends_on) and Enum.all?(j.depends_on, &(&1 in ids)) and
-             !Enum.any?(j.options[:policy] || %{}, fn {_, v} -> v == :ask end)
+             !Norn.Access.interactive?(j.options)
          end) and acyclic?(jobs, []) do
       execute(jobs, %{}, max)
     else

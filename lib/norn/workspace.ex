@@ -3,6 +3,30 @@ defmodule Norn.Workspace do
   # This module also runs inside the container. Keep it independent of the host.
   @limit 256 * 1024
 
+  def execute(root, "glob", %{"pattern" => pattern})
+      when is_binary(pattern) and byte_size(pattern) in 1..256 do
+    parts = Path.split(pattern)
+
+    if Path.type(pattern) == :relative and ".." not in parts and length(parts) <= 32 do
+      matchers =
+        for part <- parts, part != "." do
+          if part == "**" do
+            :recursive
+          else
+            source =
+              Regex.escape(part) |> String.replace("\\*", ".*") |> String.replace("\\?", ".")
+
+            Regex.compile!("\\A" <> source <> "\\z", "us")
+          end
+        end
+
+      hits = paths(root) |> Stream.filter(&matches?(Path.split(&1), matchers)) |> Enum.take(500)
+      {:ok, Enum.join(Enum.sort(hits), "\n")}
+    else
+      {:error, :invalid_path}
+    end
+  end
+
   def execute(root, "list_files", %{"path" => path}) do
     with {:ok, dir} <- resolve(root, path),
          {:ok, entries} <- File.ls(dir) do
@@ -102,6 +126,21 @@ defmodule Norn.Workspace do
   end
 
   def execute(_, _, _), do: {:error, :invalid_operation}
+
+  # Advance a set of pattern positions. A recursive wildcard can skip a
+  # component or consume it, without following links or expanding a host glob.
+  defp matches?(parts, matchers) do
+    positions =
+      Enum.reduce(parts, [matchers], fn part, states ->
+        states |> Enum.flat_map(&advance(&1, part)) |> Enum.uniq()
+      end)
+
+    Enum.any?(positions, &Enum.all?(&1, fn m -> m == :recursive end))
+  end
+
+  defp advance([], _), do: []
+  defp advance([:recursive | rest] = all, part), do: [all | advance(rest, part)]
+  defp advance([match | rest], part), do: if(Regex.match?(match, part), do: [rest], else: [])
 
   defp edit(%{"old" => old, "new" => new}, {:ok, current})
        when is_binary(old) and old != "" and is_binary(new) do

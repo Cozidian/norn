@@ -66,9 +66,31 @@ defmodule Norn.Tools.Host do
       "\nType allow #{key} to approve once, or press Enter to deny. "
   end
 
-  def approval(name, args, _key), do: "Allow #{name} #{inspect(args)}? [y/N] "
+  def approval("bash", %{"command" => command}, key) do
+    "HOST Bash · your user, starting in the workspace. Can access files outside it.\n" <>
+      inspect(command, printable_limit: :infinity) <>
+      "\nType allow #{key} to run once. Empty Enter denies. "
+  end
 
-  def decision(@name, key, input), do: if(input == "allow " <> key, do: :allow, else: :deny)
+  def approval("create_environment", args, _) do
+    "Copy workspace files (including uncommitted files) to a private temporary directory for #{inspect(args["name"])}? [y/N] "
+  end
+
+  def approval(name, args, _) when name in ["memory_write", "memory_forget"] do
+    "Persistent #{name}  #{inspect(args, printable_limit: :infinity)} [y/N] "
+  end
+
+  def approval(name, args, _) when name in ["replace_text", "apply_patch", "create_file"] do
+    "Review workspace change\n" <>
+      Norn.TUI.Input.clean(Norn.Feedback.change(name, args)) <> "\nApply change? [y/N] "
+  end
+
+  def approval(name, args, _key),
+    do: "Allow #{name} #{inspect(args, printable_limit: :infinity, limit: :infinity)}? [y/N] "
+
+  def decision(name, key, input) when name in [@name, "bash"],
+    do: if(input == "allow " <> key, do: :allow, else: :deny)
+
   def decision(_, _, input), do: if(input in ["Y", "y"], do: :allow, else: :deny)
 
   def call(@name, %{"program" => program, "arguments" => argv}, env, {timeout, paths}) do
@@ -84,19 +106,19 @@ defmodule Norn.Tools.Host do
         {:error, :invalid_arguments}
 
       true ->
-        run(timeout, program, argv)
+        run(timeout, program, argv, System.user_home!())
     end
   end
 
-  defp run(timeout, program, args) do
+  def run(timeout, program, args, dir) do
     port =
       Port.open({:spawn_executable, timeout}, [
         :binary,
         :exit_status,
         :stderr_to_stdout,
         :use_stdio,
-        cd: System.user_home!(),
-        env: Norn.Auth.scrub_env(),
+        cd: dir,
+        env: [{~c"BASH_ENV", false}, {~c"ENV", false} | Norn.Auth.scrub_env()],
         args: ["--kill-after=1s", "#{div(@timeout, 1000)}s", program | args]
       ])
 

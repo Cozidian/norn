@@ -28,6 +28,13 @@ printf 'A verified layout guide.' > "$work/skills/fixture/layout.md"
 ./norn skills match 'fixture layout' | grep -q '"guide":"layout.md"'
 test "$(./norn skills match --no-skills 'fixture layout')" = '[]'
 printf "Norn" > "$work/project/a.md"
+./norn memory put global language "Plain text"
+./norn memory put project workflow "Use fixtures" --workspace "$work/project"
+./norn memory list --workspace "$work/project" | python3 -c '
+import sys, json
+assert {n["key"] for n in json.load(sys.stdin)} == {"language", "workflow"}'
+./norn memory forget global language
+test "$(./norn memory list)" = '[]'
 ./norn start
 trap './norn stop >/dev/null 2>&1 || true' EXIT
 session="$(./norn session new --provider codex --model fixture --workspace "$work/project")"

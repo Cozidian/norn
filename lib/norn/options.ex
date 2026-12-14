@@ -27,6 +27,8 @@ defmodule Norn.Options do
           provider: :string,
           model: :string,
           workspace: :string,
+          mode: :string,
+          memory: :boolean,
           podman: :boolean,
           shell: :boolean,
           write: :boolean,
@@ -137,6 +139,8 @@ defmodule Norn.Options do
   end
 
   def build(flags, store) do
+    flags = if flags["mode"] == "isolated", do: Map.put(flags, "podman", true), else: flags
+
     with :ok <- check(flags),
          {:ok, skills} <- Norn.Skills.configure(flags),
          {:ok, system} <- instructions(flags, skills),
@@ -175,12 +179,33 @@ defmodule Norn.Options do
           image: image
         ] ++ selected
 
-      {:ok, opts, owned}
+      case Norn.Access.configure(opts, flags["mode"], flags["memory"]) do
+        {:ok, opts} ->
+          {:ok, opts, owned}
+
+        {:error, _} = error ->
+          if owned, do: Norn.close_environment(owned)
+          error
+      end
     end
   end
 
   defp check(f) do
     cond do
+      f["ephemeral"] && f["memory"] ->
+        {:error, :ephemeral_memory}
+
+      f["mode"] == "chat" &&
+          (f["workspace"] || f["share"] || f["memory"] || f["host_command"] || f["mcp"]) ->
+        {:error, :chat_has_no_tools}
+
+      f["mode"] in ["read", "chat"] &&
+          (f["write"] || f["shell"] || f["host_command"] || f["mcp"] || f["delegate"]) ->
+        {:error, :incompatible_mode}
+
+      f["mode"] == "isolated" && (f["mcp"] || f["delegate"]) ->
+        {:error, :incompatible_mode}
+
       f["host_command"] && (f["podman"] || f["share"]) ->
         {:error, :host_requires_local_session}
 

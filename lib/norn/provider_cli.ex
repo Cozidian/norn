@@ -226,6 +226,24 @@ defmodule Norn.ProviderCLI do
       "Codex returned no final answer. Check the model with norn models codex and your sign-in with norn providers."
 
   def error(:missing_model), do: "Select a model with norn tui or supply --model ID."
+  def error(:invalid_mode), do: "Choose chat, read, agent or isolated."
+  def error(:incompatible_mode), do: "The selected tools conflict with this permission mode."
+
+  def error(:chat_has_no_tools),
+    do: "Chat has no workspace tools or memory. Use /permissions to change modes."
+
+  def error(:ephemeral_memory), do: "Persistent memory is disabled for ephemeral sessions."
+  def error(:invalid_note), do: "Use nonempty UTF-8 text of at most 2048 bytes."
+
+  def error(:invalid_note_key),
+    do: "Use a short key with letters, digits, underscores or hyphens."
+
+  def error(:invalid_scope_name), do: "Choose global or project."
+  def error(:not_a_child), do: "Choose a direct child with /environments."
+
+  def error(:podman_start_failed),
+    do: "Could not start Podman. Build the local worker image as described in RUNTIME.md."
+
   def error(:workspace_required), do: "Start with --workspace DIR to grant workspace access."
   def error(:invalid_attachments), do: "Attach at most 12 text files per turn."
 

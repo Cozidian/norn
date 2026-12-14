@@ -1,0 +1,124 @@
+defmodule Norn.Access do
+  @moduledoc "Build session grants from the selected mode. Never soften an explicit denial."
+  alias Norn.Tools
+  @modes ~w(chat read agent isolated)
+  @always_ask ~w(bash run_host_command memory_write memory_forget create_environment)
+  @writes ~w(create_file apply_patch replace_text create_document copy_skill_asset)
+  def defaults(opts) do
+    # An explicit SDK tool list can narrow a mode. Never recreate a host
+    # grant stripped from a fork when starting a new chat in that fork.
+    if opts[:mode] == nil and opts[:memory] != true do
+      {:ok, opts}
+    else
+      with {:ok, configured} <- configure(opts, opts[:mode], opts[:memory]) do
+        if Keyword.has_key?(opts, :tools) do
+          {:ok,
+           Keyword.update!(configured, :tools, fn tools ->
+             Enum.filter(tools, &(&1 in opts[:tools] or &1 == Tools.Memory))
+           end)}
+        else
+          {:ok, configured}
+        end
+      end
+    end
+  end
+
+  def interactive?(opts) do
+    config = %{mode: opts[:mode], policy: opts[:policy] || %{}}
+
+    Enum.any?(config.policy, fn {_, v} -> v == :ask end) or
+      Enum.any?(opts[:tools] || [], fn mod ->
+        Enum.any?(Norn.Tool.discover(mod), &(action(config, &1.name) == :ask))
+      end)
+  end
+
+  def action(config, name) do
+    policy = config.policy
+    selected = Map.get(policy, name, Map.get(policy, "*", :allow))
+
+    cond do
+      selected == :deny ->
+        :deny
+
+      config.mode == "read" and name in ["memory_write", "memory_forget"] ->
+        :deny
+
+      name == "copy_skill_asset" ->
+        checks = [selected, action(config, "create_file"), action(config, "read_skill_resource")]
+
+        cond do
+          :deny in checks -> :deny
+          :ask in checks -> :ask
+          true -> :allow
+        end
+
+      name in @always_ask ->
+        :ask
+
+      config.mode == "agent" and name in @writes ->
+        :ask
+
+      true ->
+        selected
+    end
+  end
+
+  def configure(opts, mode, memory) do
+    env = opts[:environment]
+    backend = if env, do: Norn.Environment.info(env).backend
+
+    cond do
+      mode != nil and mode not in @modes ->
+        {:error, :invalid_mode}
+
+      mode in ["read", "agent", "isolated"] and is_nil(env) ->
+        {:error, :workspace_required}
+
+      mode == "isolated" and backend != :podman ->
+        {:error, :podman_required}
+
+      mode == "agent" and backend == :podman ->
+        {:error, :use_isolated_mode}
+
+      true ->
+        base = Keyword.get(opts, :tools, []) |> Enum.reject(&(&1 in [Tools.Memory, Tools.Family]))
+
+        tools =
+          case mode do
+            nil ->
+              base
+
+            "chat" ->
+              []
+
+            "read" ->
+              [Tools.Read, Tools.Code] ++ Enum.filter(base, &(&1 == Tools.Documents))
+
+            "agent" ->
+              [Tools.Read, Tools.Code, Tools.Write, Tools.Bash, Tools.Family] ++
+                Enum.reject(base, &(&1 == Tools.Shell))
+
+            "isolated" ->
+              [Tools.Read, Tools.Code, Tools.Write, Tools.Shell, Tools.Family]
+          end
+
+        memory = memory == true and mode != "chat"
+        tools = if memory, do: [Tools.Memory | tools], else: tools
+        {:ok, Keyword.merge(opts, tools: Enum.uniq(tools), mode: mode, memory: memory)}
+    end
+  end
+
+  def fork_catalog(catalog, backend) do
+    catalog =
+      Map.drop(catalog, ["run_host_command", "bash"])
+      |> Map.reject(fn {_, {tool, _}} -> match?({Norn.MCP, _}, tool) end)
+
+    if backend == :podman do
+      Map.reject(catalog, fn {_, {tool, _}} ->
+        tool in [Tools.Documents, Tools.CreateDocument]
+      end)
+    else
+      Map.delete(catalog, "run_command")
+    end
+  end
+end

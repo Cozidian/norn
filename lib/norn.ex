@@ -37,6 +37,8 @@ defmodule Norn do
     :image,
     :stream,
     :managed_environment,
+    :mode,
+    :memory,
     :skills
   ]
   def session(opts) do
@@ -100,7 +102,7 @@ defmodule Norn do
 
     with {:ok, config, history} <- call(id, :branch),
          {:ok, messages} <- branch_history(history, opts) do
-      start(%{config | parent: id, name: opts[:name], image: nil}, messages)
+      start(%{config | parent: id, origin: nil, name: opts[:name], image: nil}, messages)
     end
   end
 
@@ -143,6 +145,7 @@ defmodule Norn do
          {:ok, model} <- resolve_model(opts[:provider], opts[:model]),
          true <- is_integer(steps) and steps > 0,
          :ok <- check_environment(env),
+         {:ok, opts} <- Norn.Access.defaults(opts),
          {:ok, skills} <- Norn.Skills.normalize(opts[:skills]),
          {:ok, catalog} <- Tool.catalog(Keyword.get(opts, :tools, [])) do
       config = %{
@@ -156,6 +159,9 @@ defmodule Norn do
         name: opts[:name],
         store: opts[:store],
         parent: nil,
+        origin: nil,
+        mode: opts[:mode],
+        memory: opts[:memory],
         stream: opts[:stream],
         managed_environment: opts[:managed_environment],
         image: opts[:image]
@@ -210,6 +216,20 @@ defmodule Norn do
   @doc "Get the session's tool names, environment pid, completed history and active run."
   def info(id), do: call(id, :info)
 
+  @doc "Change the tool grants of an idle local session, keeping its workspace and history."
+  def permissions(id, opts) do
+    with :ok <- check_environment(opts[:environment]),
+         {:ok, opts} <- Norn.Access.defaults(opts),
+         {:ok, catalog} <- Tool.catalog(Keyword.fetch!(opts, :tools)),
+         do: call(id, {:permissions, opts[:environment], opts[:mode], opts[:memory], catalog})
+  end
+
+  @doc "Live direct workspace forks. Branches sharing a workspace are separate conversations."
+  def children(id) do
+    Registry.select(Norn.Registry, [{{{:offspring, id, :"$1"}, :_, :_}, [], [:"$1"]}])
+    |> Enum.sort()
+  end
+
   @doc "Stop the model loop. Previously dispatched environment operations may finish."
   def cancel(id), do: call(id, :cancel)
 
@@ -224,7 +244,7 @@ defmodule Norn do
   backend unless :backend is set. Pass context: :empty to keep only system text.
   """
   def fork(id, opts) do
-    opts = Keyword.validate!(opts, [:into, :backend, :context])
+    opts = Keyword.validate!(opts, [:into, :backend, :context, :name])
     into = Keyword.fetch!(opts, :into)
     context = Keyword.get(opts, :context, :inherit)
 
@@ -237,10 +257,13 @@ defmodule Norn do
         if context == :inherit, do: history, else: Enum.filter(history, &(&1.role == :system))
 
       # A workspace fork must not inherit access to host commands or the parent project files.
-      catalog = Map.delete(config.catalog, "run_host_command")
+      catalog = Norn.Access.fork_catalog(config.catalog, Keyword.get(opts, :backend, backend))
       config = %{config | catalog: catalog, skills: Norn.Skills.without_project(config.skills)}
 
-      case start(%{config | environment: env, parent: id, name: nil, image: nil}, messages) do
+      case start(
+             %{config | environment: env, parent: id, origin: id, name: opts[:name], image: nil},
+             messages
+           ) do
         {:error, _} = error ->
           close_environment(env)
           error

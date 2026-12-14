@@ -4,6 +4,15 @@ defmodule Norn.TUI.Menu do
   @commands [
     {"model", "Choose a model · new session"},
     {"provider", "Switch providers · new session"},
+    {"permissions", "Chat, Read, Agent or Isolated"},
+    {"workspace", "Open a directory and select permissions"},
+    {"tools", "Inspect tools and approval rules"},
+    {"memory", "View, enable or edit global and project notes"},
+    {"remember", "Save a named Markdown note"},
+    {"forget", "Remove a named note"},
+    {"environments", "View parent and child workspaces"},
+    {"diff", "Preview a child workspace"},
+    {"merge", "Import one reviewed file from a child"},
     {"skills", "Select instructions for this turn   $"},
     {"files", "Attach workspace text for this turn   @"},
     {"clear", "Remove next-turn selections"},
@@ -27,6 +36,40 @@ defmodule Norn.TUI.Menu do
   }
 
   def commands, do: new(:commands, "Commands", @commands)
+
+  def permissions(dir, container?, copying?) do
+    path = if File.dir?(dir), do: dir, else: "Create " <> dir
+
+    modes = [
+      {"agent", "Read files · ask before edits and host Bash"},
+      {"read", "Read, search and inspect files"},
+      {"isolated",
+       if(copying?,
+         do: "Fork into a temporary Podman copy",
+         else: "Podman · can change files in this directory"
+       )},
+      {"chat", "Conversation only · disable workspace tools"},
+      {"directory", "Choose another directory…"}
+    ]
+
+    modes = if container?, do: List.keydelete(modes, "agent", 0), else: modes
+    new({:permissions, dir}, "Workspace permissions", modes) |> Map.put(:path, path)
+  end
+
+  def memory(enabled) do
+    label =
+      if enabled,
+        do: {"Disable", "Stop loading notes for future turns"},
+        else: {"Enable", "Send global and project notes to this provider"}
+
+    new(:memory, "Memory · #{if enabled, do: "on", else: "off"}", [
+      {"View", "Inspect local notes"},
+      label,
+      {"Global", "Remember a preference for every project"},
+      {"Project", "Remember a preference for this workspace"},
+      {"Forget", "Choose a saved note to remove"}
+    ])
+  end
 
   def providers do
     rows =

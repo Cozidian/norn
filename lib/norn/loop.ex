@@ -4,6 +4,7 @@ defmodule Norn.Loop do
   def run(config, history, prompt, emit) do
     {config, history} = Norn.Skills.prepare(config, history, prompt, emit)
     text = Norn.Turn.attach(config, prompt, emit)
+    text = Norn.Memory.attach(config, text, emit)
 
     # Attachments are input to this turn only. Keep their paths for context.
     with {:ok, answer, [input | rest]} <- respond(config, history, text, emit) do

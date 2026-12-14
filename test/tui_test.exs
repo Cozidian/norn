@@ -51,6 +51,65 @@ defmodule Norn.TUITest do
     Enum.join(lines, "\n")
   end
 
+  test "startup offers an explicit workspace decision and permissions change in place", c do
+    s = State.init(c.config, nil, true) |> loaded() |> keys("\r")
+    assert s.menu.kind == {:permissions, File.cwd!()}
+    assert Norn.info(s.id).tools == []
+    s = State.key(s, :escape)
+    assert s.root == nil
+    dir = Path.join(c.tmp_dir, "new project")
+    s = keys(s, "/workspace #{dir}\r")
+    assert render(s) =~ "Create"
+    refute File.exists?(dir)
+    s = keys(s, "agent\r")
+    assert s.root == dir
+    assert s.config[:mode] == "agent"
+    id = s.id
+    assert render(keys(s, "/tools\r"), {110, 45}) =~ "bash"
+    assert Norn.info(id).permissions["create_file"] == :ask
+    s = keys(s, "/permissions\rread\r")
+    assert s.id == id
+    assert Norn.info(id).mode == "read"
+    refute "bash" in Norn.info(id).tools
+    s = keys(s, "/permissions\rchat\r")
+    assert s.id == id
+    assert Norn.info(id).tools == []
+    assert keys(s, "/memory\r").notice =~ "ephemeral"
+    State.key(s, :quit)
+  end
+
+  test "TUI memory settings and direct children are visible to the parent", c do
+    previous = System.get_env("NORN_HOME")
+    System.put_env("NORN_HOME", Path.join(c.tmp_dir, "private"))
+
+    on_exit(fn ->
+      if previous, do: System.put_env("NORN_HOME", previous), else: System.delete_env("NORN_HOME")
+    end)
+
+    config = Keyword.put(c.config, :store, Path.join(Norn.Journal.root(), "history"))
+    root = Path.join(c.tmp_dir, "source")
+    child = Path.join(c.tmp_dir, "child")
+    s = State.init(config, nil) |> loaded() |> keys("\r/workspace #{root}\ragent\r")
+    assert s.root == root
+    s = keys(s, "/remember project build mix test\r/memory\renable\r")
+    assert s.config[:memory]
+    assert Norn.info(s.id).memory
+    assert render(keys(s, "/memory\rview\r")) =~ "mix test"
+    s = keys(s, "/memory\rdisable\r")
+    refute Norn.info(s.id).memory
+    parent = s.id
+    s = keys(s, "/fork #{child}\r")
+    id = s.id
+    assert Norn.children(parent) == [id]
+    File.write!(Path.join(child, "a file"), "updated")
+    s = keys(s, "/environments\r\r")
+    assert s.id == parent
+    assert keys(s, "/diff\r\r") |> render() =~ "updated"
+    s = keys(s, "/merge #{id} a file\r")
+    assert File.read!(Path.join(root, "a file")) == "updated"
+    State.key(s, :quit)
+  end
+
   test "an unknown model cannot start a session, including via /new", c do
     s = State.init([model: "oops"] ++ c.config, nil) |> loaded()
     assert is_nil(s.id)

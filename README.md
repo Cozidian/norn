@@ -22,7 +22,7 @@ mix escript.build
 
 The [offline demo](examples/demo.exs) uses scripted model responses and real tool calls. Two sessions change an Elixir module and a Markdown guide to agree on a 14-day trial. A fork tries a different policy. The demo checks the original files and restores a conversation from disk.
 
-`./norn` opens the interactive terminal. Choose a provider, then filter its model list by typing. Use ↑ and ↓ to move and Enter to select. Press `$` for skills, `@` for files or `/` for commands. Choosing a model sends no prompt.
+`./norn` opens the interactive terminal. Choose a provider, then filter its model list by typing. Use ↑ and ↓ to move and Enter to select. Confirm the directory and permission mode or press Esc for conversation only. Press `$` for skills, `@` for files or `/` for commands. Choosing a model sends no prompt.
 
 ## Connect a provider
 
@@ -80,18 +80,35 @@ Reconnect using the same ID in another terminal. Use `./norn sessions` to list s
 
 ## Interactive terminal
 
-Run `./norn`, `./norn tui` or `./norn chat` in a terminal. Use `./norn chat --plain` for line input. A workspace grants text reads, search and syntax checks. Add `--write` for file creation and exact patches. Add `--approve` for per-action confirmation.
+Run `./norn`, `./norn tui` or `./norn chat` in a terminal. Use `./norn chat --plain` for line input. The default picker highlights Agent and waits for confirmation. Pass an existing workspace and mode to skip the picker.
 
 ```sh
-./norn tui --provider codex --workspace . --write --approve
+./norn tui --provider codex --workspace . --mode agent
 ```
 
-For example, type `$game`, choose an installed game skill, then type `@index` and select a template in the workspace. Write your request and press Enter. The selections above the prompt apply to that turn. The terminal previews automatic skill matches while you type. [More about selections and permissions](RUNTIME.md#interactive-terminal).
+| Mode | Access |
+| --- | --- |
+| Chat | Conversation without workspace tools |
+| Read | List, glob, search, read and check files |
+| Agent | Read freely, review proposed edits and approve each host Bash command |
+| Isolated | Edit and run commands in a Podman worker with a writable workspace |
+
+**Host Bash runs as your OS user and can reach outside the workspace.** Review the full command and type `allow REQUEST_ID` to approve it once. Use [Podman](#rootless-podman-on-linux) for container execution. Supplying `--workspace` alone still grants read access. Existing `--write` and `--approve` flags still work.
+
+To try an installed game skill, choose Directory and enter a path such as `~/Games/vibes/backgammon`. Confirm Agent, type `$game` and pick the skill. Ask it to copy its declared template into `index.html` and edit that copy. The terminal shows the proposed edits and reports how many commands actually started through Norn.
 
 | In the terminal | What happens |
 | --- | --- |
 | `/model` or Ctrl-P | Pick a model from the current provider |
 | `/provider` | Choose a provider and model for a new conversation |
+| `/workspace DIR` | Choose permissions for a directory, creating its last component if needed |
+| `/permissions` and `/tools` | Change the current grants and inspect the effective rules |
+| `/memory` | Inspect saved notes and opt in to sending them to the provider |
+| `/remember project tests mix test` | Save a project note under the key `tests` |
+| `/remember global style Use metric units` | Save a preference across projects |
+| `/forget global style` | Review and remove a note |
+| `/environments` | Switch between the parent and direct workspace forks |
+| `/diff` and `/merge CHILD_ID PATH` | Preview changes and import one file into the parent |
 | `$` or `/skills` | Search indexed skills by name or description |
 | `@` or `/files` | Select a text file under the workspace root |
 | `/clear` | Remove pending skill and file selections |
@@ -187,7 +204,7 @@ end
 
 Extensions are trusted Elixir code running on the host. Tools may also use typed JSON schemas. Use the [environment API](lib/norn/environment.ex) to route file operations to the selected backend.
 
-## Scope of 0.5
+## Scope of 0.6
 
 - Each session accepts one active prompt. Each environment serializes its operations. External editors and other runtimes can still change files.
 - Norn's model loop allows 12 model calls by default and up to 16 tools per response. The number of model calls is configurable with `max_steps:`. Codex manages its own loop. Inspect the actual results before relying on an answer.

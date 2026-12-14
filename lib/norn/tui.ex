@@ -13,7 +13,10 @@ defmodule Norn.TUI do
     with true <- available?(),
          {:ok, config, owned} <- Norn.Options.build(Map.put_new(flags, "stream", true), store) do
       try do
-        raw(fn -> run(State.init(config, flags["resume"])) end)
+        setup =
+          !Enum.any?(~w(workspace share mode host_command mcp delegate resume image), &flags[&1])
+
+        raw(fn -> run(State.init(config, flags["resume"], setup)) end)
       after
         if owned && Process.alive?(owned), do: Norn.close_environment(owned)
       end

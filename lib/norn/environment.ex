@@ -21,6 +21,22 @@ defmodule Norn.Environment do
 
   def open(_, _), do: {:error, :invalid_environment}
 
+  def open_or_create(path, backend) do
+    case directory(path) do
+      :ok ->
+        open(path, backend)
+
+      {:error, :enoent} ->
+        with :ok <- directory(Path.dirname(path)),
+             :ok <- File.mkdir(path),
+             :ok <- File.chmod(path, 0o700),
+             do: open(path, backend)
+
+      err ->
+        err
+    end
+  end
+
   def info(pid), do: GenServer.call(pid, :info, :infinity)
 
   def execute(pid, operation, args),
@@ -79,6 +95,15 @@ defmodule Norn.Environment do
 
   def handle_call({:snapshot, destination}, _from, state) do
     {:reply, copy_workspace(state.root, destination), state}
+  end
+
+  def handle_call({:execute, "bash", args}, _, s) do
+    result =
+      if s.backend == :local,
+        do: Norn.Tools.Bash.execute(s.root, args),
+        else: {:error, :host_unavailable_in_container}
+
+    {:reply, result, s}
   end
 
   def handle_call({:execute, op, args}, _, s)

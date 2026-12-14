@@ -205,7 +205,10 @@ defmodule Norn.Skills do
     |> Enum.map(fn entry ->
       exact = String.downcase(entry.name) in names
       weight = if exact, do: 100, else: 0
-      {weight + score(query, entry.description), entry}
+      # A term repeated in the skill name and its description is a useful
+      # signal for short prompts such as "build a backgammon game".
+      shared = MapSet.intersection(query, words(entry.name))
+      {weight + score(query, entry.description) + score(shared, entry.description), entry}
     end)
     |> Enum.filter(fn {n, _} -> n >= 2 end)
     |> Enum.sort_by(fn {n, e} -> {-n, e.name} end)
@@ -234,6 +237,7 @@ defmodule Norn.Skills do
       skill = %{
         name: entry.name,
         root: Path.dirname(entry.path),
+        assets: assets(body, Path.dirname(entry.path)),
         refs: Map.keys(refs) |> Enum.sort()
       }
 
@@ -274,14 +278,68 @@ defmodule Norn.Skills do
         do: {path, line}
   end
 
+  # Declared assets only. Ignore paths outside the package, links, hidden
+  # files, arbitrary filenames supplied by a prompt and unsupported types.
+  defp assets(body, root) do
+    pattern =
+      ~r/(?:`|\]\()(?:\.\/|\$SKILL_DIR\/)?([a-zA-Z0-9_\/.-]+\.(?:html|css|js|ts|json|svg|csv|py|sh|exs|yaml|yml|toml|xml|txt|md))(?:`|\))/
+
+    for [_, path] <- Regex.scan(pattern, body),
+        path != "SKILL.md",
+        Path.type(path) == :relative,
+        not Enum.any?(Path.split(path), &String.starts_with?(&1, ".")),
+        {:ok, file} <- [Workspace.resolve(root, path)],
+        {:ok, %{type: :regular, size: size}} when size <= @max <- [File.lstat(file)],
+        uniq: true,
+        do: path
+  end
+
   def resource(skill, path) do
-    with true <- path in skill.refs,
+    with true <- path in skill.refs or path in Map.get(skill, :assets, []),
          {:ok, root} <- target(skill.root, :project, 1),
          {:ok, file} <- Workspace.resolve(root, path) do
       text(file)
     else
       _ -> {:error, :unavailable_skill_resource}
     end
+  end
+
+  defp linked([], _, seen, _), do: seen
+  defp linked(_, _, seen, 0), do: seen
+
+  defp linked([item | rest], index, seen, left) do
+    names =
+      Regex.scan(~r/`([a-zA-Z0-9_.-]+)`|\]\(\.\.\/([a-zA-Z0-9_.-]+)\/SKILL\.md\)/, item.body)
+
+    {more, seen, left} =
+      Enum.reduce_while(names, {[], seen, left}, fn parts, {more, acc, n} = state ->
+        name = List.last(parts)
+
+        with false <- Map.has_key?(acc, name),
+             %{manual: false} = entry <- index[name],
+             {:ok, child} <- load(entry, MapSet.new()) do
+          child = %{child | refs: ["SKILL.md" | child.refs]}
+          next = {[child | more], Map.put(acc, name, child), n - 1}
+          if n == 1, do: {:halt, next}, else: {:cont, next}
+        else
+          _ -> {:cont, state}
+        end
+      end)
+
+    linked(rest ++ Enum.reverse(more), index, seen, left)
+  end
+
+  defp resources(%{mode: "chat"}, _), do: []
+
+  defp resources(config, items) do
+    packages = linked(items, config.skills.entries, Map.new(items, &{&1.name, &1}), 8)
+    enabled = packages |> Map.values() |> Enum.filter(&(&1.refs != [] or &1.assets != []))
+
+    copy =
+      match?({Norn.Tools.Write, _}, config.catalog["create_file"]) and
+        Enum.any?(enabled, &(&1.assets != []))
+
+    if enabled == [], do: [], else: [{Norn.Tools.SkillResource, {enabled, copy}}]
   end
 
   def prepare(config, history, prompt, emit) do
@@ -291,13 +349,13 @@ defmodule Norn.Skills do
 
       {:ok, items} ->
         emit.({:skills_selected, Enum.map(items, &Map.take(&1, [:name, :guide]))})
-        enabled = Enum.filter(items, &(&1.refs != []))
+        enabled = resources(config, items)
 
         catalog =
           if enabled == [] do
             config.catalog
           else
-            {:ok, tools} = Norn.Tool.catalog([{Norn.Tools.SkillResource, enabled}])
+            {:ok, tools} = Norn.Tool.catalog(enabled)
             Map.merge(tools, config.catalog)
           end
 
@@ -305,7 +363,9 @@ defmodule Norn.Skills do
 
         text =
           "Apply the following skill instructions to this turn. Use only granted tools. " <>
-            "For linked guides, use read_skill_resource with the skill name and relative path. " <>
+            "For a listed linked skill, read its SKILL.md using read_skill_resource and follow it for this turn. " <>
+            "Read declared assets the same way. Prefer copy_skill_asset to create a workspace file from a template. " <>
+            "Workspace root: #{if config.environment, do: JSON.encode!(Norn.Environment.info(config.environment).root), else: "none"}. File tools use relative paths. " <>
             "If an action is unavailable or denied, explain that to the user. Verify the outcome before reporting a change.\n\n" <>
             sections
 
@@ -322,20 +382,51 @@ end
 
 defmodule Norn.Tools.SkillResource do
   @moduledoc "Read only the local guides linked by a skill selected for this turn."
-  def tools(items) do
-    refs = Map.new(items, &{&1.name, &1.refs})
+  def tools({items, copy}) do
+    refs = Map.new(items, &{&1.name, Enum.uniq(&1.refs ++ &1.assets)})
 
     [
       %{
         name: "read_skill_resource",
         description:
-          "Read a linked skill guide. Available guides by skill name: " <> JSON.encode!(refs),
+          "Read a linked SKILL.md, guide or asset. Available paths by skill name: " <>
+            JSON.encode!(refs),
         fields: %{"skill" => "Skill name", "path" => "Relative path listed above"}
       }
-    ]
+    ] ++
+      if(copy,
+        do: [
+          %{
+            name: "copy_skill_asset",
+            description:
+              "Create a new file from a declared skill asset. Never overwrites or executes it.",
+            fields: %{
+              "skill" => "Listed skill name",
+              "path" => "Asset relative to skill",
+              "destination" => "New workspace-relative path"
+            }
+          }
+        ],
+        else: []
+      )
   end
 
-  def call("read_skill_resource", %{"skill" => name, "path" => path}, _, items) do
+  def call(
+        "copy_skill_asset",
+        %{"skill" => name, "path" => path, "destination" => dest},
+        env,
+        {items, true}
+      ) do
+    with %{assets: assets} = item <- Enum.find(items, &(&1.name == name)),
+         true <- path in assets,
+         {:ok, text} <- Norn.Skills.resource(item, path) do
+      Norn.Environment.execute(env, "create_file", %{"path" => dest, "content" => text})
+    else
+      _ -> {:error, :unavailable_skill_resource}
+    end
+  end
+
+  def call("read_skill_resource", %{"skill" => name, "path" => path}, _, {items, _}) do
     case Enum.find(items, &(&1.name == name)) do
       nil -> {:error, :unknown_skill}
       skill -> Norn.Skills.resource(skill, path)

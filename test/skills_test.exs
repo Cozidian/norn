@@ -51,6 +51,72 @@ defmodule Norn.SkillsTest do
     %{dirs: dirs, root: root, flags: %{"skill_dirs" => dirs}}
   end
 
+  test "a skill can hand off by name and supply a declared template without arbitrary file access",
+       c do
+    [dir | _] = c.dirs
+    install(dir, "router", "For games, use `make-game` and for secret actions `manual`.")
+
+    package =
+      install(
+        dir,
+        "make-game",
+        "Start with `template.html`. Avoid `../outside.txt` and `escape.html`. See `router`.",
+        "Board game creation"
+      )
+
+    File.write!(Path.join(package, "template.html"), "<!doctype html>")
+    File.write!(Path.join(package, "hidden.html"), "hidden")
+    File.ln_s!("hidden.html", Path.join(package, "escape.html"))
+    install(dir, "unrelated", "unrelated")
+    manual = install(dir, "manual", "manual body")
+
+    File.write!(
+      Path.join(manual, "SKILL.md"),
+      "---\nname: manual\ndescription: restricted\ndisable-model-invocation: true\n---\nmanual body"
+    )
+
+    {:ok, auto} = Skills.configure(c.flags)
+    assert [%{name: "make-game"}] = Skills.select(auto, "build a backgammon game")
+    {:ok, skills} = Skills.configure(Map.put(c.flags, "skill", ["router"]))
+    {:ok, env} = Norn.environment(c.root)
+    on_exit(fn -> Norn.close_environment(env) end)
+
+    {:ok, id} =
+      Norn.session(model: TestModel, skills: skills, environment: env, tools: [Norn.Tools.Write])
+
+    read = fn name, path ->
+      TestModel.ask(id, "read_skill_resource", %{skill: name, path: path})
+    end
+
+    assert {:ok, guide} = read.("make-game", "SKILL.md")
+    assert guide =~ "Start with"
+    assert {:ok, "<!doctype html>"} = read.("make-game", "template.html")
+
+    for path <- ["escape.html", "hidden.html", "../outside.txt"] do
+      assert {:ok, "Error: :unavailable_skill_resource"} = read.("make-game", path)
+    end
+
+    for name <- ["unrelated", "manual"] do
+      assert {:ok, "Error: :unknown_skill"} = read.(name, "SKILL.md")
+    end
+
+    args = %{skill: "make-game", path: "template.html", destination: "index.html"}
+    assert {:ok, "Created index.html"} = TestModel.ask(id, "copy_skill_asset", args)
+    assert {:ok, "Error: :eexist"} = TestModel.ask(id, "copy_skill_asset", args)
+    assert File.read!(Path.join(c.root, "index.html")) == "<!doctype html>"
+
+    {:ok, denied} =
+      Norn.session(
+        model: TestModel,
+        skills: skills,
+        environment: env,
+        tools: [Norn.Tools.Write],
+        policy: %{"create_file" => :deny}
+      )
+
+    assert {:ok, "Error: :denied"} = TestModel.ask(denied, "copy_skill_asset", args)
+  end
+
   test "deduplicates roots and indexes descriptions without injecting unrelated bodies", c do
     {:ok, skills} = Skills.configure(c.flags)
     assert [%{name: "desktop", path: path}, %{name: "other"}] = Skills.list(skills)

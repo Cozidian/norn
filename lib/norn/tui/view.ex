@@ -49,7 +49,7 @@ defmodule Norn.TUI.View do
 
     top = [
       {:brand, split("◈ NORN   #{model}", stats, w)},
-      {:dim, s.access <> workspace},
+      {:dim, s.access <> if(s.config[:memory], do: "  ·  Memory on", else: "") <> workspace},
       {:dim, rule(w)}
     ]
 
@@ -102,6 +102,10 @@ defmodule Norn.TUI.View do
 
     note =
       cond do
+        match?({:permissions, _}, m.kind) ->
+          Enum.map(wrap(m.path, w), &{:brand, &1}) ++
+            [{:warn, "Enter confirms access · Esc keeps current grants"}]
+
         m.error ->
           Enum.map(wrap(m.error, w), &{:warn, &1})
 
@@ -205,7 +209,7 @@ defmodule Norn.TUI.View do
           {:normal, ""},
           {:normal, "  $   Select a skill for this turn"},
           {:normal, "  @   Attach a file from the workspace"},
-          {:normal, "  /   Browse commands and conversations"}
+          {:normal, "  /   Permissions, tools, memory and environments"}
         ]
       else
         [{:dim, "Type a prompt or / for commands"}]

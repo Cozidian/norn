@@ -16,8 +16,10 @@ defmodule Norn.CLI do
   norn watch ID | cancel ID | allow ID REQUEST | deny ID REQUEST
   norn logs ID [--follow] | stats ID | history [ID] | tools [--mcp SERVER.json]
   norn team PLAN.json
+  norn memory [list | put SCOPE KEY TEXT | forget SCOPE KEY] [--workspace DIR]
   norn skills [list | match PROMPT] [--project-skills] [--workspace DIR]
-  Options: --skill NAME_OR_FILE --no-skills --project-skills --host-command PROGRAM
+  Options: --mode chat|read|agent|isolated --memory
+           --skill NAME_OR_FILE --no-skills --project-skills --host-command PROGRAM
            --instructions --delegate --approve --policy JSON --documents
            --max-tokens N --max-cost USD --max-steps N --context-bytes N
            --timeout MS --ephemeral --resume CHECKPOINT
@@ -56,11 +58,40 @@ defmodule Norn.CLI do
 
         ["match" | [_ | _] = prompt] ->
           with {:ok, selected} <- Norn.Skills.activate(skills, Enum.join(prompt, " ")),
-               do: print(Enum.map(selected, &Map.take(&1, [:name, :guide, :refs])))
+               do: print(Enum.map(selected, &Map.take(&1, [:name, :guide, :refs, :assets])))
 
         _ ->
           {:error, "Use norn skills list or norn skills match PROMPT"}
       end
+    end
+  end
+
+  def run(["memory" | args]) do
+    with {:ok, flags, words} <- Options.parse(args),
+         true <- Map.drop(flags, ["workspace"]) == %{},
+         {:ok, env} <-
+           if(flags["workspace"], do: Norn.environment(flags["workspace"]), else: {:ok, nil}) do
+      try do
+        case words do
+          words when words in [[], ["list"]] ->
+            with {:ok, notes} <- Norn.Memory.recall(env, ""), do: print(notes)
+
+          ["put", scope, key | [_ | _] = text] ->
+            Norn.Memory.save(scope, env, key, Enum.join(text, " "))
+
+          ["forget", scope, key] ->
+            Norn.Memory.forget(scope, env, key)
+
+          _ ->
+            {:error,
+             "Use norn memory list, put global|project KEY TEXT or forget global|project KEY."}
+        end
+      after
+        if env, do: Norn.close_environment(env)
+      end
+    else
+      false -> {:error, :invalid_options}
+      err -> err
     end
   end
 

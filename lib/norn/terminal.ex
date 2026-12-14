@@ -224,7 +224,10 @@ defmodule Norn.Terminal do
     if opts[:environment] != config[:environment] do
       opts
       |> Keyword.update!(:tools, fn tools ->
-        Enum.reject(tools, &match?({Norn.Tools.Host, _}, &1))
+        Enum.reject(
+          tools,
+          &(match?({Norn.Tools.Host, _}, &1) or &1 == Norn.Tools.Bash or match?({Norn.MCP, _}, &1))
+        )
       end)
       |> Keyword.update!(:skills, &Norn.Skills.without_project/1)
     else
