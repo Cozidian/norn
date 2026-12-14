@@ -1,0 +1,10 @@
+*
+!lib/
+lib/*
+!lib/norn/
+lib/norn/*
+!lib/norn/workspace.ex
+!container/
+container/*
+!container/worker.exs
+!Containerfile

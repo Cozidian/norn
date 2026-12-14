@@ -1,0 +1,79 @@
+defmodule Norn.Models.Ollama do
+  @moduledoc """
+  Chat with a local Ollama daemon over its native tool-calling API.
+  Options include :model (required), :port (11434) and :timeout (120 seconds in ms).
+  """
+  @behaviour Norn.Model
+
+  @impl true
+  def chat(messages, tools, opts) do
+    model = Keyword.fetch!(opts, :model)
+    port = Keyword.get(opts, :port, 11_434)
+    timeout = Keyword.get(opts, :timeout, 120_000)
+
+    payload = %{
+      model: model,
+      stream: false,
+      messages: Enum.map(messages, &message/1),
+      tools: Enum.map(tools, &tool/1)
+    }
+
+    request =
+      {~c"http://127.0.0.1:#{port}/api/chat", [], ~c"application/json", JSON.encode!(payload)}
+
+    options = [timeout: timeout, connect_timeout: 3_000, autoredirect: false]
+
+    case :httpc.request(:post, request, options, body_format: :binary) do
+      {:ok, {{_, 200, _}, _, body}} ->
+        parse(JSON.decode(body))
+
+      {:ok, {{_, code, _}, _, body}} ->
+        case JSON.decode(body) do
+          {:ok, %{"error" => error}} -> {:error, {:ollama, code, error}}
+          _ -> {:error, {:ollama, code}}
+        end
+
+      {:error, reason} ->
+        {:error, {:connection, reason}}
+    end
+  end
+
+  defp parse({:ok, %{"message" => %{"tool_calls" => [_ | _] = calls}}}) do
+    parsed =
+      for %{"function" => %{"name" => name, "arguments" => args}} <- calls,
+          do: %{name: name, arguments: args}
+
+    if length(parsed) == length(calls), do: {:tools, parsed}, else: {:error, :invalid_tool_calls}
+  end
+
+  defp parse({:ok, %{"message" => %{"content" => content}}}) when is_binary(content),
+    do: {:ok, content}
+
+  defp parse(_), do: {:error, :invalid_response}
+
+  defp message(%{role: :assistant, calls: calls}) do
+    tool_calls =
+      Enum.with_index(calls, fn call, idx -> %{function: Map.put(call, :index, idx)} end)
+
+    %{role: "assistant", content: "", tool_calls: tool_calls}
+  end
+
+  defp message(%{role: :tool, name: name, content: text}),
+    do: %{role: "tool", tool_name: name, content: text}
+
+  defp message(%{role: role, content: text}), do: %{role: Atom.to_string(role), content: text}
+
+  defp tool(spec) do
+    properties =
+      Map.new(spec.fields, fn {name, desc} -> {name, %{type: "string", description: desc}} end)
+
+    %{
+      type: "function",
+      function: %{
+        name: spec.name,
+        description: spec.description,
+        parameters: %{type: "object", properties: properties, required: Map.keys(properties)}
+      }
+    }
+  end
+end
