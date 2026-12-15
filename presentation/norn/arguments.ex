@@ -39,6 +39,7 @@ defmodule Norn.Arguments do
           plain: :boolean,
           follow: :boolean,
           approve: :boolean,
+          auto: :boolean,
           delegate: :boolean,
           resume: :string,
           ephemeral: :boolean

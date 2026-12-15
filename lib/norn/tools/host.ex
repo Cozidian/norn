@@ -1,7 +1,7 @@
 defmodule Norn.Tools.Host do
   @moduledoc """
-  An explicit list of local executable paths. The session always asks for a
-  fresh decision on the exact argv. Programs run as the current user.
+  An explicit list of local executable paths. The session checks approval
+  for the exact argv. Programs run as the current user.
   """
   @name "run_host_command"
   @max_output 65_536
@@ -38,7 +38,7 @@ defmodule Norn.Tools.Host do
       %{
         name: @name,
         description:
-          "Propose one host executable and its exact argument list for human approval. No shell expansion. Verify changes separately. Every invocation needs a fresh approval.",
+          "Propose one host executable and its exact argument list for approval. No shell expansion. Verify changes separately.",
         schema: %{
           "type" => "object",
           "properties" => %{

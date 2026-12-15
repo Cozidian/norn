@@ -332,7 +332,7 @@ defmodule Norn.Client do
 
     fields(
       data,
-      ~w(id name origin mode memory persistent permissions tools skills error command_count)a
+      ~w(id name origin mode memory auto remembered persistent permissions tools skills error command_count)a
     )
     |> Map.merge(decode("context", data))
     |> Map.merge(%{

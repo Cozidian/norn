@@ -1,7 +1,7 @@
 defmodule Norn.TUI.State do
   @moduledoc false
   alias Norn.{Client, ProviderCLI}
-  alias Norn.TUI.{Composer, Conversation, History, Input, Jobs, Menu, Review}
+  alias Norn.TUI.{Approval, Composer, Conversation, History, Input, Jobs, Menu, Review}
   import Norn.TUI.Composer, only: [begin_command: 2, begin_command: 4, insert: 2, sent: 2]
 
   defstruct config: nil,
@@ -18,6 +18,7 @@ defmodule Norn.TUI.State do
             origin: nil,
             backend: nil,
             grants: %{},
+            remembered: %{},
             setup: false,
             commands: 0,
             selection: nil,
@@ -29,7 +30,7 @@ defmodule Norn.TUI.State do
             draft: {"", ""},
             entry: nil,
             drafts: %{},
-            decision: {"", ""},
+            decision: "",
             context: [],
             menu: nil,
             job: nil,
@@ -108,7 +109,7 @@ defmodule Norn.TUI.State do
     do: Client.command(s.endpoint, id || s.id, op, params)
 
   defp access(info) do
-    allowed = fn name -> to_string(info.permissions[name]) in ["ask", "allow"] end
+    allowed = fn name -> to_string(info.permissions[name]) in ["ask", "allow", "auto"] end
     edits = allowed.("create_file") or allowed.("apply_patch")
 
     cond do
@@ -119,7 +120,7 @@ defmodule Norn.TUI.State do
         "Read"
 
       info.mode == "agent" ->
-        writes = if edits, do: "ask edits", else: "no edits"
+        writes = if edits, do: "edits", else: "no edits"
         bash = if allowed.("bash"), do: " + Bash", else: " · no Bash"
         "Agent · " <> writes <> bash
 
@@ -239,7 +240,7 @@ defmodule Norn.TUI.State do
         action: nil,
         approval: nil,
         preview: nil,
-        decision: {"", ""},
+        decision: "",
         activity: Norn.Activity.new(),
         notice: "Session disconnected. Use /sessions to reconnect."
     }
@@ -321,11 +322,17 @@ defmodule Norn.TUI.State do
         jobs: info.jobs,
         selection: info.selection,
         resume: nil,
-        config: [mode: info.mode, memory: info.memory, persistent: info.persistent],
+        config: [
+          mode: info.mode,
+          memory: info.memory,
+          persistent: info.persistent,
+          auto: info[:auto]
+        ],
         skills: skills,
         usage: info.usage,
         model_context: info.context,
         grants: info.permissions,
+        remembered: info[:remembered] || %{},
         access: access(info),
         root: root,
         backend: info.environment && to_string(info.environment.backend),
@@ -343,7 +350,7 @@ defmodule Norn.TUI.State do
         recall: nil,
         scroll: 0,
         notice: nil,
-        decision: {"", ""},
+        decision: "",
         approval: nil,
         preview: nil,
         directory_dirty: true,
@@ -391,12 +398,18 @@ defmodule Norn.TUI.State do
     :quit
   end
 
+  def key(%{approval: {_, _, _}, menu: nil} = s, key) when key in [:page_up, :page_down],
+    do: key(s, {key, {80, 24}})
+
+  def key(%{approval: {_, _, _}, menu: nil} = s, {key, size}) when key in [:page_up, :page_down],
+    do: %{s | scroll: Norn.TUI.View.review_offset(s, size, key)}
+
   def key(s, :page_up), do: Conversation.page_up(s)
   def key(s, :page_down), do: %{s | scroll: max(0, s.scroll - 6)}
 
   def key(%{id: id} = s, :sessions) when not is_nil(id) do
     if s.job, do: Task.shutdown(s.job, :brutal_kill)
-    command(%{s | menu: nil, job: nil, decision: {"", ""}}, "sessions")
+    command(%{s | menu: nil, job: nil, decision: ""}, "sessions")
   end
 
   def key(%{menu: m} = s, key) when not is_nil(m), do: menu_key(s, m, key)
@@ -419,34 +432,47 @@ defmodule Norn.TUI.State do
 
   def key(%{approval: {name, id, _}} = s, :tab) when name in ["replace_text", "apply_patch"] do
     if s.preview do
-      %{s | preview: nil, decision: {"", ""}, scroll: 0}
+      %{s | preview: nil, decision: "", scroll: 0}
     else
       preview =
         case request(s, "proposal", %{"request" => id}) do
           {:ok, data} ->
-            "Proposed change · #{inspect(data.path)}\n#{data.preview}\nApply change? [y/N] "
+            "Proposed change · #{inspect(data.path)}\n#{data.preview}"
 
           {:error, reason} ->
             "Preview unavailable · #{ProviderCLI.error(reason)}\n" <> elem(s.approval, 2)
         end
 
-      %{s | preview: preview, decision: {"", ""}, scroll: 0}
+      %{s | preview: preview, decision: "", scroll: 0}
     end
   end
 
   def key(%{approval: {name, request, _}} = s, :enter) do
-    {left, right} = s.decision
-    decision = Norn.Feedback.decision(name, request, String.trim(left <> right))
-    s = %{s | approval: nil, preview: nil, decision: {"", ""}, scroll: 0}
+    decision = Approval.decision(s)
+    cleared = %{s | approval: nil, preview: nil, decision: "", scroll: 0, notice: nil}
 
     case request(s, to_string(decision), %{"request" => request}) do
-      :ok -> log(s, :event, "#{name} · #{decision}")
-      {:error, reason} -> fail(s, reason)
+      :ok ->
+        label =
+          if decision == :always, do: "always allow · this session", else: to_string(decision)
+
+        log(cleared, :event, "#{name} · #{label}")
+
+      {:error, reason} when reason in [:stale_request, "stale_request"] ->
+        fail(cleared, "This request is no longer pending.")
+
+      {:error, reason} ->
+        notice =
+          if decision == :always and reason in [:invalid_request, "invalid_request"],
+            do: "Always needs a newer service · Y once or N deny",
+            else: "Decision failed · #{ProviderCLI.error(reason)} · retry or Esc"
+
+        %{s | decision: "", notice: notice}
     end
   end
 
   def key(%{approval: a} = s, key) when not is_nil(a),
-    do: %{s | decision: Input.edit(s.decision, key)}
+    do: Approval.select(s, key)
 
   def key(%{run: ref} = s, :tab) when not is_nil(ref), do: steer(s, Composer.prompt(s), :prompt)
   def key(s, :models), do: command(s, "model")
@@ -525,6 +551,7 @@ defmodule Norn.TUI.State do
   defp menu_key(s, %{kind: :commands, query: cmd}, " ")
        when cmd in [
               "new",
+              "auto",
               "switch",
               "run",
               "jobs",
@@ -655,6 +682,7 @@ defmodule Norn.TUI.State do
 
   defp choose(s, {:permissions, _}, "directory"), do: command(s, "workspace")
   defp choose(s, {:permissions, dir}, mode), do: grant(s, dir, mode)
+  defp choose(s, :approvals, choice), do: approvals(s, String.downcase(choice))
   defp choose(s, :memory, "View"), do: notes(s, false)
   defp choose(s, :memory, "Forget"), do: notes(s, true)
 
@@ -745,6 +773,8 @@ defmodule Norn.TUI.State do
     /doctor  check this runtime and session offline
     Select a skill or file again to remove it. /clear removes all selections.
     /workspace DIR   /permissions   /tools   /memory
+    /auto  review risky actions, ask every time or clear remembered approvals
+    At review, Y yes once, N no or A always for this exact request. Enter confirms.
     /fork DIR   /environments   /diff   /merge CHILD_ID PATH
     /model starts fresh. /sessions returns to earlier conversations.
     """)
@@ -800,6 +830,11 @@ defmodule Norn.TUI.State do
   defp command(s, "forget " <> _ = cmd), do: memory_command(s, cmd)
   defp command(s, "permissions"), do: permissions(s, s.root || File.cwd!())
   defp command(s, "workspace " <> dir), do: permissions(s, Path.expand(dir))
+  defp command(s, "auto"), do: show(s, Menu.approvals(s.config[:auto], s.remembered))
+  defp command(s, "auto on"), do: approvals(s, "auto")
+  defp command(s, "auto off"), do: approvals(s, "ask")
+  defp command(s, "auto reset"), do: approvals(s, "reset")
+  defp command(s, "auto " <> _), do: fail(s, "Use /auto on, /auto off or /auto reset")
 
   defp command(s, "doctor") do
     case request(s, "doctor") do
@@ -887,7 +922,12 @@ defmodule Norn.TUI.State do
     grouped = Enum.group_by(s.grants, fn {_, policy} -> to_string(policy) end, &elem(&1, 0))
 
     names =
-      for {key, label} <- [{"allow", "Allowed"}, {"ask", "Ask every time"}, {"deny", "Denied"}],
+      for {key, label} <- [
+            {"allow", "Allowed"},
+            {"auto", "Auto · checks each request"},
+            {"ask", "Ask"},
+            {"deny", "Denied"}
+          ],
           tools = grouped[key] do
         label <> "  ·  " <> Enum.join(Enum.sort(tools), "   ")
       end
@@ -898,12 +938,28 @@ defmodule Norn.TUI.State do
         do: "\nSkill resources appear when a selected skill declares them.",
         else: ""
 
+    exceptions =
+      for {tool, count} <- Enum.sort(s.remembered),
+          into: "",
+          do: "\nAlways allow · #{tool} · #{count} exact matches · /auto reset to clear"
+
     log(
       s,
       :event,
       "#{s.access}\n" <>
-        if(names == "", do: "No base tools. Use /permissions.", else: names) <> extra
+        if(names == "", do: "No base tools. Use /permissions.", else: names) <>
+        exceptions <> extra
     )
+  end
+
+  defp approvals(s, mode) do
+    with :ok <- request(s, "approvals", %{"mode" => mode}),
+         {:ok, info} <- request(s, "info", %{"history" => "none"}) do
+      label = if info.auto, do: "Auto · review risky actions", else: "Ask · review every tool"
+      %{project(s, info) | notice: label <> " · remembered approvals cleared"}
+    else
+      {:error, reason} -> fail(s, reason)
+    end
   end
 
   defp memory_command(s, cmd),
@@ -1092,21 +1148,22 @@ defmodule Norn.TUI.State do
 
   defp progress(s, {:approval, key, name, args}) do
     if s.job, do: Task.shutdown(s.job, :brutal_kill)
-    question = Norn.Feedback.approval(name, args, key)
+    question = Norn.Feedback.review(name, args)
 
     %{
       s
       | approval: {name, key, question},
         preview: nil,
+        notice: nil,
         scroll: 0,
-        decision: {"", ""},
+        decision: "",
         job: nil,
         menu: nil
     }
   end
 
   defp progress(%{approval: {_, key, _}} = s, {:approval_resolved, key, _}),
-    do: %{s | approval: nil, preview: nil, decision: {"", ""}}
+    do: %{s | approval: nil, preview: nil, decision: "", scroll: 0, notice: nil}
 
   defp progress(s, {:steered, _, prompt}), do: log(s, :user, prompt)
 
@@ -1186,7 +1243,7 @@ defmodule Norn.TUI.State do
         approval: nil,
         preview: nil,
         activity: Norn.Activity.new(),
-        decision: {"", ""}
+        decision: ""
     }
 
     case result do
@@ -1203,7 +1260,7 @@ defmodule Norn.TUI.State do
         approval: nil,
         preview: nil,
         activity: Norn.Activity.new(),
-        decision: {"", ""},
+        decision: "",
         notice: nil
     }
 

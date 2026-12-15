@@ -27,7 +27,11 @@ Run `MIX_ENV=core mix run examples/events.exs` for a [headless example](examples
 
 `./norn` opens the interactive terminal. Choose a provider, then filter its model list by typing. Use ↑ and ↓ to move and Enter to select. Confirm the directory and permission mode or press Esc for conversation only. Press `$` for skills, `@` for files or `/` for commands. Choosing a model sends no prompt.
 
-## Moving to 0.8
+## Moving to 0.9
+
+Agent and Isolated now use Auto by default. New project files and small reversible edits can proceed without a prompt. To review every call, start with `--approve` or select Ask in `/auto`. See [tool approvals](RUNTIME.md#tool-approvals) before upgrading an unattended workflow.
+
+Built-in file readers ask before opening likely credentials such as `.env` and SSH keys. Search skips those paths. Rebuild the [Podman worker](#rootless-podman-on-linux) to get this search filter in containers.
 
 If you run the service, let active work finish before stopping it with `./norn stop`. Rebuild with `mix escript.build` and restart with `./norn start`. Reopen saved sessions with fresh permissions. Pending work recovered by the service stays paused for review. Standalone `./norn resume` makes a separate copy of completed conversation history.
 
@@ -107,12 +111,24 @@ Run `./norn`, `./norn tui` or `./norn chat` in a terminal. Use `./norn chat --pl
 | --- | --- |
 | Chat | Conversation without workspace tools |
 | Read | List, glob, search, read and check files |
-| Agent | Read freely, review proposed edits and approve each host Bash command |
+| Agent | Read, edit and propose host Bash commands under the selected approval rules |
 | Isolated | Edit and run commands in a Podman worker with a writable workspace |
 
-**Host Bash runs as your OS user and can reach outside the workspace.** Review the full command and type `allow REQUEST_ID` to approve it once. Use [Podman](#rootless-podman-on-linux) for container execution. Supplying `--workspace` alone still grants read access. Existing `--write` and `--approve` flags still work.
+**Auto is the default.** In Agent and Isolated, ordinary reads, new project files and small reversible edits can go ahead. Norn asks about sensitive paths, destructive edits, shell scripts, background jobs and persistent changes. Use `/auto` to switch to **Ask** for every tool, or start with `--approve`. See [what Auto checks](RUNTIME.md#tool-approvals).
 
-To try an installed game skill, choose Directory and enter a path such as `~/Games/vibes/backgammon`. Confirm Agent, type `$game` and pick the skill. Ask it to copy its declared template into `index.html` and edit that copy. The terminal shows the proposed edits and reports how many commands actually started through Norn.
+At a review, read the request, choose with the arrows or a shortcut, then press **Enter**.
+
+| Key | Decision |
+| --- | --- |
+| Y | **Yes** runs this request once |
+| N | **No** skips it. This is the default |
+| A | **Always allow** remembers this exact tool and arguments for the live session |
+
+A different command prompts again. `/auto reset` clears remembered choices. Press PgUp or PgDn to read a long request. Esc cancels the turn.
+
+**Host Bash runs as your OS user and can reach outside the workspace.** Use [Podman](#rootless-podman-on-linux) for container execution. Supplying `--workspace` alone grants read access. Auto only applies to tools the session has.
+
+To try an installed game skill, choose Directory and enter a path such as `~/Games/vibes/backgammon`. Confirm Agent, type `$game` and pick the skill. Ask it to copy its declared template into `index.html` and edit that copy. Open `/changes` to review recent text edits and undo a change.
 
 | In the terminal | What happens |
 | --- | --- |
@@ -131,6 +147,7 @@ To try an installed game skill, choose Directory and enter a path such as `~/Gam
 | `/model` or Ctrl-P | Pick a model from the current provider |
 | `/provider` | Choose a provider and model for a new conversation |
 | `/workspace DIR` | Choose permissions for a directory, creating its last component if needed |
+| `/auto` | Choose Auto or Ask, or clear remembered approvals |
 | `/permissions` and `/tools` | Change the current grants and inspect the effective rules |
 | `/doctor` | Check the runtime, workspace access, skill count and local programs offline |
 | `/memory` | Inspect saved notes and opt in to sending them to the provider |
@@ -209,7 +226,7 @@ podman build -t localhost/norn-worker:dev .
 mix norn --provider openrouter --model VENDOR/MODEL_ID --workspace /path/to/disposable-copy --podman --write --shell
 ```
 
-In Elixir, use `backend: :podman` when opening an environment or forking. Add `Norn.Tools.Shell` explicitly to the session's tools to grant command execution. The local workspace backend rejects container shell calls. Separately granted host programs require approval on every call.
+In Elixir, use `backend: :podman` when opening an environment or forking. Add `Norn.Tools.Shell` explicitly to the session's tools to grant command execution. The local workspace backend rejects container shell calls. Separately granted host programs require approval for each distinct argument list.
 
 The host owns sessions and model calls. A persistent Elixir worker in each container handles workspace operations. The worker runs without external networking and mounts **the selected directory read-write**. Shell access grants arbitrary commands in that container, including changes to mounted files even without `--write`. Use a disposable fork for experiments. Keep credentials and sensitive files outside it.
 
@@ -235,7 +252,7 @@ end
 
 Extensions are trusted Elixir code running on the host. Tools may also use typed JSON schemas. Use the [environment API](lib/norn/environment.ex) to route file operations to the selected backend.
 
-## Scope of 0.8
+## Scope of 0.9
 
 - Each session accepts one active prompt and up to 16 pending messages within 128 KiB. Each environment serializes its operations. External editors and other runtimes can still change files.
 - Norn's model loop allows 12 model calls by default and up to 16 tools per response. The number of model calls is configurable with `max_steps:`. Codex manages its own loop. Inspect the actual results before relying on an answer.

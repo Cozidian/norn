@@ -133,6 +133,43 @@ defmodule Norn.SkillsTest do
     assert %{"desktop" => %{path: ^path}} = Skills.discover([Enum.at(c.dirs, 2)])
   end
 
+  test "Agent can use a linked template automatically but reviews protected destinations", c do
+    [dir | _] = c.dirs
+    install(dir, "router", "To start a game, use the `game-maker` skill.")
+    skill = install(dir, "game-maker", "Use `template.html` to start.")
+    File.write!(Path.join(skill, "template.html"), "<main>Ready</main>")
+    {:ok, skills} = Skills.configure(Map.put(c.flags, "skill", ["router"]))
+    {:ok, env} = Norn.environment(c.root)
+    on_exit(fn -> Norn.close_environment(env) end)
+    opts = [model: TestModel, skills: skills, environment: env, mode: "agent", timeout: 3000]
+    {:ok, id} = Norn.session(opts)
+    Norn.attach(id)
+
+    args = %{skill: "game-maker", path: "template.html", destination: "index.html"}
+    assert {:ok, "Created index.html"} = TestModel.ask(id, "copy_skill_asset", args)
+
+    assert {:ok, "Updated index.html"} =
+             TestModel.ask(id, "replace_text", %{path: "index.html", old: "Ready", new: "Play"})
+
+    assert File.read!(Path.join(c.root, "index.html")) == "<main>Play</main>"
+    refute_received {:norn, ^id, _, {:approval, _, _, _}}
+
+    task =
+      Task.async(fn ->
+        TestModel.ask(id, "copy_skill_asset", %{args | destination: ".config/index.html"})
+      end)
+
+    assert_receive {:norn, ^id, _, {:approval, key, "copy_skill_asset", _}}, 1000
+    assert :ok = Norn.decide(id, key, :deny)
+    assert {:ok, "Error: :denied"} = Task.await(task)
+    refute File.exists?(Path.join(c.root, ".config/index.html"))
+
+    for name <- ["read_skill_resource", "create_file"] do
+      {:ok, denied} = Norn.session(Keyword.put(opts, :policy, %{name => :deny}))
+      assert {:ok, "Error: :denied"} = TestModel.ask(denied, "copy_skill_asset", args)
+    end
+  end
+
   test "one-turn instructions work without a workspace, with an audit event and no saved skill body",
        c do
     {:ok, skills} = Skills.configure(c.flags)

@@ -72,7 +72,7 @@ try:
     send("/permissions\r")
     expect("Workspace permissions")
     send("agent\r")
-    expect("Agent · ask edits + Bash")
+    expect("Ask  ·  Agent · edits + Bash")
     send("/doctor\r")
     expect("Text · read ask · create ask")
     expect("Commands · bash ask · jobs ask")
@@ -208,8 +208,7 @@ try:
                             stdin=slave, stdout=slave, stderr=slave)
     expect("HOST Bash")
     expect("Approval required")
-    ticket = json.loads(cli("session", "info", sid))["approval"]["id"]
-    send(f"allow {ticket}\r")
+    send("y\r")
     expect("Job running")
     send("/jobs\r")
     expect("Background jobs")
@@ -251,11 +250,53 @@ try:
     with open(os.path.join(sys.argv[1], "a.md"), encoding="utf-8") as draft:
         assert draft.read() == "Norn"
     assert json.loads(cli("changes", sid)) == []
+    # A command can be remembered, but changing even one argument prompts.
+    send("/auto\r")
+    expect("Tool approvals · Auto")
+    send("ask\r")
+    expect("Ask · review every tool")
+    send("/auto on\r")
+    expect("Auto · review risky actions")
+    cli("tool", sid, "bash", json.dumps({"command": "pwd"}))
+    expect("exit status 0")
+    cli("tool", sid, "bash", json.dumps({"command": "printf 'one'\nprintf 'two'"}))
+    expect("HOST Bash")
+    expect("printf 'one'")
+    expect("printf 'two'")
+    expect("Always allow")
+    send("a")
+    expect("› a  Always allow")
+    send("\r")
+    expect("onetwo")
+    assert json.loads(cli("session", "info", sid))["remembered"] == {"bash": 1}
+    cli("tool", sid, "bash", json.dumps({"command": "printf 'different'"}))
+    expect("Approval required")
+    send("n\r")
+    expect("bash · deny")
+    send("/auto reset\r")
+    expect("remembered approvals cleared")
+    assert json.loads(cli("session", "info", sid))["remembered"] == {}
     send("\x04")
     expect("\x1b[?1049l")
     assert proc.wait(timeout=5) == 0
     assert original == termios.tcgetattr(slave)
     assert json.loads(cli("session", "info", sid))["history"] == []
+
+    # The line client can answer the same pending request in one terminal.
+    cli("tool", sid, "bash", json.dumps({"command": "printf line-client"}))
+    pending = b""
+    proc = subprocess.Popen(["./norn", "session", "attach", sid],
+                            stdin=slave, stdout=slave, stderr=slave)
+    expect("HOST Bash")
+    expect("Choose [N]")
+    send("always\r")
+    expect("exit status 0")
+    expect("norn>")
+    send("/quit\r")
+    assert proc.wait(timeout=5) == 0
+    assert json.loads(cli("session", "info", sid))["remembered"] == {"bash": 1}
+    cli("approvals", sid, "reset")
+    assert json.loads(cli("session", "info", sid))["remembered"] == {}
     cli("session", "close", sid)
 
     # Resume a local journal by its title without touching the original.

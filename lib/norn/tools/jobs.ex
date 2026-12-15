@@ -1,5 +1,5 @@
 defmodule Norn.Tools.Jobs do
-  @moduledoc "Session-scoped background work. Every host launch needs its own approval."
+  @moduledoc "Session-scoped background work. Each launch checks the exact command and timeout."
 
   def tools(:podman) do
     [start | other] = tools()

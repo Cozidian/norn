@@ -44,7 +44,10 @@ defmodule Norn.EditsTest do
 
   test "a peer changing a different line during approval invalidates the original edit", c do
     File.write!(c.draft, "first\nsecond")
-    {:ok, id} = Norn.session(Keyword.put(c.opts, :mode, "agent"))
+
+    {:ok, id} =
+      Norn.session(Keyword.merge(c.opts, mode: "agent", policy: %{"replace_text" => :ask}))
+
     {:ok, _} = Norn.attach(id)
     proposal = %{"path" => "draft", "old" => "first", "new" => "updated"}
     {:ok, run} = Norn.invoke(id, "replace_text", proposal)

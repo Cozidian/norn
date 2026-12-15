@@ -6,6 +6,7 @@ defmodule Norn.TUI.Menu do
     {"provider", "Switch providers · new session"},
     {"handoff", "Copy dialogue to another model"},
     {"permissions", "Chat, Read, Agent or Isolated"},
+    {"auto", "Review risky actions or ask every time · clear exceptions"},
     {"workspace", "Open a directory and select permissions"},
     {"tools", "Inspect tools and approval rules"},
     {"doctor", "Check this runtime and session offline"},
@@ -54,7 +55,7 @@ defmodule Norn.TUI.Menu do
     path = if File.dir?(dir), do: dir, else: "Create " <> dir
 
     modes = [
-      {"agent", "Read files · ask before edits and host Bash"},
+      {"agent", "Workspace edits and host Bash · /auto for reviews"},
       {"read", "Read, search and inspect files"},
       {"isolated",
        if(copying?,
@@ -67,6 +68,18 @@ defmodule Norn.TUI.Menu do
 
     modes = if container?, do: List.keydelete(modes, "agent", 0), else: modes
     new({:permissions, dir}, "Workspace permissions", modes) |> Map.put(:path, path)
+  end
+
+  def approvals(auto, remembered) do
+    current = if auto, do: "Auto", else: "Ask"
+    count = Enum.sum(Map.values(remembered))
+
+    new(:approvals, "Tool approvals · #{current} · this session", [
+      {"Auto", "Review risky actions and unknown commands"},
+      {"Ask", "Review every tool request"},
+      {"Reset", "Forget all remembered approvals (#{count})"}
+    ])
+    |> Map.put(:at, if(auto, do: 0, else: 1))
   end
 
   def memory(enabled) do

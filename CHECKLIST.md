@@ -1,6 +1,6 @@
 # Runtime verification
 
-The checks below define the scope of Norn 0.8. Green means the listed behavior has been exercised. External provider availability is tracked separately.
+The checks below define the scope of Norn 0.9. Green means the listed behavior has been exercised. External provider availability is tracked separately.
 
 | Area | Verified behavior | Evidence |
 |---|---|---|
@@ -20,7 +20,7 @@ The checks below define the scope of Norn 0.8. Green means the listed behavior h
 | 🟢 Tool system | Native and external tools support discovery, typed arguments, optional fields and validation. | [Capabilities](test/capabilities_test.exs) |
 | 🟢 Coding | Literal search, numbered reads, syntax checks, atomic single-file patches and fork previews. | [Capabilities](test/capabilities_test.exs) |
 | 🟢 Documents and images | DOCX and XLSX round trips, PDF text extraction, artifact checks and image request encoding. | [Office tests](test/capabilities_test.exs), [image fixtures](test/cloud_test.exs), [manual verification](#manual-verification) |
-| 🟢 Permissions | Named actions can be denied or approved once. Host programs always require a fresh decision. | [Host tests](test/host_test.exs), [client tests](test/integration/service_test.exs) |
+| 🟢 Permissions | Auto checks routine edits, likely credential paths and shell-free probes. Reviews support Yes, No and exact session exceptions with reset. | [Approval tests](test/approval_test.exs), [host tests](test/host_test.exs), [client tests](test/integration/service_test.exs), [team tests](test/team_test.exs) |
 | 🟢 Instructions and skills | Installed skills are indexed, matched per turn and paired with linked guides. Project skills require opt-in. | [Skill tests](test/skills_test.exs), [Codex CLI fixture](test/cli_smoke.sh) |
 | 🟢 MCP | A local stdio server advertises a typed tool and accepts a validated call. | [MCP test](test/capabilities_test.exs), [fixture](test/fixtures/mcp.py) |
 | 🟢 Subagents | Supervised delegation and parallel dependency graphs with selective result sharing, deadlines and concurrency limits. | [Team tests](test/team_test.exs) |
@@ -37,7 +37,9 @@ The checks below define the scope of Norn 0.8. Green means the listed behavior h
 
 ## Manual verification
 
-All 0.8 provider checks used offline fixtures or loopback servers. Live logins, account entitlements and model performance remain unverified for this version.
+All 0.9 provider checks used offline fixtures or loopback servers. Live logins, account entitlements and model performance remain unverified for this version.
+
+Earlier 0.8 verification results follow.
 
 - A synthetic 0.7.0 journal and checkpoint with a tool call and multilingual text reopened in 0.8.0. The recovered transcript matched the checkpoint, usage totals survived, and the original workspace and tools stayed disconnected.
 - An offline workload exercised 512 sessions in groups of 16, split between local and Unix socket clients. Each session started with 16 queued turns. All 8,192 results matched their IDs in order. Recovery preserved the prompts and usage totals. No client tasks, run tasks or job workers remained after shutdown.

@@ -50,7 +50,7 @@ defmodule Norn.AccessTest do
     Task.await(task, 10_000)
   end
 
-  test "agent reads freely, uses bounded globs, asks to edit and requires the exact Bash ticket",
+  test "agent reads freely, uses bounded globs and reviews sensitive files and shell scripts",
        c do
     File.mkdir_p!(Path.join(c.root, "a/b"))
     File.write!(Path.join(c.root, "a/b/x.md"), "Hi")
@@ -64,15 +64,18 @@ defmodule Norn.AccessTest do
     assert {:ok, "a/b/x.md"} = TestModel.ask(id, "glob", %{pattern: "a/?/*.md"})
     assert {:ok, "Error: :invalid_path"} = TestModel.ask(id, "glob", %{pattern: "../*"})
     assert {:ok, "Hi"} = TestModel.ask(id, "read_file", %{path: "a/b/x.md"})
-    assert {:ok, "Error: :denied"} = decide(id, "create_file", %{path: "x", content: "No"}, :deny)
-    refute File.exists?(Path.join(c.root, "x"))
+
+    assert {:ok, "Error: :denied"} =
+             decide(id, "create_file", %{path: ".env", content: "No"}, :deny)
+
+    refute File.exists?(Path.join(c.root, ".env"))
 
     assert {:ok, "Created note"} =
-             decide(id, "create_file", %{path: "note", content: "Yes"}, :allow)
+             TestModel.ask(id, "create_file", %{path: "note", content: "Yes"})
 
     assert {:ok, "Error: :denied"} = decide(id, "bash", %{command: "touch denied"}, :deny)
     refute File.exists?(Path.join(c.root, "denied"))
-    assert {:ok, "Yes\nexit status 0"} = decide(id, "bash", %{command: "cat note"}, :allow)
+    assert {:ok, "Yes\nexit status 0"} = TestModel.ask(id, "bash", %{command: "cat note"})
     assert Norn.info(id).command_count == 1
     {:ok, read} = Norn.Access.configure(opts, "read", false)
     assert :ok = Norn.permissions(id, read)

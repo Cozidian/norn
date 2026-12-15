@@ -25,6 +25,24 @@ defmodule Norn.CLITest do
            }
   end
 
+  test "Auto defaults on and --approve and --no-auto request review of every tool" do
+    for {argv, enabled} <- [
+          {[], true},
+          {["--auto"], true},
+          {["--approve"], false},
+          {["--no-auto"], false}
+        ] do
+      assert {:ok, flags, []} = Norn.Arguments.parse(argv)
+      assert {:ok, opts, nil} = Norn.Options.build(Map.put(flags, "skills", false), nil)
+      assert opts[:auto] == enabled
+    end
+
+    assert {:error, :invalid_auto} = Norn.Options.build(%{"auto" => "true"}, nil)
+
+    assert {:error, :conflicting_approval_modes} =
+             Norn.Options.build(%{"approve" => true, "auto" => true}, nil)
+  end
+
   test "provider errors offer recovery steps" do
     assert Norn.ProviderCLI.error(:invalid_scope) =~ "--use-existing"
     assert Norn.ProviderCLI.error(:codex_model_unavailable) =~ "/model"
@@ -33,6 +51,17 @@ defmodule Norn.CLITest do
 
     assert Norn.Protocol.error({:http, "studio", 401, %{"private" => "omit"}}) ==
              "http 401 studio"
+  end
+
+  test "redirected input cannot grant a pending command", %{tmp_dir: dir} do
+    query = "call:" <> JSON.encode!(["bash", %{"command" => "printf test > marker"}])
+
+    opts =
+      ~w(ask --provider test --model offline --ephemeral --workspace) ++
+        [dir, "--mode", "agent", "--no-skills", query]
+
+    assert capture_io("always\n", fn -> assert :ok = Norn.CLI.run(opts) end) =~ "denied"
+    refute File.exists?(Path.join(dir, "marker"))
   end
 
   test "piped prompts preserve newlines and report a failed run", %{root: root} do

@@ -194,10 +194,16 @@ defmodule Norn.Loop do
   defp invoke(config, name, args, emit) do
     result =
       with :ok <- Norn.Tool.validate(config.catalog, name, args),
-           plan = Norn.Edits.prepare(config, name, args),
+           plan =
+             Norn.Tools.Probe.plan(config, name, args) || Norn.Edits.prepare(config, name, args),
            :allow <- emit.({:authorize, name, args, plan}) do
         emit.({:tool_started, name, args})
-        Norn.Edits.execute(plan, config, name, args) |> tool_result()
+
+        case plan do
+          {:probe, operation} -> Norn.Tools.Probe.execute(config.environment, operation)
+          _ -> Norn.Edits.execute(plan, config, name, args)
+        end
+        |> tool_result()
       else
         :deny -> {:error, :denied}
         :superseded -> {:error, :superseded_by_steering}

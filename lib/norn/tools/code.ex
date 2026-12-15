@@ -13,7 +13,8 @@ defmodule Norn.Tools.Code do
       },
       %{
         name: "search",
-        description: "Find literal text in workspace files (up to 100 matches).",
+        description:
+          "Find literal text in workspace files, skipping likely credentials (up to 100 matches).",
         fields: %{"text" => "Search string"}
       },
       %{

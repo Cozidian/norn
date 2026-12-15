@@ -1,7 +1,7 @@
 defmodule Norn.Session do
   @moduledoc false
   use GenServer, restart: :temporary
-  alias Norn.{Activity, Directory, Edits, Inbox, JobSet, Journal, Transcript}
+  alias Norn.{Activity, Approval, Directory, Edits, Inbox, JobSet, Journal, Transcript}
 
   def start_link({id, _, _, _} = args) do
     GenServer.start_link(__MODULE__, args,
@@ -27,6 +27,7 @@ defmodule Norn.Session do
       edit_token: make_ref(),
       command_count: 0,
       approval: nil,
+      remembered: MapSet.new(),
       observers: %{},
       context: recovered && recovered.context,
       usage: (recovered && recovered.usage) || Norn.Usage.new(),
@@ -88,7 +89,7 @@ defmodule Norn.Session do
     case Norn.Access.memory(s.config, enabled) do
       {:ok, config} ->
         notify(s, :settings_changed)
-        {:reply, {:ok, s.id}, %{s | config: config}}
+        {:reply, {:ok, s.id}, %{s | config: config, remembered: MapSet.new()}}
 
       err ->
         {:reply, err, s}
@@ -121,7 +122,9 @@ defmodule Norn.Session do
 
         monitor = s.env_ref || if(env, do: Process.monitor(env))
         notify(s, :settings_changed)
-        {:reply, :ok, Directory.update(%{s | config: config, env_ref: monitor})}
+
+        {:reply, :ok,
+         Directory.update(%{s | config: config, env_ref: monitor, remembered: MapSet.new()})}
     end
   end
 
@@ -207,7 +210,15 @@ defmodule Norn.Session do
 
   def handle_call({:cancel, _}, _, s), do: {:reply, {:error, :stale_run}, s}
 
-  def handle_call({:decision, key, choice}, _, %{approval: %{id: key} = a} = s) do
+  def handle_call({:approvals, mode}, _, s) when mode in [:auto, :ask, :reset] do
+    auto = if mode == :reset, do: s.config.auto, else: mode == :auto
+    record(s, "approvals_changed", %{auto: auto})
+    notify(s, :settings_changed)
+    {:reply, :ok, %{s | config: %{s.config | auto: auto}, remembered: MapSet.new()}}
+  end
+
+  def handle_call({:decision, key, choice}, _, %{approval: %{id: key} = a} = s)
+      when choice in [:allow, :deny, :always] do
     {:reply, :ok, resolve(s, a, choice)}
   end
 
@@ -381,12 +392,12 @@ defmodule Norn.Session do
 
   def handle_call({:event, id, {:authorize, name, args, plan}}, from, %{run: %{id: id}} = s) do
     # Corrections supersede proposals based on earlier instructions.
-    action =
+    decision =
       if s.run.model_started and Inbox.steering?(s.queue),
-        do: :superseded,
-        else: Norn.Access.action(s.config, name)
+        do: {:superseded, :steering},
+        else: Approval.check(s, name, args, plan)
 
-    case action do
+    case decision do
       :ask ->
         key = Journal.id()
         record(s, "approval_requested", %{name: name, request: key, arguments: args})
@@ -397,9 +408,9 @@ defmodule Norn.Session do
         notify(s, {:approval, key, name, args})
         {:noreply, state}
 
-      action ->
-        record(s, "permission", %{name: name, action: action})
-        {:reply, action, s}
+      {action, source} ->
+        record(s, "permission", %{name: name, action: action, source: source})
+        {:reply, action, grant_job(s, name, args, action)}
     end
   end
 
@@ -453,17 +464,27 @@ defmodule Norn.Session do
   end
 
   defp resolve(s, a, choice) do
-    record(s, "permission", %{name: a.name, request: a.id, action: choice})
-    notify(s, {:approval_resolved, a.id, choice})
-    GenServer.reply(a.from, choice)
+    action = if choice == :always, do: :allow, else: choice
+    source = if choice == :always, do: :always, else: :once
+    record(s, "permission", %{name: a.name, request: a.id, action: action, source: source})
 
     s =
-      if a.name in ["start_job", "start_container_job"] and choice == :allow,
-        do: put_in(s.run.job_grant, {a.name, a.arguments}),
-        else: s
+      if choice == :always do
+        notify(s, :settings_changed)
+        %{s | remembered: MapSet.put(s.remembered, Approval.key(a.name, a.arguments))}
+      else
+        s
+      end
 
-    Directory.update(%{s | approval: nil})
+    notify(s, {:approval_resolved, a.id, choice})
+    GenServer.reply(a.from, action)
+    s |> grant_job(a.name, a.arguments, action) |> Map.put(:approval, nil) |> Directory.update()
   end
+
+  defp grant_job(s, name, args, :allow) when name in ["start_job", "start_container_job"],
+    do: put_in(s.run.job_grant, {name, args})
+
+  defp grant_job(s, _, _, _), do: s
 
   defp deliver(item, s) do
     event = {:steered, item.id, item.prompt}
@@ -752,6 +773,8 @@ defmodule Norn.Session do
       origin: s.config.origin,
       mode: s.config.mode,
       memory: s.config.memory,
+      auto: s.config.auto,
+      remembered: Enum.frequencies_by(s.remembered, &elem(&1, 0)),
       permissions: Norn.Access.permissions(s.config),
       persistent: not is_nil(s.config.store),
       skill_index: Norn.Skills.index(s.config.skills),

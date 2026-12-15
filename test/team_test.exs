@@ -187,6 +187,24 @@ defmodule Norn.TeamTest do
   end
 
   @tag :tmp_dir
+  test "unattended workers can read notes but stop before exposing credentials", %{tmp_dir: dir} do
+    File.write!(Path.join(dir, "notes"), "ordinary")
+    File.write!(Path.join(dir, ".env"), "private")
+    {:ok, env} = Norn.environment(dir)
+    on_exit(fn -> if Process.alive?(env), do: Norn.close_environment(env) end)
+
+    opts = [model: TestModel, environment: env, tools: [Norn.Tools.Read]]
+
+    run = fn path ->
+      prompt = "call:" <> JSON.encode!(["read_file", %{path: path}])
+      Norn.Team.run([%{id: "read", prompt: prompt, options: opts}])
+    end
+
+    assert {:ok, %{"read" => "ordinary"}} = run.("notes")
+    assert {:error, {:job_failed, "read", :approval_required}} = run.(".env")
+  end
+
+  @tag :tmp_dir
   test "a managed workspace stays leased across serial jobs and closes at group exit", %{
     tmp_dir: dir
   } do

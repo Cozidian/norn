@@ -72,7 +72,7 @@ defmodule Norn.TUI do
         refreshed = State.refresh(s, display.tick)
 
         display =
-          if dirty || changed || s.run || s.job || refreshed != s,
+          if dirty || changed || (s.run && !s.approval) || s.job || refreshed != s,
             do: draw(refreshed, display),
             else: display
 
@@ -104,6 +104,11 @@ defmodule Norn.TUI do
   defp dispatch(keys, s, display, buffer, timer) do
     result =
       Enum.reduce_while(keys, s, fn key, state ->
+        key =
+          if state.approval && !state.menu && key in [:page_up, :page_down],
+            do: {key, display.size},
+            else: key
+
         case State.key(state, key) do
           :quit -> {:halt, :quit}
           updated -> {:cont, updated}
@@ -135,7 +140,8 @@ defmodule Norn.TUI do
         ["\e[#{i + 1};1H\e[2K", line]
       end
 
-    IO.write(["\e[?25l", updates, "\e[#{y};#{x}H\e[?25h"])
+    cursor = if state.approval && !state.menu, do: "", else: "\e[#{y};#{x}H\e[?25h"
+    IO.write(["\e[?25l", updates, cursor])
     %{display | previous: rows}
   end
 end

@@ -16,7 +16,7 @@ defmodule Norn.Terminal do
         IO.puts("Norn · #{selection.provider} · #{selection.model} · #{id}")
 
         IO.puts(
-          "Commands  /new  /branch  /fork DIR  /sessions  /switch ID  /usage  /context  /skills  /cancel  /save FILE  /quit"
+          "Commands  /new  /branch  /fork DIR  /sessions  /switch ID  /usage  /context  /skills  /auto  /cancel  /save FILE  /quit"
         )
 
         loop(id, Keyword.delete(config, :image))
@@ -49,7 +49,7 @@ defmodule Norn.Terminal do
 
               {:run, ref} ->
                 read_line()
-                listen(id, config, %{ref: ref, seen: "", approval: nil})
+                listen(id, config, %{id: id, ref: ref, seen: "", approval: nil})
 
               next ->
                 loop(next, config)
@@ -106,8 +106,14 @@ defmodule Norn.Terminal do
   end
 
   defp progress({:approval, key, name, args}, run) do
-    IO.write(Norn.Feedback.approval(name, args, key))
-    %{run | approval: {name, key}}
+    if Norn.Feedback.interactive?() do
+      IO.write(Norn.Feedback.approval(name, args, key))
+      %{run | approval: {name, key}}
+    else
+      Norn.decide(run.id, key, :deny)
+      IO.puts("Skipped #{name} · approval needs an interactive terminal.")
+      run
+    end
   end
 
   defp progress({:skills_selected, skills}, run) do
@@ -141,6 +147,18 @@ defmodule Norn.Terminal do
 
   defp command("/quit", _, _), do: :quit
   defp command("", id, _), do: id
+
+  defp command("/auto", id, _) do
+    info = Norn.info(id, history: :none)
+    label = if info.auto, do: "Auto · review risky actions", else: "Ask · review every tool"
+    IO.puts("#{label} · #{Enum.sum(Map.values(info.remembered))} remembered · /auto on|off|reset")
+    id
+  end
+
+  defp command("/auto " <> value, id, config) when value in ["on", "off", "reset"] do
+    :ok = Norn.approvals(id, %{"on" => :auto, "off" => :ask, "reset" => :reset}[value])
+    command("/auto", id, config)
+  end
 
   defp command("/skills", id, _) do
     IO.puts(Enum.join(Norn.info(id).skills, "\n"))

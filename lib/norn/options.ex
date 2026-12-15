@@ -98,6 +98,7 @@ defmodule Norn.Options do
           skills: skills,
           environment: env,
           policy: policy,
+          auto: Map.get(flags, "auto", true) and flags["approve"] != true,
           store: store,
           system: system,
           stream: flags["stream"],
@@ -118,6 +119,12 @@ defmodule Norn.Options do
 
   defp check(f) do
     cond do
+      not is_boolean(Map.get(f, "auto", true)) or not is_boolean(Map.get(f, "approve", false)) ->
+        {:error, :invalid_auto}
+
+      f["auto"] == true and f["approve"] == true ->
+        {:error, :conflicting_approval_modes}
+
       f["ephemeral"] && f["memory"] ->
         {:error, :ephemeral_memory}
 
@@ -211,8 +218,6 @@ defmodule Norn.Options do
     defaults =
       if flags["host_command"], do: Map.put(defaults, "run_host_command", :ask), else: defaults
 
-    values = if flags["approve"], do: Map.put(defaults, "*", :ask), else: defaults
-
     pairs =
       case flags["policy"] do
         nil -> %{}
@@ -231,7 +236,7 @@ defmodule Norn.Options do
     if is_map(pairs),
       do:
         {:ok,
-         Map.merge(values, entries)
+         Map.merge(defaults, entries)
          |> Map.new(fn {name, action} -> {name, Tools.Host.policy(name, action)} end)},
       else: {:error, :invalid_policy}
   rescue

@@ -281,6 +281,8 @@ defmodule Norn.ProviderCLI do
   def error(:runtime_unavailable), do: "Runtime unavailable. Run norn start."
   def error(:consumer_lag), do: "Event reader fell behind. Reconnect for a fresh snapshot."
 
+  def error(:invalid_socket_path), do: "Use a shorter NORN_HOME path for the service socket."
+
   def error(:incompatible_service),
     do: "Restart the older Norn service with norn stop and norn start after current runs finish."
 

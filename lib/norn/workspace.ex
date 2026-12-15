@@ -3,6 +3,22 @@ defmodule Norn.Workspace do
   # This module also runs inside the container. Keep it independent of the host.
   @limit 256 * 1024
 
+  # Keep this check in the worker as well as the host. Bulk searches must
+  # skip likely credentials before reading or returning matching lines.
+  @credentials ~w(.aws .ssh .gnupg .kube .docker .netrc .npmrc .pypirc .git-credentials
+                  .env credentials secrets auth.json authorized_keys id_rsa id_ed25519
+                  id_ecdsa id_dsa)
+  def credential_path?(path) do
+    path
+    |> Path.split()
+    |> Enum.any?(fn part ->
+      name = String.downcase(part)
+
+      name in @credentials or String.starts_with?(name, [".env.", "credentials.", "secrets."]) or
+        Path.extname(name) in ~w(.key .pem .p12 .pfx)
+    end)
+  end
+
   def execute(root, "glob", %{"pattern" => pattern})
       when is_binary(pattern) and byte_size(pattern) in 1..256 do
     parts = Path.split(pattern)
@@ -65,6 +81,7 @@ defmodule Norn.Workspace do
     hits =
       paths(root)
       |> Stream.take(5000)
+      |> Stream.reject(&credential_path?/1)
       |> Stream.flat_map(fn path ->
         case read(root, path) do
           {:ok, text} ->

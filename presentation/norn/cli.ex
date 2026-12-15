@@ -25,14 +25,16 @@ defmodule Norn.CLI do
   norn tool ID NAME JSON
   norn changes ID [EDIT_ID] | undo ID EDIT_ID
   norn proposal ID REQUEST_ID
-  norn watch ID | cancel ID | allow ID REQUEST | deny ID REQUEST
+  norn watch ID | cancel ID | allow ID REQUEST | deny ID REQUEST | always ID REQUEST
+  norn approvals ID auto|ask|reset
   norn logs ID [--follow] | stats ID | history [ID] | tools [--mcp SERVER.json]
   norn team PLAN.json
   norn memory [list | put SCOPE KEY TEXT | forget SCOPE KEY] [--workspace DIR]
   norn skills [list | match PROMPT] [--project-skills] [--workspace DIR]
   Options: --mode chat|read|agent|isolated --memory
            --skill NAME_OR_FILE --no-skills --project-skills --host-command PROGRAM
-           --instructions --delegate --approve --policy JSON --documents
+           --instructions --delegate --policy JSON --documents
+           --auto (default, review risky actions) | --no-auto or --approve (ask every time)
            --max-tokens N --max-cost USD --max-steps N --context-bytes N
            --timeout MS --ephemeral --resume CHECKPOINT
   """
@@ -197,7 +199,13 @@ defmodule Norn.CLI do
   def run(["queue", id, "remove", key]), do: remote(%{op: "dequeue", id: id, item: key})
   def run(["cancel", id, run]), do: remote(%{op: "cancel", id: id, run: run})
   def run([op, id]) when op in ["cancel", "watch"], do: remote(%{op: op, id: id}, op == "watch")
-  def run([op, id, key]) when op in ["allow", "deny"], do: remote(%{op: op, id: id, request: key})
+
+  def run([op, id, key]) when op in ["allow", "deny", "always"],
+    do: remote(%{op: op, id: id, request: key})
+
+  def run(["approvals", id, mode]) when mode in ["auto", "ask", "reset"],
+    do: remote(%{op: "approvals", id: id, mode: mode})
+
   def run(["session", "attach", id]), do: attach(id)
 
   def run(["session", "info", id, "--recent"]),
@@ -358,15 +366,7 @@ defmodule Norn.CLI do
         wait(id, run, stream, seen <> chunk)
 
       {:norn, ^id, ^run, {:approval, key, name, args}} ->
-        decision =
-          if match?({:ok, _}, :io.columns()) do
-            IO.write(:stderr, Norn.Feedback.approval(name, args, key))
-            line = IO.gets("")
-            Norn.Feedback.decision(name, key, if(is_binary(line), do: String.trim(line)))
-          else
-            :deny
-          end
-
+        decision = if Norn.Feedback.interactive?(), do: decision(name, args, key), else: :deny
         Norn.decide(id, key, decision)
         wait(id, run, stream, seen)
 
@@ -390,15 +390,31 @@ defmodule Norn.CLI do
   defp print(value) when is_binary(value), do: IO.puts(value)
   defp print(value), do: IO.puts(JSON.encode!(value))
 
-  defp remote(query, stream \\ false) do
+  defp decision(name, args, key) do
+    IO.write(:stderr, Norn.Feedback.approval(name, args, key))
+    line = IO.gets("")
+    Norn.Feedback.decision(name, key, if(is_binary(line), do: String.trim(line)))
+  end
+
+  defp remote(query, stream \\ false, attached \\ false) do
     key = make_ref()
 
     callback = fn
-      %{"request" => request} = e ->
-        IO.puts(
-          :stderr,
-          "#{inspect(e, limit: :infinity, printable_limit: :infinity, charlists: :as_lists)}\nUse norn allow #{query.id} #{request} or norn deny #{query.id} #{request}"
-        )
+      %{"type" => "approval", "request" => key, "name" => name, "arguments" => args} ->
+        if (attached or query.op == "ask") and Norn.Feedback.interactive?() do
+          choice = decision(name, args, key)
+
+          case Server.request(%{op: choice, id: query.id, request: key}) do
+            {:ok, _} -> :ok
+            {:error, reason} -> IO.puts(:stderr, ProviderCLI.error(reason))
+          end
+        else
+          IO.puts(:stderr, Norn.Feedback.review(name, args))
+          IO.puts(:stderr, "Review in ./norn tui --session #{query.id} or use a second terminal")
+
+          for op <- ~w(allow deny always),
+              do: IO.puts(:stderr, "  ./norn #{op} #{query.id} #{key}")
+        end
 
       %{"delta" => chunk} when stream == true ->
         IO.write(chunk)
@@ -424,7 +440,7 @@ defmodule Norn.CLI do
           text != "",
           do: IO.puts("#{role}> #{text}")
 
-      if data["active"], do: remote(%{op: "watch", id: id}, true)
+      if data["active"], do: remote(%{op: "watch", id: id}, true, true)
       chat(id)
     end
   end
@@ -437,6 +453,22 @@ defmodule Norn.CLI do
             :ok
 
           "" ->
+            chat(id)
+
+          "/auto " <> value when value in ["on", "off", "reset"] ->
+            mode = %{"on" => "auto", "off" => "ask", "reset" => "reset"}[value]
+            remote(%{op: "approvals", id: id, mode: mode})
+            chat(id)
+
+          "/auto" ->
+            case Server.request(%{op: "info", id: id, history: "none"}) do
+              {:ok, info} ->
+                IO.puts("#{if info["auto"], do: "Auto", else: "Ask"} · /auto on|off|reset")
+
+              {:error, reason} ->
+                IO.puts(:stderr, ProviderCLI.error(reason))
+            end
+
             chat(id)
 
           prompt ->

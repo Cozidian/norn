@@ -1,6 +1,6 @@
 defmodule Norn.TUI.View do
   @moduledoc false
-  alias Norn.TUI.{Conversation, Input, Jobs, Text}
+  alias Norn.TUI.{Approval, Conversation, Input, Jobs, Text}
   import Norn.TUI.Text, only: [single: 1, split: 3, clip: 2, width: 1, wrap: 2]
 
   @styles %{
@@ -19,11 +19,7 @@ defmodule Norn.TUI.View do
   }
 
   def frame(s, {cols, rows}, tick, color?) do
-    w = max(1, cols - 4)
-    {input, offset, cursor} = editor(s, max(1, w - 2), min(5, max(1, rows - 11)))
-    {top, bottom} = chrome(s, w, tick)
-    bottom = [{:dim, rule(w)} | input] ++ [{:dim, rule(w)} | bottom]
-    height = max(0, rows - length(top) - length(bottom))
+    {top, bottom, w, height, offset, cursor} = layout(s, {cols, rows}, tick)
     body = body(s, w, height)
     lines = Enum.take(top ++ body ++ bottom, -rows)
 
@@ -34,6 +30,30 @@ defmodule Norn.TUI.View do
       end
 
     {rendered, {max(1, rows - length(bottom) + 2 + offset), min(cols, cursor + 5)}}
+  end
+
+  defp layout(s, {cols, rows}, tick) do
+    w = max(1, cols - 4)
+
+    {input, offset, cursor} =
+      if s.approval && !s.menu,
+        do: Approval.controls(s, w, rows),
+        else: editor(s, max(1, w - 2), min(5, max(1, rows - 11)))
+
+    {top, bottom} = chrome(s, w, tick)
+    bottom = [{:dim, rule(w)} | input] ++ [{:dim, rule(w)} | bottom]
+    height = max(0, rows - length(top) - length(bottom))
+    {top, bottom, w, height, offset, cursor}
+  end
+
+  def review_offset(s, size, key) do
+    {_, _, w, height, _, _} = layout(s, size, 0)
+    count = length(review_lines(s, w))
+    room = max(1, height - 1)
+    last = if count <= height, do: 0, else: count - room
+    delta = if key == :page_up, do: -room, else: room
+
+    min(last, max(0, min(s.scroll, last) + delta))
   end
 
   defp chrome(s, w, tick) do
@@ -64,23 +84,28 @@ defmodule Norn.TUI.View do
     stats = if active == 0, do: stats, else: "#{active} running · /jobs  ·  #{stats}"
     identity = if s.name, do: "  ·  " <> s.name, else: ""
 
+    review =
+      case s.config[:auto] do
+        true -> "Auto  ·  "
+        false -> "Ask  ·  "
+        _ -> ""
+      end
+
+    exceptions = Enum.sum(Map.values(s.remembered))
+    saved = if exceptions > 0, do: "  ·  #{exceptions} saved · /auto", else: ""
+
     top = [
       {:brand, split("#{brand}   #{model}#{identity}", stats, w)},
-      {:normal, s.access <> if(s.config[:memory], do: "  ·  Memory on", else: "") <> workspace},
+      {:normal,
+       review <>
+         s.access <> saved <> if(s.config[:memory], do: "  ·  Memory on", else: "") <> workspace},
       {:dim, rule(w)}
     ]
 
     hint =
       cond do
         s.approval && !s.menu ->
-          preview =
-            cond do
-              s.preview -> "Tab exact request   "
-              elem(s.approval, 0) in ["replace_text", "apply_patch"] -> "Tab diff   "
-              true -> ""
-            end
-
-          preview <> "Empty Enter denies   Esc cancel   PgUp review   ^S sessions"
+          Approval.hint(s, w)
 
         match?(%{kind: {:job, _}}, s.menu) ->
           "Esc jobs   r refresh   PgUp/PgDn scroll" <>
@@ -126,8 +151,17 @@ defmodule Norn.TUI.View do
 
     status =
       cond do
+        s.approval && !s.menu && s.notice ->
+          {:error, s.notice}
+
+        s.approval && !s.menu && Approval.decision(s) == :always ->
+          {:warn,
+           if(w >= 33, do: "Exact request · this session only", else: "Exact call · session only")}
+
         s.approval && !s.menu ->
-          {:warn, "Approval required  ·  " <> elem(s.approval, 0)}
+          name = elem(s.approval, 0)
+          label = "Approval required  ·  " <> name
+          {:warn, if(width(label) <= w, do: label, else: "Review · " <> name)}
 
         s.notice && !s.menu ->
           {:warn, s.notice}
@@ -246,6 +280,9 @@ defmodule Norn.TUI.View do
         match?({:undo, _}, m.kind) ->
           Enum.map(wrap(inspect(m.path), w), &{:warn, &1})
 
+        m.kind == :approvals ->
+          [{:normal, "Choosing a mode clears remembered approvals. Tools stay the same."}]
+
         match?({:permissions, _}, m.kind) ->
           Enum.map(wrap(m.path, w), &{:brand, &1}) ++
             [{:warn, "Enter confirms access · Esc keeps current grants"}]
@@ -328,6 +365,28 @@ defmodule Norn.TUI.View do
     pad(head ++ items, height)
   end
 
+  # Pin the current request to the choices, even in a tall terminal. A long
+  # request starts at its first line and scrolls independently of the draft.
+  defp body(%{approval: {_, _, _}} = s, w, height) do
+    request = review_lines(s, w)
+    count = length(request)
+
+    cond do
+      count < height ->
+        transcript(%{s | scroll: 0}, w, height - count - 1) ++ [{:normal, ""} | request]
+
+      count == height ->
+        request
+
+      true ->
+        room = max(1, height - 1)
+        offset = min(s.scroll, max(0, count - room))
+        range = "#{offset + 1}–#{offset + room} of #{count}"
+        note = {:dim, "#{range}  ·  PgUp/Dn to review"}
+        Enum.take(Enum.slice(request, offset, room) ++ [note], height)
+    end
+  end
+
   defp body(s, w, height) do
     pinned = Enum.map(s.skills.pinned, &("$" <> &1 <> " · pinned"))
 
@@ -390,6 +449,19 @@ defmodule Norn.TUI.View do
     pad(List.duplicate({:normal, ""}, div(max(0, height - length(lines)), 3)) ++ lines, height)
   end
 
+  defp review_lines(%{approval: {_, _, question}} = s, w) do
+    [title | rest] = String.split(s.preview || question, "\n", parts: 2)
+    heading = for line <- wrap(title, w), do: {:warn, line}
+
+    lines =
+      for text <- rest,
+          line <- String.split(text, "\n"),
+          part <- wrap(line, w),
+          do: {change_style(line), part}
+
+    heading ++ lines
+  end
+
   defp change_style("+ " <> _), do: :inserted
   defp change_style("- " <> _), do: :removed
   defp change_style("@@" <> _), do: :brand
@@ -408,9 +480,6 @@ defmodule Norn.TUI.View do
         true ->
           [{:assistant, s.activity.partial} | s.log]
       end
-
-    entries =
-      if s.approval, do: [{:warn, s.preview || elem(s.approval, 2)} | entries], else: entries
 
     lines =
       entries
@@ -484,10 +553,6 @@ defmodule Norn.TUI.View do
 
         s.menu ->
           {"⌕ ", s.menu.query, "", "Type to filter"}
-
-        s.approval ->
-          {l, r} = s.decision
-          {"› ", l, r, "Type your decision"}
 
         s.entry ->
           {name, {l, r}} = s.entry

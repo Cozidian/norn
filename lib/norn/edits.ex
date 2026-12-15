@@ -10,7 +10,7 @@ defmodule Norn.Edits do
 
   defp readable?(config) do
     is_pid(config.environment) and match?({Tools.Read, _}, config.catalog["read_file"]) and
-      Access.action(config, "read_file") == :allow
+      Access.action(config, "read_file") in [:allow, :auto]
   end
 
   defp enabled?(config, name) do
@@ -18,13 +18,20 @@ defmodule Norn.Edits do
       match?({Tools.Write, _}, config.catalog[name]) and Access.action(config, name) != :deny
   end
 
-  # Only take a preimage with a pre-existing, unconditional file read grant.
+  # Only take a preimage with a pre-existing file read grant for this path.
   # A write-only extension must never gain read access from the review feature.
   def prepare(config, name, args) do
     if match?({Tools.Write, _}, config.catalog[name]) and enabled?(config, name) do
-      if name == "create_file",
-        do: {:ok, nil},
-        else: Environment.execute(config.environment, "read_file", Map.take(args, ["path"]))
+      cond do
+        name == "create_file" ->
+          {:ok, nil}
+
+        Access.action(config, "read_file") == :auto and Workspace.credential_path?(args["path"]) ->
+          :untracked
+
+        true ->
+          Environment.execute(config.environment, "read_file", Map.take(args, ["path"]))
+      end
     else
       :untracked
     end

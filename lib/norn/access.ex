@@ -2,8 +2,17 @@ defmodule Norn.Access do
   @moduledoc "Build session grants from the selected mode. Never soften an explicit denial."
   alias Norn.Tools
   @modes ~w(chat read agent isolated)
-  @always_ask ~w(bash run_host_command start_job start_container_job stop_job memory_write memory_forget create_environment)
+  @review ~w(run_host_command start_job start_container_job stop_job memory_write memory_forget create_environment)
   @writes ~w(create_file apply_patch replace_text create_document copy_skill_asset)
+
+  def file_read?(config, name) do
+    case config.catalog[name] do
+      {Tools.Read, _} -> name == "read_file"
+      {Tools.Code, _} -> name in ["read_lines", "diagnose"]
+      {Tools.Documents, _} -> name in ["read_document", "verify_artifact"]
+      _ -> false
+    end
+  end
 
   def permissions(config) do
     Map.new(config.catalog, fn {name, _} -> {name, action(config, name)} end)
@@ -54,6 +63,7 @@ defmodule Norn.Access do
       mode: config.mode,
       memory: config.memory,
       policy: config.policy,
+      auto: config.auto,
       skills: config.skills,
       stream: config.stream,
       store: config.store,
@@ -87,18 +97,30 @@ defmodule Norn.Access do
   end
 
   def interactive?(%{catalog: _, policy: policy} = config) do
-    :ask in Map.values(policy) or :ask in Map.values(permissions(config))
+    # Teams can do ordinary reads. A request for a protected file stops
+    # the job with :approval_required through the coordinator.
+    :ask in Map.values(policy) or
+      Enum.any?(permissions(config), fn {name, rule} ->
+        rule == :ask or (rule == :auto and not file_read?(config, name))
+      end)
   end
 
   def interactive?(opts) when is_list(opts) do
     with {:ok, opts} <- defaults(opts),
          {:ok, catalog} <- Norn.Tool.catalog(opts[:tools] || []) do
-      interactive?(%{catalog: catalog, mode: opts[:mode], policy: opts[:policy] || %{}})
+      interactive?(%{
+        catalog: catalog,
+        mode: opts[:mode],
+        policy: opts[:policy] || %{},
+        auto: Keyword.get(opts, :auto, true)
+      })
     else
       _ -> true
     end
   end
 
+  # :auto describes a conditional grant. Only the session can evaluate it
+  # against validated arguments and the original edit plan.
   def action(config, name) do
     policy = config.policy
     selected = Map.get(policy, name, Map.get(policy, "*", :allow))
@@ -122,14 +144,21 @@ defmodule Norn.Access do
         cond do
           :deny in checks -> :deny
           :ask in checks -> :ask
+          :auto in checks -> :auto
           true -> :allow
         end
 
-      name in @always_ask ->
+      selected == :ask or not config.auto or name in @review ->
         :ask
 
-      config.mode == "agent" and name in @writes ->
-        :ask
+      name == "bash" or (config.mode == "isolated" and name == "run_command") ->
+        :auto
+
+      file_read?(config, name) ->
+        :auto
+
+      config.mode in ["agent", "isolated"] and name in @writes ->
+        :auto
 
       true ->
         selected

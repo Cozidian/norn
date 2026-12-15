@@ -77,6 +77,8 @@ defmodule Norn.Diagnostics do
        %{
          "workspace" => workspace,
          "mode" => s.mode || "custom",
+         "auto" => s.auto,
+         "remembered" => Enum.sum(Map.values(s.remembered)),
          "skills" => length(s.skill_index.entries),
          "automatic_skills" => s.skill_index.automatic,
          "memory" => s.memory == true,

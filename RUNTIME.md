@@ -1,4 +1,4 @@
-# Using Norn 0.8
+# Using Norn 0.9
 
 Build the local executable with `mix escript.build`. Use `./norn` in the checkout or put the executable on your PATH. You need Erlang/OTP 29 on the host. All commands also work through `mix norn` with Elixir 1.20.
 
@@ -10,7 +10,7 @@ Build the local executable with `mix escript.build`. Use `./norn` in the checkou
 ./norn doctor --session "$id" --json
 ```
 
-Run `/doctor` in the terminal to check the current session. If a skill loads but the agent cannot create a file, look for **no workspace** or **create off**. Use `/workspace DIR` to choose a project, then `/permissions` to review access. **Ask** means you decide on each request. **Deny** means a policy or mode blocks the tool. Use `/tools` for the complete list.
+Run `/doctor` in the terminal to check the current session. If a skill loads but the agent cannot create a file, look for **no workspace** or **create off**. Use `/workspace DIR` to choose a project, then `/permissions` to review access. **Auto** means Norn checks the arguments before deciding whether to ask. **Ask** means you review each distinct request. **Deny** means a policy or mode blocks the tool. Use `/tools` for the complete list.
 
 The report checks program names on the runtime's PATH, storage directory modes and whether the default configuration loads. A missing optional program matters only for the features that use it. The service can have a different PATH from the terminal. Compare `doctor` with `doctor --service` after updating the executable. Add `--json` at the end for scripts.
 
@@ -77,7 +77,7 @@ The SDK equivalent is `Norn.handoff(id, provider, model, turn: 3)`. Omit the tur
 
 ## Steer a run or queue a follow-up
 
-Keep typing while the agent works. **Enter** adds a separate turn, including the selected files and skills. **Tab** sends a plain-text correction to the active turn. Use `/queue` to inspect, withdraw or edit waiting messages. An approval gets its own input field and leaves your draft intact. Switching conversations keeps a separate draft for each in this terminal.
+Keep typing while the agent works. **Enter** adds a separate turn, including the selected files and skills. **Tab** sends a plain-text correction to the active turn. Use `/queue` to inspect, withdraw or edit waiting messages. An approval gets its own picker and leaves your draft intact. Switching conversations keeps a separate draft for each in this terminal.
 
 For example, steer a review with “Use the 2025 figures instead.” Then queue “Write a one-page summary” and attach a template. A new correction dismisses a pending approval and supersedes proposed tools that have yet to pass their permission checks. An operation already dispatched can still finish.
 
@@ -140,7 +140,7 @@ id=$(./norn session new --name research --provider codex --model "$MODEL_ID")
 ./norn tui --session "$id"
 ```
 
-In a service session, Ctrl-D or /quit detaches the TUI. Reconnect with the same command to view completed turns and follow an active run. If an approval is pending, Norn displays it with the original request ID. Esc cancels the current run. A standalone invocation without a service session exits with its local runtime. For line input use `./norn session attach "$id"`. It displays the transcript, follows a running turn and accepts new prompts. `/quit` leaves that client. `watch` follows a single run. `submit` returns the run ID immediately. If a turn is already running, the session reports `busy`. Use `./norn cancel "$id"` from another terminal to interrupt it.
+In a service session, Ctrl-D or /quit detaches the TUI. Reconnect with the same command to view completed turns and follow an active run. If an approval is pending, Norn reopens the same decision and handles the request ID for you. Esc cancels the current run. A standalone invocation without a service session exits with its local runtime. For line input use `./norn session attach "$id"`. It displays the transcript, follows a running turn and accepts new prompts. `/quit` leaves that client. `watch` follows a single run. `submit` returns the run ID immediately. If a turn is already running, the session reports `busy`. Use `./norn cancel "$id"` from another terminal to interrupt it.
 
 ```sh
 ./norn session info "$id"
@@ -229,7 +229,8 @@ An active snapshot includes elapsed milliseconds, model steps, tool counts, eigh
 | handoff | Copy dialogue only into a new chat. Pass provider, model and an optional turn number. |
 | diff, merge | Pass child from the parent or use the child as the session ID. Merge requires paths and the live parent's current write grants. |
 | submit, ask | Pass prompt and optional arrays of indexed skill names in skills and workspace-relative paths in files |
-| watch, allow, deny, cancel | Follow an active run, resolve a request by its ID or stop a run |
+| watch, allow, deny, always, cancel | Follow an active run, resolve a pending request by ID or stop a run |
+| approvals | Set `mode` to `auto`, `ask` or `reset`. Settings changes notify all connected clients. |
 
 On the CLI, repeat --skill NAME and --file PATH with ask or submit and --session ID. Selections apply to one turn. The service validates them before starting inference.
 
@@ -251,7 +252,7 @@ with socket.socket(socket.AF_UNIX) as client:
 
 ## Background commands
 
-Type `/run mix test` in Agent or Isolated mode. Norn shows the exact command and execution environment. Type the displayed `allow REQUEST_ID` once to launch. A plain `y` declines. This shortcut uses a direct tool action, so starting it takes no model call. You can also ask a model to propose a job.
+Type `/run mix test` in Agent or Isolated mode. Norn shows the exact command and execution environment. Select Yes with **Y** and press Enter to launch once. **A** then Enter remembers that exact command and timeout for this live session. This shortcut uses a direct tool action, so starting it takes no model call. You can also ask a model to propose a job.
 
 Open `/jobs` to filter by command, status or ID. Select a job to follow its output. PgUp pauses following, `r` refreshes and `x` opens a stop confirmation. Esc returns to the list. Other turns can run while a job is active. Stop jobs before changing the session's grants. A separate session sharing the directory can see changed files, but only the owning session can read or stop its jobs.
 
@@ -279,7 +280,7 @@ For any available tool, `./norn tool "$id" read_file '{"path":"README.md"}'` sta
 
 ## Review and undo a text edit
 
-In Agent mode you see the proposed arguments before approving a replacement or patch. Press **Tab** to switch to a diff with nearby lines. Pressing Tab clears any typed decision. Press Tab again to see the exact request. Empty Enter denies. If another session changes the file while you review it, Norn rejects that edit and keeps the current file.
+When a replacement or patch needs review, press **Tab** to switch to a diff with nearby lines if the session has an unconditional read grant. Press Tab again to see the exact request. Switching views returns the selection to No. If another session changes the file while you review it, Norn rejects that edit and keeps the current file.
 
 Use **`/changes`** to search recent edits by path. Select one to see what changed. Press **u** to open a confirmation with **Keep** selected. To undo, choose **Undo** and press Enter. Norn restores the previous text or removes a newly created file. It checks the current permissions and compares the entire file with the recorded result first. A missing or changed file or a symlink blocks the operation. Undo leaves parent directories in place.
 
@@ -325,8 +326,35 @@ Workspace copies drop host Bash, named host programs, MCP and the parent project
 The default TUI offers the current directory after model selection. Select Directory to enter a different path. Confirming can create a missing final directory under an existing parent. Use `/permissions` while idle to change tools without losing the conversation. Switching to another directory starts a new conversation. `/tools` lists base tools and their effective approval rules. Already-sent context stays in the transcript when you reduce permissions.
 
 - `--mode chat` disables workspace tools and memory. `--mode read --workspace .` grants read tools. `glob` supports `*`, `?` and recursive `**` in relative paths, with up to 500 results.
-- `--mode agent --workspace .` asks for approval on every file change and host Bash invocation. Check the edit preview, then type `y` or press Enter to deny. Bash starts in the workspace with your OS privileges and can reach other files and the network. Type `allow REQUEST_ID` for that exact command. GNU timeout limits the run to 15 seconds and Norn captures up to 64 KiB. The TUI shows a clipped preview. Command counts cover Norn-dispatched invocations only.
-- `--mode isolated --workspace DIR` mounts that directory read-write in the [Podman worker](README.md#rootless-podman-on-linux). Changing a live local workspace to Isolated creates a temporary Podman fork instead. The parent keeps the original. Use `/environments` to return. The container shell runs without approval by default. Add `--approve` to review each tool.
+- `--mode agent --workspace .` grants project edits and host Bash. Bash starts in the workspace with your OS privileges and can reach other files and the network. GNU timeout limits it to 15 seconds and Norn captures up to 64 KiB.
+- `--mode isolated --workspace DIR` mounts that directory read-write in the [Podman worker](README.md#rootless-podman-on-linux). Changing a live local workspace to Isolated creates a temporary Podman fork instead. The parent keeps the original. Use `/environments` to return.
+
+### Tool approvals
+
+**Auto** is the default. It evaluates the specific request against the session’s existing grants. Use `/auto` to choose **Ask** for every tool or **Reset** to clear all remembered decisions. The shortcuts are `/auto on`, `/auto off` and `/auto reset`. The header shows the active setting. Set `--no-auto` or `--approve` to start in Ask. An explicit policy of `ask` still triggers review in Auto. A denial always wins.
+
+| In Agent and Isolated | Auto behavior |
+| --- | --- |
+| Ordinary workspace reads and searches | Proceed under the existing read grants |
+| Likely credential paths, including `.env`, SSH keys and credential stores | Review direct file reads, including `cat`. Bulk search skips those paths |
+| New text files, documents and declared skill templates | Proceed for ordinary relative paths with exclusive creation |
+| Exact text replacements and patches | Proceed for small changes with a captured original and undo support. Review deletions, large changes, untracked edits and full replacements of existing work |
+| Hidden files, keys, project instructions and selected startup files | Review writes, even on creation |
+| Literal `pwd`, `ls`, `ls DIR` and `cat FILE` | Answer with workspace operations. File and directory probes require the corresponding read grant |
+| Literal host `command -v PROGRAM` | Look up up to 32 executable names on PATH without launching them |
+| Other shell requests, named host executables, background job starts and stops, workspace copies and persistent memory changes | Review before proceeding |
+
+The built-in file readers also review likely credentials in Read mode, with `--workspace` alone and in SDK sessions. These checks use file and directory names. They cannot find secrets inside ordinary files. A headless team can read ordinary files and stops with `:approval_required` on a protected read. Rebuild the Podman worker when upgrading to include the search filter.
+
+An automatic text replacement must have a saved original and nonblank old and new text. The combined old and new text is limited to 8 KiB per request. If the matches cover more than half the trimmed original, Norn asks first, unless the file still matches its creation record from this session. The same conflict check and undo history apply to automatic changes.
+
+Inspection probes use a limited syntax with plain relative paths. Their results follow Norn’s workspace limits. Quotes, substitutions, pipelines, redirects, multi-line scripts and unknown commands go to review. A failed probe returns an error. It never falls back to a shell. The checks are deterministic and make no additional model call. They cannot determine what arbitrary code will do. Use trusted workspaces and keep secrets outside them.
+
+Choose **Y** for Yes once, **N** for No, or **A** for Always allow, then press **Enter**. The default is No. The line clients also accept `yes`, `no` and `always`. Use PgUp and PgDn to inspect long requests in the TUI. Esc cancels the active turn. A pasted answer cannot approve a TUI request.
+
+**Always allow** applies to the same tool with identical arguments in this live session, including queued turns and other attached clients. It never grants unrestricted Bash. The exact same command can have different effects if a file or script changes. Use it only for commands you trust to repeat. Inspect counts with `/tools`. Changing approval mode or tool grants clears exceptions. Branches, forks, new sessions and journal recovery start without them. The journal records the decision source for auditing. It never restores authority from an old decision.
+
+In Elixir, set `auto: false` on session creation or call `Norn.approvals(id, :ask)`, `:auto` or `:reset`. The snapshot exposes `auto`, `remembered` counts by tool and a permission value of `:auto` for tools evaluated per request. The session retains the original approval ID until a decision, cancellation, steering or timeout. Changing mode cannot resolve a pending request.
 
 ```sh
 ./norn tools --workspace . --write
@@ -337,8 +365,8 @@ The default TUI offers the current directory after model selection. Select Direc
 
 - A workspace grants listing, text reads, literal search, numbered line ranges and Elixir/JSON syntax checks. Search inspects up to 5,000 paths and returns up to 100 matches. `--write` adds file creation, unique replacement and ordered exact edits applied together to one file. No changes are made if a patch fails to match.
 - `--instructions` reads a trusted `AGENTS.md` from the explicit workspace root. `--skill` selects a named skill or a Markdown file. Each file is limited to 64 KiB. Neither option runs scripts.
-- `--approve` asks before every granted Norn tool. `--policy` accepts a JSON object of tool names mapped to `allow`, `deny` or `ask`. A specific name takes precedence over `*`. Policy cannot grant an absent tool. The default permits granted built-ins. A headless local request denies an action that requires confirmation.
-- For a service session, use `./norn sessions` to see pending approvals, then `./norn allow ID REQUEST` or `./norn deny ID REQUEST`. Each decision is valid for one request. SDK observers receive `{:approval, key, name, args}` and call `Norn.decide(id, key, :allow)` or `:deny`.
+- `--policy` accepts a JSON object of tool names mapped to `allow`, `deny` or `ask`. A specific name takes precedence over `*`. Policy cannot grant an absent tool. Standalone `--write` and `--shell` grants and their direct SDK equivalents retain their configured write and container shell access. Use Agent or Isolated for conditional edit and shell reviews. A headless local request denies an action that requires confirmation.
+- For a service session, use `./norn sessions` to see pending approvals, then `./norn allow ID REQUEST`, `./norn deny ID REQUEST` or `./norn always ID REQUEST`. Use `./norn approvals ID reset` to clear exceptions. SDK observers receive `{:approval, key, name, args}` and call `Norn.decide(id, key, choice)` with `:allow`, `:deny` or `:always`.
 - For MCP, point `--mcp` at a trusted JSON file containing an executable and arguments, such as `["/absolute/path/to/server", "--stdio"]`. Discovery **executes the server on the host**. Calls use a fresh stdio connection, with tool names prefixed by `mcp_`. MCP tools default to `ask`. This client supports tools, pagination and text results with a structured result fallback. It does not keep server state across calls.
 - Native extensions can supply a `schema` using string keys. Norn checks object fields, required and optional properties, arrays, primitive types, enums and numeric ranges. It rejects undeclared fields by default. This is a subset of JSON Schema. Validate application-specific constraints in the tool.
 
@@ -370,7 +398,7 @@ By default a skill can give advice without changing your computer. To let it pro
 ./norn chat --provider codex --model "$MODEL_ID" --skill omarchy --host-command omarchy
 ```
 
-Repeat `--host-command PROGRAM` to grant additional executables. The program resolves to an absolute path at session creation. Norn shows the exact program and argument list before every call. In the local terminal, type `allow REQUEST_ID` using the displayed ID to approve once. Press Enter to deny. In service mode, review `./norn sessions` and use `./norn allow SESSION_ID REQUEST_ID` or `./norn deny SESSION_ID REQUEST_ID`. A policy may deny a command. An `allow` policy still requires a fresh approval. Non-interactive one-shot requests deny approval prompts.
+Repeat `--host-command PROGRAM` to grant additional executables. The program resolves to an absolute path at session creation. Norn shows the program and argument list during review. Yes approves once. Always allow remembers the exact executable and arguments in this live session. An `allow` policy alone still requires review. Non-interactive one-shot requests deny approval prompts.
 
 **Host programs run with your OS permissions in your home directory.** They can access files, other programs, desktop services and the network. The workspace boundary does not constrain them. Choose trusted commands, inspect every argument and avoid approving shell interpreters or programs that accept arbitrary scripts. A single program can perform many actions. Sensitive arguments and captured output may enter the transcript. The tool passes arguments directly, without shell interpolation, using GNU `timeout` for a 15-second deadline. Output is limited to 64 KiB. A cancellation or timeout cannot undo a completed action. The tool is unavailable in Podman and `--share` sessions. Workspace forks and journal recovery drop the grant.
 

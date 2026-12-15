@@ -42,6 +42,14 @@ defmodule Norn.ServiceTest do
     assert :ok = Task.await(task)
   end
 
+  test "a failed approval connection returns an error even for a long socket path", %{root: root} do
+    request = %{op: "always", id: "unavailable", request: "missing"}
+    assert {:error, :runtime_unavailable} = Server.request(request, root)
+
+    assert {:error, :invalid_socket_path} =
+             Server.request(request, Path.join(root, String.duplicate("x", 160)))
+  end
+
   test "independent sockets share one session, cancel, recover and branch", %{root: root} do
     task = start(root)
     send_request = fn q -> Server.request(q, root) end
@@ -224,7 +232,7 @@ defmodule Norn.ServiceTest do
   test "a disconnected client can recover the same approval and finish a run", %{root: root} do
     task = start(root)
     endpoint = {:socket, root}
-    opts = %{provider: "test", model: "offline", skills: false}
+    opts = %{provider: "test", model: "offline", skills: false, approve: true}
     {:ok, id} = Server.request(%{op: "new", options: opts}, root)
     dir = Path.join(root, "project")
 
@@ -257,6 +265,54 @@ defmodule Norn.ServiceTest do
     assert {:error, "stale_request"} =
              Norn.Client.command(endpoint, id, "allow", %{"request" => key})
 
+    stop(root, task)
+  end
+
+  test "socket clients share Auto and the same exact exceptions until reset", %{root: root} do
+    task = start(root)
+    endpoint = {:socket, root}
+    workspace = Path.join(root, "auto")
+    File.mkdir!(workspace)
+    opts = %{provider: "test", model: "offline", mode: "agent", workspace: workspace}
+    {:ok, id} = Server.request(%{op: "new", options: opts}, root)
+
+    assert {:ok, %{auto: true, permissions: %{"bash" => "auto"}}, observer} =
+             Norn.Client.subscribe(endpoint, id)
+
+    call = fn command ->
+      Norn.Client.command(endpoint, id, "invoke", %{
+        "name" => "bash",
+        "arguments" => %{"command" => command}
+      })
+    end
+
+    {:ok, first} = call.("printf checked")
+    assert_receive {:norn, ^id, ^first, {:approval, key, "bash", _}}, 2000
+    assert :ok = Norn.Client.command(endpoint, id, "always", %{"request" => key})
+    assert_receive {:norn, ^id, ^first, :settings_changed}, 2000
+    assert_receive {:norn, ^id, ^first, {:approval_resolved, ^key, "always"}}, 2000
+    assert_receive {:norn, ^id, ^first, {:finished, {:ok, "checked\nexit status 0"}}}, 2000
+    assert :ok = Norn.Client.unsubscribe(observer)
+
+    assert {:ok, %{remembered: %{"bash" => 1}}, next} = Norn.Client.subscribe(endpoint, id)
+    {:ok, second} = call.("printf checked")
+    assert_receive {:norn, ^id, ^second, {:finished, {:ok, _}}}, 2000
+    refute_received {:norn, ^id, ^second, {:approval, _, _, _}}
+    assert :ok = Norn.Client.command(endpoint, id, "approvals", %{"mode" => "reset"})
+    assert_receive {:norn, ^id, nil, :settings_changed}, 1000
+
+    assert {:error, "invalid_request"} =
+             Norn.Client.command(endpoint, id, "approvals", %{"mode" => "all"})
+
+    {:ok, third} = call.("printf checked")
+    assert_receive {:norn, ^id, ^third, {:approval, fresh, "bash", _}}, 1000
+
+    assert {:error, "stale_request"} =
+             Norn.Client.command(endpoint, id, "always", %{"request" => key})
+
+    assert :ok = Norn.Client.command(endpoint, id, "deny", %{"request" => fresh})
+    assert_receive {:norn, ^id, ^third, {:finished, {:error, "denied"}}}, 1000
+    assert :ok = Norn.Client.unsubscribe(next)
     stop(root, task)
   end
 
@@ -294,7 +350,15 @@ defmodule Norn.ServiceTest do
     endpoint = {:socket, root}
     workspace = Path.join(root, "docs")
     File.mkdir!(workspace)
-    opts = %{provider: "test", model: "offline", mode: "agent", workspace: workspace}
+
+    opts = %{
+      provider: "test",
+      model: "offline",
+      mode: "agent",
+      workspace: workspace,
+      approve: true
+    }
+
     {:ok, id} = Server.request(%{op: "new", options: opts}, root)
     {:ok, %{active: nil, queue: %{items: []}}, handle} = Norn.Client.subscribe(endpoint, id)
     text = "call:" <> JSON.encode!(["create_file", %{path: "draft.md", content: "x"}])
@@ -401,7 +465,15 @@ defmodule Norn.ServiceTest do
     workspace = Path.join(root, "work")
     File.mkdir!(workspace)
     endpoint = {:socket, root}
-    flags = %{provider: "test", model: "offline", workspace: workspace, mode: "agent"}
+
+    flags = %{
+      provider: "test",
+      model: "offline",
+      workspace: workspace,
+      mode: "agent",
+      approve: true
+    }
+
     {:ok, id} = Server.request(%{op: "new", options: flags}, root)
     {:ok, _, sub} = Norn.Client.subscribe(endpoint, id, activity: true)
     {:ok, peer} = Norn.Client.command(endpoint, id, "branch")
@@ -446,7 +518,15 @@ defmodule Norn.ServiceTest do
     file = Path.join(workspace, "draft.md")
     File.write!(file, "Private first line\ninitial\n")
     endpoint = {:socket, root}
-    flags = %{provider: "test", model: "offline", workspace: workspace, mode: "agent"}
+
+    flags = %{
+      provider: "test",
+      model: "offline",
+      workspace: workspace,
+      mode: "agent",
+      policy: %{replace_text: "ask"}
+    }
+
     {:ok, id} = Server.request(%{op: "new", options: flags}, root)
     {:ok, _, sub} = Norn.Client.subscribe(endpoint, id)
 

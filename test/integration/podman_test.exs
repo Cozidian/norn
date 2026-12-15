@@ -19,6 +19,8 @@ defmodule Norn.PodmanTest do
              ask(id, "create_file", %{path: "example.txt", content: "ready"})
 
     assert {:ok, "example.txt"} = ask(id, "glob", %{pattern: "**/*.txt"})
+    File.write!(Path.join(tmp, ".env"), "ready private")
+    assert {:ok, "example.txt:1: ready"} = ask(id, "search", %{text: "ready"})
     assert {:ok, "ready\nexit status 0\n"} = ask(id, "run_command", %{command: "cat example.txt"})
     assert {:ok, _} = ask(id, "replace_text", %{path: "example.txt", old: "ready", new: "set"})
     assert {:ok, [modified, created]} = Norn.edits(id)

@@ -19,6 +19,8 @@ defmodule Norn do
   Options include :environment, :tools, :system, :policy, :name, :stream,
   :store (a private directory), :context_bytes, :max_tokens, :max_cost,
   :timeout (milliseconds), :image (data URL) and :max_steps (default 12).
+  Auto reviews the risk of each granted tool call by default. Set
+  :auto to false to request confirmation for every tool.
   Pass :owner to close a session when that process exits. By default,
   sessions live independently of callers and subscribers.
   """
@@ -33,6 +35,7 @@ defmodule Norn do
     :store,
     :name,
     :policy,
+    :auto,
     :context_bytes,
     :max_tokens,
     :max_cost,
@@ -174,9 +177,21 @@ defmodule Norn do
   @doc "Preview a pending text change with surrounding lines before making a decision."
   def proposal(id, request) when is_binary(request), do: call(id, {:proposal, request})
 
-  @doc "Resolve one pending approval. Requests are unique and expire with the run."
-  def decide(id, request, decision) when decision in [:allow, :deny],
+  @doc """
+  Resolve the current request once with :allow or :deny. The :always choice
+  also remembers this tool and its exact arguments for the live session.
+  A stale request can never add an exception.
+  """
+  def decide(id, request, decision) when decision in [:allow, :deny, :always],
     do: call(id, {:decision, request, decision})
+
+  @doc """
+  Choose risk-based :auto or :ask for every tool. Both clear remembered
+  approvals. Use :reset to clear them without changing the mode. A pending
+  request still needs its own decision.
+  """
+  def approvals(id, mode) when mode in [:auto, :ask, :reset],
+    do: call(id, {:approvals, mode})
 
   defp open_session(opts, history, recovery \\ nil) do
     with {:ok, config} <- configuration(opts), do: start(config, history, recovery)
@@ -202,8 +217,10 @@ defmodule Norn do
     }
 
     policy = Keyword.get(opts, :policy, %{})
+    auto = Keyword.get(opts, :auto, true)
 
     with :ok <- validate_limits(limits, policy),
+         :ok <- validate_auto(auto),
          :ok <- validate_text(opts[:system], opts[:name]),
          :ok <- check_owner(opts[:owner]),
          {:ok, model} <- resolve_model(opts[:provider], opts[:model]),
@@ -221,6 +238,7 @@ defmodule Norn do
         max_steps: steps,
         limits: limits,
         policy: policy,
+        auto: auto,
         name: opts[:name],
         store: opts[:store],
         parent: nil,
@@ -238,6 +256,9 @@ defmodule Norn do
       error -> error
     end
   end
+
+  defp validate_auto(auto) when is_boolean(auto), do: :ok
+  defp validate_auto(_), do: {:error, :invalid_auto}
 
   defp validate_text(system, name) do
     cond do

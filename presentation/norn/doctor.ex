@@ -82,6 +82,7 @@ defmodule Norn.Doctor do
 
     [
       "Session · #{s["mode"]} · #{s["workspace"] || "no workspace"} · #{if s["persistent"], do: "journaled", else: "ephemeral"}",
+      "Approvals · #{if s["auto"], do: "Auto", else: "Ask"} · #{s["remembered"] || 0} remembered",
       "Skills · #{s["skills"]} indexed · automatic selection #{on(s["automatic_skills"])} · memory #{on(s["memory"])}",
       "Text · read #{grant(g, "read_file")} · create #{grant(g, "create_file")} · patch #{grant(g, "apply_patch")} · replace #{grant(g, "replace_text")}",
       "Commands · #{shell} #{grant(g, shell)} · jobs #{grant(g, jobs)}",

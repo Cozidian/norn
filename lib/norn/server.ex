@@ -16,7 +16,13 @@ defmodule Norn.Server do
   ]
 
   def socket(root), do: Path.join(root, "norn.sock")
-  defp connect(root), do: :gen_tcp.connect({:local, socket(root)}, 0, @options, 2000)
+
+  defp connect(root) do
+    :gen_tcp.connect({:local, socket(root)}, 0, @options, 2000)
+  catch
+    # An overlong local address exits instead of returning a socket error.
+    :exit, :badarg -> {:error, :invalid_socket_path}
+  end
 
   defp listen(root) do
     path = socket(root)
@@ -152,6 +158,7 @@ defmodule Norn.Server do
         :gen_tcp.close(sock)
       end
     else
+      {:error, :invalid_socket_path} = error -> error
       {:error, _} -> {:error, :runtime_unavailable}
     end
   end

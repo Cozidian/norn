@@ -1,5 +1,5 @@
 defmodule Norn.Tools.Bash do
-  @moduledoc "Host shell. Norn.Access requires a fresh approval for each command."
+  @moduledoc "Host shell. Only literal inspection probes qualify for automatic handling."
   @behaviour Norn.Tool
   @impl true
   def tools,
@@ -7,7 +7,7 @@ defmodule Norn.Tools.Bash do
       %{
         name: "bash",
         description:
-          "Propose Bash on the host, starting in the workspace. Each command requires explicit approval. Timeout 15s, output 64 KiB.",
+          "Propose Bash on the host in the workspace. Prefer workspace tools for reads. Send pwd, ls, cat FILE or command -v PROGRAM separately for shell-free inspection. Other commands require review. Timeout 15s, output 64 KiB.",
         fields: %{"command" => "Exact Bash command for review"}
       }
     ]

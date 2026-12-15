@@ -45,7 +45,7 @@ assert d["config"] == "loaded" and d["programs"]["codex"] and d["session"] is No
 ./norn doctor --session "$session" --json | python3 -c '
 import sys, json
 s = json.load(sys.stdin)["session"]
-assert s["workspace"] == "local" and s["grants"]["read_file"] == "allow"
+assert s["workspace"] == "local" and s["grants"]["read_file"] == "auto"
 assert s["skills"] == 1 and "create_file" not in s["grants"]'
 ./norn submit --session "$session" "fixture layout read a.md"
 test "$(./norn watch "$session")" = Norn

@@ -82,7 +82,8 @@ defmodule Norn.TUITest do
     assert s.config[:mode] == "agent"
     id = s.id
     assert render(keys(s, "/tools\r"), {110, 45}) =~ "bash"
-    assert Norn.info(id).permissions["create_file"] == :ask
+    assert Norn.info(id).permissions["create_file"] == :auto
+    assert render(s) =~ "Auto  ·  Agent"
     s = keys(s, "/permissions\rread\r")
     assert s.id == id
     assert Norn.info(id).mode == "read"
@@ -188,9 +189,16 @@ defmodule Norn.TUITest do
     State.key(s, :quit)
   end
 
-  test "command approvals require the exact ticket and edit previews strip controls" do
+  test "every tool has the same short answers and the default is denial" do
     for name <- ["bash", "start_job", "start_container_job", "run_host_command"] do
-      assert Norn.Feedback.decision(name, "key", "y") == :deny
+      for yes <- ~w(y Y yes YES), do: assert(Norn.Feedback.decision(name, "key", yes) == :allow)
+
+      for always <- ["a", "A", "always", "Always allow"],
+          do: assert(Norn.Feedback.decision(name, "key", always) == :always)
+
+      for no <- ["", "n", "no", "never", "yesterday", nil],
+          do: assert(Norn.Feedback.decision(name, "key", no) == :deny)
+
       assert Norn.Feedback.decision(name, "key", "allow another") == :deny
       assert Norn.Feedback.decision(name, "key", "allow key") == :allow
     end
@@ -199,15 +207,22 @@ defmodule Norn.TUITest do
     refute Norn.Feedback.approval("create_file", args, "key") =~ "\e"
   end
 
-  test "pending permissions never accept a short approval for host commands", c do
+  test "short choices use the current request internally and strip terminal controls", c do
     {:ok, tools} = Norn.Tools.Host.configure(["printf"])
     s = State.init(Keyword.put(c.config, :tools, tools), nil) |> loaded() |> keys("\rhost\r")
     assert_receive {:norn, _, _, {:approval, ticket, "run_host_command", _}} = event, 1000
     pending = State.event(s, event)
-    assert render(pending) =~ "allow " <> ticket
+    refute render(pending) =~ ticket
+    assert render(pending) =~ "› n  No"
+    assert render(pending) =~ "Always allow"
+    assert render(keys(pending, "\e[A")) =~ "› y  Yes"
+    assert render(keys(pending, "\e[B")) =~ "› a  Always allow"
+    assert render(keys(pending, "y\e[200~a\r\e[201~")) =~ "› n  No"
+    assert render(keys(pending, "any")) =~ "› n  No"
+    assert Norn.info(s.id).approval.id == ticket
     refute render(pending) =~ "\e[2J"
-    assert render(keys(pending, "y\r")) =~ "run_host_command · deny"
-    assert_receive {:norn, _, _, {:tool_finished, "run_host_command", {:error, :denied}}}, 1000
+    assert render(keys(pending, "yes\r")) =~ "run_host_command · allow"
+    assert_receive {:norn, _, _, {:tool_finished, "run_host_command", {:ok, _}}}, 1000
     assert_receive {:norn, _, _, {:finished, {:ok, "alpha"}}}, 1000
     State.key(s, :quit)
   end
@@ -263,13 +278,85 @@ defmodule Norn.TUITest do
     s = State.init(Keyword.put(c.config, :tools, tools), nil) |> loaded() |> keys("\rhost\ry")
     s = until_event(s, & &1.approval)
     assert s.draft == {"y", ""}
-    assert s.decision == {"", ""}
-    assert render(s) =~ "Type your decision"
+    assert s.decision == ""
+    assert render(s) =~ "› n  No"
     s = keys(s, "\r") |> until_event(&is_nil(&1.run))
     assert s.draft == {"y", ""}
     assert render(s) =~ "run_host_command · deny"
     assert s.commands == 0
     State.key(s, :quit)
+  end
+
+  test "Auto and Always are visible, session-scoped and resettable from the keyboard", c do
+    s = State.init(c.config, nil) |> loaded() |> keys("\r/workspace #{c.tmp_dir}\ragent\r")
+    assert render(s) =~ "Auto  ·  Agent"
+    s = keys(s, "/auto\r")
+    assert render(s) =~ "Tool approvals · Auto"
+    s = keys(s, "ask\r")
+    assert render(s) =~ "Ask  ·  Agent"
+    refute Norn.info(s.id).auto
+    s = keys(s, "/auto on\r")
+    assert Norn.info(s.id).auto
+
+    {:ok, _} = Norn.invoke(s.id, "bash", %{"command" => "printf 'one'\nprintf 'two'"})
+    s = until_event(s, & &1.approval)
+    assert render(s) =~ "  printf 'one'\n    printf 'two'"
+    assert render(s) =~ "This exact command for this session"
+    s = keys(s, "a")
+    assert render(s) =~ "› a  Always allow"
+    assert Norn.info(s.id).approval
+    s = keys(s, "\r") |> until_event(&is_nil(&1.run))
+    assert s.remembered == %{"bash" => 1}
+    assert render(keys(s, "/tools\r"), {100, 34}) =~ "Always allow · bash"
+    s = keys(s, "/auto reset\r")
+    assert s.remembered == %{}
+    assert Norn.info(s.id).auto
+    State.key(s, :quit)
+  end
+
+  test "long approvals open at the start, scroll and keep controls visible" do
+    script = Enum.map_join(1..30, "\n", &"echo row #{&1}")
+    question = Norn.Feedback.review("bash", %{"command" => script <> "\e[2J"})
+    s = %State{config: [auto: true], approval: {"bash", "ticket", question}}
+
+    assert render(s) =~ "echo row 1"
+    assert render(s) =~ "PgUp/Dn to review"
+    refute render(s) =~ "row 30"
+    scrolled = Enum.reduce(1..6, s, fn _, s -> State.key(s, :page_down) end)
+    assert render(scrolled) =~ "echo row 30\\u{1B}[2J"
+
+    for size <- [{35, 12}, {40, 12}, {40, 18}, {52, 20}, {80, 24}, {170, 50}] do
+      frame = render(scrolled, size)
+      assert frame =~ "Always allow"
+      assert frame =~ "Enter confirm"
+      assert frame =~ ~r/Esc (stop|cancel)/
+      refute frame =~ "ticket"
+      assert length(String.split(frame, "\n")) == elem(size, 1)
+
+      pages = Stream.iterate(s, &State.key(&1, {:page_down, size})) |> Enum.take(20)
+      joined = Enum.map_join(pages, "\n", &render(&1, size))
+      for n <- 1..30, do: assert(joined =~ "echo row #{n}")
+
+      back =
+        Enum.reduce(1..20, List.last(pages), fn _, page -> State.key(page, {:page_up, size}) end)
+
+      assert back.scroll == 0
+    end
+  end
+
+  test "transport failure keeps the request visible and resets the selection", c do
+    s = %State{
+      config: [auto: true],
+      id: "unavailable",
+      endpoint: {:socket, Path.join(c.tmp_dir, String.duplicate("x", 160))},
+      approval: {"bash", "ticket", "HOST Bash\n  printf demo"}
+    }
+
+    assert render(keys(s, "a"), {40, 12}) =~ "Exact request · this session only"
+    retry = keys(s, "a\r")
+    assert retry.approval == s.approval
+    assert render(retry) =~ "Decision failed · Use a shorter NORN_HOME"
+    assert render(retry) =~ "› n  No"
   end
 
   test "edit a pending follow-up, steer and preserve the next unsent message", c do
@@ -311,12 +398,11 @@ defmodule Norn.TUITest do
     s = State.init(c.config, nil) |> loaded() |> keys("\r/workspace #{c.tmp_dir}\ragent\r")
     s = keys(s, "/run echo denied\r") |> until_event(& &1.approval)
     assert render(s) =~ "HOST Bash"
-    assert render(s) =~ "allow "
-    s = keys(s, "y\r") |> until_event(&is_nil(&1.run))
+    assert render(s) =~ "Always allow"
+    s = keys(s, "n\r") |> until_event(&is_nil(&1.run))
     assert Norn.jobs(s.id) == {:ok, []}
     s = keys(s, "/run printf '\\033[2Jmarker'; sleep 8\r") |> until_event(& &1.approval)
-    {"start_job", ticket, _} = s.approval
-    s = keys(s, "allow #{ticket}\r") |> until_event(&is_nil(&1.run))
+    s = keys(s, "y\r") |> until_event(&is_nil(&1.run))
     assert s.commands == 1
     assert s.jobs |> hd() |> Map.fetch!(:status) == "running"
     assert render(s) =~ "1 running"
@@ -359,6 +445,8 @@ defmodule Norn.TUITest do
     s = keys(s, "\x13layout\ry\r")
     assert s.id == peer
     refute s.approval
+    s = until_event(s, &is_nil(&1.run))
+    assert s.commands == 1
     State.key(s, :quit)
   end
 

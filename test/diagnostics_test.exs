@@ -83,8 +83,8 @@ defmodule Norn.DiagnosticsTest do
              "workspace" => "local",
              "mode" => "agent",
              "grants" => %{
-               "read_file" => "allow",
-               "create_file" => "ask",
+               "read_file" => "auto",
+               "create_file" => "auto",
                "bash" => "deny",
                "start_job" => "deny"
              }
