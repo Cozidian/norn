@@ -7,12 +7,33 @@ defmodule Norn.Approval do
 
   # Keep a fixed-size fingerprint, never another copy of a command, document
   # or secret. The session owns these keys separately from inherited config.
-  def key(name, args) do
-    {name, :crypto.hash(:sha256, :erlang.term_to_binary(args, [:deterministic]))}
+  def key(name, args, plan) do
+    {name,
+     :crypto.hash(:sha256, :erlang.term_to_binary({scope(name, plan), args}, [:deterministic]))}
   end
 
+  def scope(_, {:sandbox, _, _}), do: :disposable_copy
+
+  def scope(_, {:probe, ops}) do
+    git =
+      Enum.any?(ops, fn
+        {_, {:git_status, _}} -> true
+        {_, {:filter, {:git_status, _}, _}} -> true
+        _ -> false
+      end)
+
+    if git, do: :native_and_read_only_git, else: :native
+  end
+
+  def scope(name, _) when name in ~w(bash start_job run_host_command), do: :host
+  def scope(name, _) when name in ~w(run_command start_container_job), do: :container
+  def scope(_, _), do: :tool
+
   def check(%{config: config, remembered: remembered} = session, name, args, plan) do
-    case Access.action(config, name) do
+    case if(critical?(name, args), do: :critical, else: Access.action(config, name)) do
+      :critical ->
+        {:deny, :protected_system_path}
+
       :deny ->
         {:deny, :policy}
 
@@ -21,12 +42,56 @@ defmodule Norn.Approval do
 
       rule ->
         cond do
-          rule == :auto and routine?(session, name, args, plan) -> {:allow, :auto}
-          MapSet.member?(remembered, key(name, args)) -> {:allow, :always}
-          true -> :ask
+          rule == :auto and routine?(session, name, args, plan) ->
+            {:allow, :auto}
+
+          rule == :auto and match?({:sandbox, :test, _}, plan) ->
+            {:allow, :sandbox}
+
+          MapSet.member?(remembered, key(name, args, plan)) ->
+            {:allow, :always}
+
+          rule == :auto and match?({:sandbox, :script, _}, plan) and config.review != nil ->
+            :review
+
+          true ->
+            :ask
         end
     end
   end
+
+  # A hard stop for recognized literal removals, including background jobs.
+  # Unknown shell programs still need explicit host approval.
+  defp critical?(name, %{"command" => text})
+       when name in ~w(bash run_command start_job start_container_job) do
+    Tools.Bash.valid?(text) and
+      Enum.any?(Tools.ShellWords.parse(text) || [], fn {_, words} -> removal?(words) end)
+  end
+
+  defp critical?("run_host_command", %{"program" => bin, "arguments" => args}) when is_list(args),
+    do: removal?([bin | args])
+
+  defp critical?(_, _), do: false
+
+  defp removal?([bin | args]) when is_binary(bin) do
+    case Path.basename(bin) do
+      wrapper when wrapper in ~w(sudo command env) -> removal?(args)
+      command when command in ~w(rm rmdir unlink) -> Enum.any?(args, &system_path?/1)
+      _ -> false
+    end
+  end
+
+  defp removal?(_), do: false
+
+  defp system_path?("/" <> _ = path) do
+    case Path.split(Path.expand(path)) do
+      ["/"] -> true
+      ["/", dir | _] -> dir in ~w(bin boot dev etc lib lib64 proc root sbin sys usr)
+      _ -> false
+    end
+  end
+
+  defp system_path?(_), do: false
 
   # Only the bound workspace operations run on this path. The original
   # command is never passed to an interpreter after automatic approval.

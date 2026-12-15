@@ -136,6 +136,15 @@ defmodule Norn.Environment do
     {:reply, copy_workspace(state.root, destination), state}
   end
 
+  def handle_call({:execute, :sandbox, spec}, {pid, _}, %{backend: :local} = s) do
+    result =
+      if Process.alive?(pid),
+        do: Norn.Tools.Sandbox.execute(s.root, spec),
+        else: {:error, :cancelled}
+
+    {:reply, result, s}
+  end
+
   def handle_call({:execute, "bash", args}, _, s) do
     result =
       if s.backend == :local,

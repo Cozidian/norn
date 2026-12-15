@@ -41,6 +41,9 @@ defmodule Norn.Arguments do
           follow: :boolean,
           approve: :boolean,
           auto: :boolean,
+          reviewer: :string,
+          review_mode: :string,
+          review_timeout: :integer,
           delegate: :boolean,
           resume: :string,
           ephemeral: :boolean

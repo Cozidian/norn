@@ -774,6 +774,7 @@ defmodule Norn.TUI.State do
     Select a skill or file again to remove it. /clear removes all selections.
     /workspace DIR   /permissions   /tools   /memory
     /auto  review risky actions, ask every time or clear remembered approvals
+    /decisions  inspect recent permissions and reviewer decisions
     At review, Y yes once, N no or A always for this exact request. Enter confirms.
     /fork DIR   /environments   /diff   /merge CHILD_ID PATH
     /model starts fresh. /sessions returns to earlier conversations.
@@ -839,6 +840,13 @@ defmodule Norn.TUI.State do
   defp command(s, "doctor") do
     case request(s, "doctor") do
       {:ok, report} -> log(%{s | scroll: 0}, :event, Norn.Doctor.render(report))
+      {:error, reason} -> fail(s, reason)
+    end
+  end
+
+  defp command(s, "decisions") do
+    case request(s, "info", %{"history" => "none"}) do
+      {:ok, info} -> log(%{s | scroll: 0}, :event, Norn.Feedback.decisions(info))
       {:error, reason} -> fail(s, reason)
     end
   end
@@ -1148,7 +1156,7 @@ defmodule Norn.TUI.State do
 
   defp progress(s, {:approval, key, name, args}) do
     if s.job, do: Task.shutdown(s.job, :brutal_kill)
-    question = Norn.Feedback.review(name, args)
+    question = Norn.Feedback.review(name, args, key, {s.endpoint, s.id})
 
     %{
       s
@@ -1185,6 +1193,9 @@ defmodule Norn.TUI.State do
   end
 
   defp progress(s, {:usage, report}), do: %{s | usage: Norn.Usage.add(s.usage, report)}
+
+  defp progress(s, {:review_started, name, mode}),
+    do: log(s, :event, "Reviewing #{name} · #{mode} · disposable copy")
 
   defp progress(s, {:agent_progress, text}), do: log(s, :event, text)
 

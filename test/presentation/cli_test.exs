@@ -43,6 +43,20 @@ defmodule Norn.CLITest do
              Norn.Options.build(%{"approve" => true, "auto" => true}, nil)
   end
 
+  test "review flags bind the selected model without contacting it" do
+    assert {:ok, flags, []} =
+             Norn.Arguments.parse(
+               ~w(--provider test --model offline --reviewer current --review-mode enforce --review-timeout 1000)
+             )
+
+    assert {:ok, id} = Norn.Options.open(flags, nil)
+    assert %{mode: "enforce", provider: "test", model: "offline"} = Norn.info(id).reviewer
+    assert {:ok, opts} = Norn.settings(id)
+    assert opts[:reviewer] == "current"
+    assert opts[:review_timeout] == 1000
+    Norn.close(id)
+  end
+
   test "provider errors offer recovery steps" do
     assert Norn.ProviderCLI.error(:invalid_scope) =~ "--use-existing"
     assert Norn.ProviderCLI.error(:codex_model_unavailable) =~ "/model"

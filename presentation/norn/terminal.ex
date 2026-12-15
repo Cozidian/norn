@@ -107,7 +107,7 @@ defmodule Norn.Terminal do
 
   defp progress({:approval, key, name, args}, run) do
     if Norn.Feedback.interactive?() do
-      IO.write(Norn.Feedback.approval(name, args, key))
+      IO.write(Norn.Feedback.approval(name, args, key, {:local, run.id}))
       %{run | approval: {name, key}}
     else
       Norn.decide(run.id, key, :deny)
@@ -147,6 +147,11 @@ defmodule Norn.Terminal do
 
   defp command("/quit", _, _), do: :quit
   defp command("", id, _), do: id
+
+  defp command("/decisions", id, _) do
+    IO.puts(Norn.Feedback.decisions(Norn.info(id, history: :none)))
+    id
+  end
 
   defp command("/auto", id, _) do
     info = Norn.info(id, history: :none)

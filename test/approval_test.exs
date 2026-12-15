@@ -124,6 +124,8 @@ defmodule Norn.ApprovalTest do
     assert pwd == c.root <> "\n\nexit status 0"
     assert {:ok, listing} = automatic(id, "bash", %{"command" => "ls ."})
     assert listing =~ "note"
+    assert {:ok, "note\n\nexit status 0"} = automatic(id, "bash", %{"command" => "ls | head"})
+    assert {:ok, "5\n\nexit status 0"} = automatic(id, "bash", %{"command" => "cat note | wc -c"})
     assert {:ok, "draft\nexit status 0"} = automatic(id, "bash", %{"command" => "cat note"})
     assert {:ok, program} = automatic(id, "bash", %{"command" => "command -v bash"})
     assert program =~ System.find_executable("bash")
@@ -142,10 +144,13 @@ defmodule Norn.ApprovalTest do
           "cat ../note",
           "cat /etc/hosts",
           "cat $HOME/file",
-          "ls | head",
+          "ls | head /etc/hosts",
+          "touch new | head",
+          "cat .env | wc -l",
+          "ls | head | bash",
           "ls $(pwd)",
           "command -v ./program",
-          "mix test"
+          "mix test --only network"
         ] do
       assert {:error, :denied} = review(id, "bash", %{"command" => command}, :deny)
     end
@@ -236,7 +241,6 @@ defmodule Norn.ApprovalTest do
           "touch first && rm original",
           "touch first .env",
           "cat original .env",
-          "touch first; rm -f /etc/norn-test-marker",
           "touch first\nchmod +x original",
           "touch first && curl example.invalid",
           "mkdir -p x; touch ../outside",
@@ -261,6 +265,10 @@ defmodule Norn.ApprovalTest do
       assert {:error, :denied} = review(id, "bash", %{"command" => cmd}, :deny)
     end
 
+    assert {:error, :denied} =
+             automatic(id, "bash", %{"command" => "touch first; rm -f /etc/norn-test-marker"})
+
+    assert [%{source: :protected_system_path, action: :deny} | _] = Norn.info(id).decisions
     assert Enum.sort(File.ls!(c.root)) == ["link", "original"]
     assert File.read!(Path.join(c.root, "original")) == "keep"
     refute File.exists?(Path.join(c.tmp_dir, "escaped"))

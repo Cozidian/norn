@@ -210,6 +210,9 @@ defmodule Norn.Client do
   defp decode_event(%{"type" => "approval"} = e),
     do: {:approval, e["request"], e["name"], e["arguments"]}
 
+  defp decode_event(%{"type" => "review_started"} = e),
+    do: {:review_started, e["name"], e["mode"]}
+
   defp decode_event(%{"type" => "approval_resolved"} = e),
     do: {:approval_resolved, e["id"], e["choice"]}
 
@@ -332,7 +335,7 @@ defmodule Norn.Client do
 
     fields(
       data,
-      ~w(id name origin mode memory auto remembered persistent permissions tools skills error command_count)a
+      ~w(id name origin mode memory auto remembered persistent permissions tools skills error command_count reviewing)a
     )
     |> Map.merge(decode("context", data))
     |> Map.merge(%{
@@ -342,7 +345,13 @@ defmodule Norn.Client do
       active: active(data["active"]),
       jobs: decode("jobs", data["jobs"] || []),
       queue: decode("queue", data["queue"]),
-      approval: fields(data["approval"], [:id, :name, :arguments]),
+      approval: fields(data["approval"], [:id, :name, :arguments, :scope, :reason]),
+      reviewer: fields(data["reviewer"], [:provider, :model, :mode, :kind]),
+      decisions:
+        Enum.map(
+          data["decisions"] || [],
+          &fields(&1, ~w(name action source scope reason recommendation mode request)a)
+        ),
       skill_index: %{entries: entries, pinned: index["pinned"], automatic: index["automatic"]}
     })
   end

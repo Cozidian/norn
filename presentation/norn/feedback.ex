@@ -15,12 +15,67 @@ defmodule Norn.Feedback do
     |> String.replace(~r/[\x00-\x09\x0B-\x1F\x7F-\x9F\x{202A}-\x{202E}\x{2066}-\x{2069}]/u, "")
   end
 
-  def approval(name, args, _key) do
-    review(name, args) <>
+  def approval(name, args, key, target \\ nil) do
+    review(name, args, key, target) <>
       "\n[y] Yes once    [N] No    [a] Always allow this exact request for this session\nChoose [N] "
   end
 
   def review(name, args), do: clean(describe(name, args))
+
+  # Keep the original approval event shape for SDK clients. Match the live
+  # ticket before showing the more restrictive execution profile.
+  def review("bash", %{"command" => cmd} = args, key, {endpoint, id}) do
+    case Norn.Client.command(endpoint, id, "info", %{"history" => "none"}) do
+      {:ok, %{approval: %{id: ^key, scope: scope, reason: reason}}}
+      when scope in [:disposable_copy, "disposable_copy"] ->
+        clean(
+          "Sandbox · temporary project copy · no network · changes discarded\n" <>
+            explanation(to_string(reason)) <> script(cmd)
+        )
+
+      _ ->
+        review("bash", args)
+    end
+  end
+
+  def review(name, args, _, _), do: review(name, args)
+
+  defp explanation("confirmation_required"), do: ""
+  defp explanation("in_scope"), do: "Observation only · reviewer recommends allowing\n"
+  defp explanation("unsafe"), do: "Observation only · reviewer flagged a risk\n"
+  defp explanation("out_of_scope"), do: "Observation only · reviewer flagged a task mismatch\n"
+  defp explanation("uncertain"), do: "Reviewer needs your decision\n"
+  defp explanation("review_timeout"), do: "Reviewer timed out · nothing has run\n"
+  defp explanation(reason), do: "Review paused · " <> label(reason) <> "\n"
+
+  def decisions(info) do
+    reviewer =
+      case info[:reviewer] do
+        nil -> "Reviewer off"
+        r -> "Reviewer · #{r.mode} · #{r.provider} #{r.model}"
+      end
+
+    rows =
+      for entry <- Enum.reverse(info[:decisions] || []) do
+        note =
+          cond do
+            entry[:recommendation] ->
+              " · #{entry.mode} · #{entry.recommendation} (#{label(entry.reason)})"
+
+            entry[:reason] && to_string(entry.reason) != "confirmation_required" ->
+              " · #{label(entry.reason)}"
+
+            true ->
+              ""
+          end
+
+        "#{entry.name} · #{entry.action} · #{label(entry.scope)} · #{label(entry.source)}#{note}"
+      end
+
+    clean(Enum.join([reviewer | if(rows == [], do: ["No decisions yet"], else: rows)], "\n"))
+  end
+
+  defp label(code), do: code |> to_string() |> String.replace("_", " ")
 
   defp describe(@name, args) do
     "HOST command · runs as you in your home directory\n" <>

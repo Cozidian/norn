@@ -2,8 +2,8 @@ defmodule Norn.Tools.ShellPlan do
   @moduledoc false
   alias Norn.{Access, Approval, Environment, Tools, Workspace}
 
-  # Plan the entire input before the first effect. Every accepted command
-  # has a bounded native implementation with the corresponding tool grants.
+  # Plan the entire input before the first effect. Bind each operation to a
+  # native implementation or a specific sandbox profile before authorization.
   def plan(config, name, %{"command" => command})
       when name in ["bash", "run_command"] and is_pid(config.environment) do
     with {adapter, _} when adapter in [Tools.Bash, Tools.Shell] <- config.catalog[name],
@@ -14,7 +14,12 @@ defmodule Norn.Tools.ShellPlan do
          true <- adapter != Tools.Bash or info.backend == :local do
       context = %{config: config, info: info, host: adapter == Tools.Bash}
       ops = Enum.map(steps, fn {op, words} -> {op, translate(words, context)} end)
-      if Enum.all?(ops, &elem(&1, 1)), do: {:probe, ops}
+
+      cond do
+        Enum.all?(ops, &elem(&1, 1)) -> {:probe, ops}
+        context.host -> Tools.Sandbox.plan(steps, config)
+        true -> nil
+      end
     else
       _ -> nil
     end
@@ -34,6 +39,43 @@ defmodule Norn.Tools.ShellPlan do
         token -> token
       end)
 
+    case Enum.split_while(tokens, &(&1 != :pipe)) do
+      {words, []} ->
+        simple(words, ctx)
+
+      {words, [:pipe | rest]} ->
+        with source
+             when is_tuple(source) and
+                    elem(source, 0) in [
+                      :list,
+                      :read,
+                      :glob,
+                      :locate,
+                      :metadata,
+                      :git_status,
+                      :text
+                    ] <- simple(words, ctx),
+             filter when not is_nil(filter) <- filter(rest) do
+          {:filter, source, filter}
+        else
+          _ -> nil
+        end
+    end
+  end
+
+  defp simple(tokens, ctx), do: Tools.Inspection.plan(tokens, ctx) || literal(tokens, ctx)
+
+  defp filter([name]) when name in ["head", "tail"], do: {name, 10}
+  defp filter([name, "-" <> n]) when name in ["head", "tail"], do: filter([name, "-n", n])
+
+  defp filter([name, "-n", n]) when name in ["head", "tail"] and is_binary(n) do
+    if Regex.match?(~r/\A\d{1,5}\z/, n), do: {name, String.to_integer(n)}
+  end
+
+  defp filter(["wc", flag]) when flag in ["-l", "-w", "-c"], do: {:count, flag, nil}
+  defp filter(_), do: nil
+
+  defp literal(tokens, ctx) do
     case Enum.split_while(tokens, &is_binary/1) do
       {words, []} ->
         command(words, ctx)

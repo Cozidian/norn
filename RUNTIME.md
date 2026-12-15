@@ -344,19 +344,24 @@ The default TUI offers the current directory after model selection. Select Direc
 | `rg --files`, `find . -type f`, simple `grep -n WORD FILE` or `rg -n WORD FILE` | Require the corresponding glob or search grant |
 | `mkdir -p`, `touch`, `cp`, literal `echo`, `printf` or a quoted `cat` heredoc to a new file | Use the workspace create grant. Existing file destinations go to review |
 | Literal host `command -v PROGRAM` or `which PROGRAM` | Look up up to 32 executable names on PATH without launching them |
+| Literal inspection followed by one `head`, `tail` or `wc -l/-w/-c` filter | Filter the data in Elixir with the same read grants |
+| Agent desktop metadata and `printf` with public variables | Use the session's inspection settings, described below |
+| Agent `git status` on Linux | Use a read-only Bubblewrap mount with optional locks, project Git config, hooks and submodule checks disabled |
+| Supported Agent tests and scripts on Linux | Run tests automatically in a disposable copy. Ask about scripts or use the optional reviewer within that same copy |
+| Recognized literal removals of system paths | Deny before execution, including when preceded by ordinary operations |
 | Other shell requests, named host executables, background job starts and stops, workspace copies and persistent memory changes | Review before proceeding |
 
 The built-in file readers also review likely credentials in Read mode, with `--workspace` alone and in SDK sessions. These checks use file and directory names. They cannot find secrets inside ordinary files. A headless team can read ordinary files and stops with `:approval_required` on a protected read. Rebuild the Podman worker when upgrading to include the search filter.
 
 An automatic text replacement must have a saved original and nonblank old and new text. The combined old and new text is limited to 8 KiB per request. If the matches cover more than half the trimmed original, Norn asks first, unless the file still matches its creation record from this session. The same conflict check and undo history apply to automatic changes.
 
-For example, `mkdir -p notes && echo 'first draft' > notes/todo.md` can proceed automatically. If the request also runs `rm`, Norn asks about the entire command before creating the directory. A request can combine up to 32 simple commands with newlines, `;`, `&&` and `||`. File paths can be quoted, absolute within the workspace, or use `$PWD/` and host `$HOME/` prefixes. A selected skill can also expose declared files through its installation links. Other outside paths, substitutions, pipelines and unknown commands go to review.
+For example, `mkdir -p notes && echo 'first draft' > notes/todo.md` can proceed automatically. If the request also removes an ordinary file, Norn asks about the entire command before creating the directory. A request can combine up to 32 simple commands with newlines, `;`, `&&` and `||`. File paths can be quoted, absolute within the workspace, or use `$PWD/` and host `$HOME/` prefixes. A selected skill can also expose declared files through its installation links. Unrecognized syntax and substitutions require human review. The literal removal check covers direct `rm`, `rmdir` and `unlink` operations on root and selected system paths such as `/etc` and `/usr`. Scripts can have arbitrary effects when granted host access.
 
-Auto translates these requests into Norn operations without launching a shell. Results follow workspace limits and use simplified output such as type, mode, bytes and name for `ls -l`. An error never triggers an automatic fallback to Bash. Completed steps can remain after a later error. Tracked file creations appear in `/changes`. Undo leaves directories in place. Use trusted workspaces and keep secrets outside them.
+Auto translates literal file operations into Norn operations without launching a shell. Results follow workspace limits and use simplified output such as type, mode, bytes and name for `ls -l`. An error never triggers an automatic fallback to Bash. Completed steps can remain after a later error. Tracked file creations appear in `/changes`. Undo leaves directories in place. Use trusted workspaces and keep secrets outside them.
 
 Choose **Y** for Yes once, **N** for No, or **A** for Always allow, then press **Enter**. The default is No. The line clients also accept `yes`, `no` and `always`. Use PgUp and PgDn to inspect long requests in the TUI. Esc cancels the active turn. A pasted answer cannot approve a TUI request.
 
-**Always allow** applies to the same tool with identical arguments in this live session, including queued turns and other attached clients. It never grants unrestricted Bash. The exact same command can have different effects if a file or script changes. Use it only for commands you trust to repeat. Inspect counts with `/tools`. Changing approval mode or tool grants clears exceptions. Branches, forks, new sessions and journal recovery start without them. The journal records the decision source for auditing. It never restores authority from an old decision.
+**Always allow** applies to the same tool with identical arguments and execution scope in this live session, including queued turns and other attached clients. A sandbox approval cannot authorize the host version. The exact same command can have different effects if a file or script changes. Use it only for commands you trust to repeat. Inspect counts with `/tools`. Changing approval mode or tool grants clears exceptions. Branches, forks, new sessions and journal recovery start without them. The journal records the decision source for auditing. It never restores authority from an old decision.
 
 In Elixir, set `auto: false` on session creation or call `Norn.approvals(id, :ask)`, `:auto` or `:reset`. The snapshot exposes `auto`, `remembered` counts by tool and a permission value of `:auto` for tools evaluated per request. The session retains the original approval ID until a decision, cancellation, steering or timeout. Changing mode cannot resolve a pending request.
 
@@ -373,6 +378,52 @@ In Elixir, set `auto: false` on session creation or call `Norn.approvals(id, :as
 - For a service session, use `./norn sessions` to see pending approvals, then `./norn allow ID REQUEST`, `./norn deny ID REQUEST` or `./norn always ID REQUEST`. Use `./norn approvals ID reset` to clear exceptions. SDK observers receive `{:approval, key, name, args}` and call `Norn.decide(id, key, choice)` with `:allow`, `:deny` or `:always`.
 - For MCP, point `--mcp` at a trusted JSON file containing an executable and arguments, such as `["/absolute/path/to/server", "--stdio"]`. Discovery **executes the server on the host**. Calls use a fresh stdio connection, with tool names prefixed by `mcp_`. MCP tools default to `ask`. This client supports tools, pagination and text results with a structured result fallback. It does not keep server state across calls.
 - Native extensions can supply a `schema` using string keys. Norn checks object fields, required and optional properties, arrays, primitive types, enums and numeric ranges. It rejects undeclared fields by default. This is a subset of JSON Schema. Validate application-specific constraints in the tool.
+
+### Local inspections and Linux isolation
+
+In Agent mode, `ls -ld` can check specific paths under public roots. The result includes metadata such as type and size. Listing the contents of those directories or reading files outside the workspace still requires separate authority. The defaults cover `~/Games/vibes`, `~/.local/share/omarchy` and `/usr/share`. Quoted variables are accepted as data in simple `printf` formats and as prefixes for these metadata checks. The defaults expose `LANG`, `TERM`, `XDG_CURRENT_DESKTOP`, `XDG_SESSION_TYPE`, `OMARCHY_GAME_VIBES_STUDIO` and `OMARCHY_PATH`. The planner never expands arbitrary variables into executable shell text.
+
+Replace these lists in your private runtime configuration or pass the inner map as `:inspection` in Elixir. Both arrays are required. Use two empty arrays to disable these extra permissions. Only include public values you are comfortable sending to the main provider.
+
+```json
+{
+  "defaults": {
+    "inspection": {
+      "variables": ["LANG", "DOCUMENT_TEMPLATES"],
+      "roots": ["~/Documents/templates"]
+    }
+  }
+}
+```
+
+Linux isolation uses the system copies of `bwrap`, `prlimit` and `timeout` in `/usr/bin`. It needs working unprivileged user and network namespaces. The sandbox starts with a clean environment, read-only system programs and libraries, private temporary space and no external network. A sandbox error ends the operation. Norn never retries the program on the host automatically.
+
+- **Git status** needs a regular checkout with a `.git` directory in the workspace root. It can show file names, including hidden files. It hides local Git configuration and omits submodules, so results can differ from your interactive Git setup. Linked worktrees and missing isolation tools return an error. Earlier inspection results are preserved.
+- **Tests** run automatically for exact commands such as `python3 -m unittest`, `python3 -m pytest`, `node --test`, `npm test` and `mix test` when the program and sandbox tools are installed under `/usr/bin`. Each run gets a temporary project copy. Changes disappear when the command exits. Host environment variables, home-directory runtime managers, dotfiles, symlinks, likely credentials and directories named `node_modules`, `_build`, `deps` or `target` are omitted. Tests relying on those resources may fail. Ordinary files can still contain secrets. Keep sensitive material out of the workspace.
+- **Scripts** such as `python3 report.py`, `node check.js`, `bash verify.sh`, `make check` and `npm run lint` can use the same copy with approval. Only standalone invocations with simple arguments qualify. The copy is limited to 2,048 files, 64 MiB and a bounded mount argument list. The normal 15-second deadline and 64 KiB output limit apply. For persistent results, use workspace tools or explicitly review a host action.
+
+If the sandbox or requested test or script runner is absent, Norn leaves that command for explicit host approval. Check the prompt for **HOST Bash** versus **Sandbox**. Review commands carefully, especially in Ask mode, where Norn asks about the original command. Run `mix test --include bubblewrap test/sandbox_test.exs` for local isolation checks.
+
+### Optional AI reviewer
+
+Review is off by default. While Auto is active, select a reviewer when opening a session.
+
+```sh
+# Observe the selected provider's recommendations and decide yourself
+./norn tui --reviewer current
+
+# Let the reviewer approve or deny eligible sandboxed scripts
+./norn tui --reviewer current --review-mode enforce
+
+# Select an independent provider and model
+./norn tui --reviewer "openrouter/$REVIEW_MODEL" --review-timeout 10000
+```
+
+The reviewer receives a fresh request containing the literal command, its disposable scope, and the current user prompt with any delivered corrections. Direct tool invocations use a short description instead of a conversation. Norn sends no previous turns, attachments, tool results or tool grants to the reviewer. **The command and prompt can themselves contain private data.** Each review can consume credits, including in observation mode. Reported usage counts toward session budgets.
+
+Only eligible script calls in the disposable copy can reach the reviewer. Known inspections, test commands, explicit policy decisions, remembered grants, ordinary edits and host escalations bypass it. A reviewer cannot grant host access or remember an approval. In `observe` mode, a recommendation always waits for a human decision. In `enforce` mode, a clear approval can execute the bound plan once and a rejection skips it. Uncertain, malformed, unavailable or late results ask you. The default review timeout is 15 seconds. Issues with budget or task text over 4,096 bytes skip model review and ask you directly. The optional turn deadline continues to apply.
+
+Use `/decisions` to inspect the latest 50 decisions in a live session. The journal records decisions for persistent sessions. In Elixir, pass `reviewer: "current"` or a model adapter, `review_mode: :observe` or `:enforce`, and optionally `review_timeout: 15_000`. The snapshot includes `reviewer`, `reviewing`, `decisions` and the pending approval's `scope` and `reason`. Connected clients receive `{:review_started, name, mode}` and the existing approval events.
 
 ### Installed skills
 

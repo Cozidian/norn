@@ -2,9 +2,13 @@
 # Exercise independent BEAM processes. The fake Codex helper never uses a network.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Resolve the active runtime before isolating the CLI's data directory.
+# Otherwise a mise shim can try to build Erlang again under the test root.
+otp_bin="$(erl +S 2:2 -noshell -eval 'io:put_chars(filename:join(code:root_dir(), "bin")), halt().')"
+export MISE_DATA_DIR="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"
 work="$(mktemp -d /tmp/norn-cli-XXXXXXXX)"
 export NORN_HOME="$work/runtime" XDG_DATA_HOME="$work/data" NORN_FIXTURE="$PWD/test/fixtures/codex_helper.exs"
-export PATH="$work:$PATH"
+export PATH="$work:$otp_bin:$PATH"
 cat > "$work/codex" <<'SH'
 #!/bin/sh
 exec elixir --erl "+S 2:2" "$NORN_FIXTURE" "${NORN_TEST_MODE:-smoke}"

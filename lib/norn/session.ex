@@ -27,6 +27,8 @@ defmodule Norn.Session do
       edit_token: make_ref(),
       command_count: 0,
       approval: nil,
+      reviewing: nil,
+      decisions: [],
       remembered: MapSet.new(),
       observers: %{},
       context: recovered && recovered.context,
@@ -214,7 +216,8 @@ defmodule Norn.Session do
     auto = if mode == :reset, do: s.config.auto, else: mode == :auto
     record(s, "approvals_changed", %{auto: auto})
     notify(s, :settings_changed)
-    {:reply, :ok, %{s | config: %{s.config | auto: auto}, remembered: MapSet.new()}}
+    s = %{s | config: %{s.config | auto: auto}, remembered: MapSet.new()}
+    {:reply, :ok, interrupt_review(s, :settings_changed)}
   end
 
   def handle_call({:decision, key, choice}, _, %{approval: %{id: key} = a} = s)
@@ -353,7 +356,9 @@ defmodule Norn.Session do
           if Norn.Providers.describe(s.config.model).kind == :agent,
             do: send(s.run.task.pid, :norn_steer)
 
-          if s.approval, do: resolve(state, s.approval, :deny), else: state
+          if s.approval,
+            do: resolve(state, s.approval, :deny),
+            else: interrupt_review(state, :steering)
         else
           advance(state)
         end
@@ -397,19 +402,23 @@ defmodule Norn.Session do
         do: {:superseded, :steering},
         else: Approval.check(s, name, args, plan)
 
+    request = %{
+      from: from,
+      name: name,
+      arguments: args,
+      plan: plan,
+      scope: Approval.scope(name, plan)
+    }
+
     case decision do
       :ask ->
-        key = Journal.id()
-        record(s, "approval_requested", %{name: name, request: key, arguments: args})
+        {:noreply, ask(s, request, :confirmation_required)}
 
-        approval = %{from: from, id: key, name: name, arguments: args, plan: plan}
-        state = Directory.update(pause_idle(%{s | approval: approval}))
-
-        notify(s, {:approval, key, name, args})
-        {:noreply, state}
+      :review ->
+        {:noreply, review(s, request)}
 
       {action, source} ->
-        record(s, "permission", %{name: name, action: action, source: source})
+        s = permission(s, request, action, source)
         {:reply, action, grant_job(s, name, args, action)}
     end
   end
@@ -463,15 +472,109 @@ defmodule Norn.Session do
     end
   end
 
+  defp permission(s, request, action, source, extra \\ %{}) do
+    entry =
+      Map.merge(
+        %{name: request.name, scope: request.scope, action: action, source: source},
+        extra
+      )
+
+    record(s, "permission", entry)
+    %{s | decisions: [entry | Enum.take(s.decisions, 49)]}
+  end
+
+  defp ask(s, request, reason) do
+    key = Journal.id()
+    approval = Map.merge(request, %{id: key, reason: reason})
+
+    record(
+      s,
+      "approval_requested",
+      Map.take(approval, [:name, :scope, :arguments, :reason]) |> Map.put(:request, key)
+    )
+
+    state = Directory.update(pause_idle(%{s | approval: approval}))
+    notify(s, {:approval, key, request.name, request.arguments})
+    state
+  end
+
+  # The run task is waiting for this exact authorization. The session stays
+  # responsive to cancellation and steering while a separate task reviews.
+  defp review(s, request) do
+    %{model: model, timeout: timeout} = s.config.review
+    command = request.arguments["command"]
+    intent = if s.run.tool, do: "Direct request to run this command", else: s.run.intent
+
+    cond do
+      Norn.Context.budget(s.usage, s.config.limits) != :ok ->
+        ask(s, request, :review_budget)
+
+      byte_size(intent) > 4096 ->
+        ask(s, request, :review_context_limit)
+
+      true ->
+        task =
+          Task.Supervisor.async_nolink(Norn.Runs, fn ->
+            Norn.Reviewer.run(model, intent, command)
+          end)
+
+        timer = Process.send_after(self(), {:review_timeout, task.ref}, timeout)
+
+        record(s, "review_started", %{
+          name: request.name,
+          scope: request.scope,
+          reviewer: Norn.Reviewer.describe(s.config.review)
+        })
+
+        notify(s, {:review_started, request.name, s.config.review.mode})
+        pause_idle(%{s | reviewing: %{task: task, timer: timer, request: request}})
+    end
+  end
+
+  defp interrupt_review(%{reviewing: nil} = s, _), do: s
+
+  defp interrupt_review(s, reason) do
+    Task.shutdown(s.reviewing.task, :brutal_kill)
+    reviewed(s, {:ask, reason, %{}})
+  end
+
+  defp reviewed(s, {decision, reason, report}) do
+    %{request: request, timer: timer} = s.reviewing
+    Process.cancel_timer(timer)
+    s = %{s | reviewing: nil}
+    {:reply, :ok, s} = publish(s, {:usage, report})
+
+    action =
+      cond do
+        reason == :steering or Inbox.steering?(s.queue) -> :superseded
+        s.config.review.mode == "observe" -> :ask
+        true -> decision
+      end
+
+    s =
+      permission(s, request, action, :reviewer, %{
+        recommendation: decision,
+        reason: reason,
+        mode: s.config.review.mode
+      })
+
+    if action == :ask do
+      ask(s, request, reason)
+    else
+      GenServer.reply(request.from, action)
+      resume_idle(s)
+    end
+  end
+
   defp resolve(s, a, choice) do
     action = if choice == :always, do: :allow, else: choice
     source = if choice == :always, do: :always, else: :once
-    record(s, "permission", %{name: a.name, request: a.id, action: action, source: source})
+    s = permission(s, a, action, source, %{request: a.id, reason: a.reason})
 
     s =
       if choice == :always do
         notify(s, :settings_changed)
-        %{s | remembered: MapSet.put(s.remembered, Approval.key(a.name, a.arguments))}
+        %{s | remembered: MapSet.put(s.remembered, Approval.key(a.name, a.arguments, a.plan))}
       else
         s
       end
@@ -492,6 +595,11 @@ defmodule Norn.Session do
   defp grant_job(s, _, _, _), do: s
 
   defp deliver(item, s) do
+    s =
+      update_in(s.run.intent, fn text ->
+        if byte_size(text) > 4096, do: text, else: text <> "\nUser correction\n" <> item.prompt
+      end)
+
     event = {:steered, item.id, item.prompt}
     {type, data} = Journal.metric(event)
     record(s, type, data)
@@ -540,6 +648,7 @@ defmodule Norn.Session do
       id: id,
       from: from,
       prompt: text,
+      intent: text,
       tool: tool,
       activity: Activity.new(),
       job_grant: nil,
@@ -686,6 +795,17 @@ defmodule Norn.Session do
 
   def handle_info({:deadline, id}, %{run: %{id: id}} = s), do: {:noreply, stop_run(s, :timeout)}
 
+  def handle_info({ref, result}, %{reviewing: %{task: %{ref: ref}}} = s) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, reviewed(s, result)}
+  end
+
+  def handle_info({:review_timeout, ref}, %{reviewing: %{task: %{ref: ref}}} = s),
+    do: {:noreply, interrupt_review(s, :review_timeout)}
+
+  def handle_info({:DOWN, ref, _, _, _}, %{reviewing: %{task: %{ref: ref}}} = s),
+    do: {:noreply, reviewed(s, {:ask, :review_failed, %{}})}
+
   def handle_info({:edited, token, entry}, %{edit_token: token} = s) do
     meta = Edits.summary(entry)
     :ok = Journal.append(s.config.store, s.id, "edited", %{run: entry.run, edit: meta})
@@ -752,6 +872,11 @@ defmodule Norn.Session do
   end
 
   defp finish(s, result, delta) do
+    if s.reviewing do
+      Process.cancel_timer(s.reviewing.timer)
+      Task.shutdown(s.reviewing.task, :brutal_kill)
+    end
+
     if s.run.timer, do: Process.cancel_timer(s.run.timer)
     if s.run.idle_timer, do: Process.cancel_timer(s.run.idle_timer)
 
@@ -776,6 +901,7 @@ defmodule Norn.Session do
       Directory.update(%{
         s
         | run: nil,
+          reviewing: nil,
           approval: nil,
           last: result,
           history: s.history ++ delta,
@@ -820,6 +946,9 @@ defmodule Norn.Session do
       mode: s.config.mode,
       memory: s.config.memory,
       auto: s.config.auto,
+      reviewer: Norn.Reviewer.describe(s.config.review),
+      reviewing: s.reviewing != nil,
+      decisions: s.decisions,
       remembered: Enum.frequencies_by(s.remembered, &elem(&1, 0)),
       permissions: Norn.Access.permissions(s.config),
       persistent: not is_nil(s.config.store),
@@ -837,7 +966,7 @@ defmodule Norn.Session do
       last: s.last,
       tools: Map.keys(s.config.catalog),
       skills: Enum.map(Norn.Skills.list(s.config.skills), & &1.name),
-      approval: s.approval && Map.take(s.approval, [:id, :name, :arguments]),
+      approval: s.approval && Map.take(s.approval, [:id, :name, :arguments, :scope, :reason]),
       active: active(s.run, mode)
     }
   end

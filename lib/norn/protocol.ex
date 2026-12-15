@@ -44,6 +44,8 @@ defmodule Norn.Protocol do
   def event({:approval, key, name, args}),
     do: %{type: "approval", request: key, name: name, arguments: args}
 
+  def event({:review_started, name, mode}), do: %{type: "review_started", name: name, mode: mode}
+
   def event({:approval_resolved, key, choice}),
     do: %{type: "approval_resolved", id: key, choice: choice}
 

@@ -308,6 +308,9 @@ defmodule Norn.TUITest do
     s = keys(s, "\r") |> until_event(&is_nil(&1.run))
     assert s.remembered == %{"bash" => 1}
     assert render(keys(s, "/tools\r"), {100, 34}) =~ "Always allow · bash"
+    history = render(keys(s, "/decisions\r"), {100, 34})
+    assert history =~ "Reviewer off"
+    assert history =~ "bash · allow · host · always"
     s = keys(s, "/auto reset\r")
     assert s.remembered == %{}
     assert Norn.info(s.id).auto
@@ -341,6 +344,22 @@ defmodule Norn.TUITest do
         Enum.reduce(1..20, List.last(pages), fn _, page -> State.key(page, {:page_up, size}) end)
 
       assert back.scroll == 0
+    end
+  end
+
+  if Norn.Tools.Sandbox.installed?() and File.regular?("/usr/bin/python3") do
+    test "sandbox approvals describe the scope and reason, without a host prompt", c do
+      config = Keyword.put(c.config, :reviewer, "current")
+      s = State.init(config, nil) |> loaded() |> keys("\r/workspace #{c.tmp_dir}\ragent\r")
+      {:ok, _} = Norn.invoke(s.id, "bash", %{"command" => "python3 report.py"})
+      s = until_event(s, & &1.approval)
+      screen = render(s, {110, 36})
+      assert screen =~ "Sandbox · temporary project copy"
+      assert screen =~ "invalid review"
+      refute screen =~ "HOST Bash"
+      s = keys(s, "n\r") |> until_event(&is_nil(&1.run))
+      assert render(keys(s, "/decisions\r"), {110, 36}) =~ "observe · ask (invalid review)"
+      State.key(s, :quit)
     end
   end
 

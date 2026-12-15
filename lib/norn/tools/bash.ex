@@ -1,5 +1,5 @@
 defmodule Norn.Tools.Bash do
-  @moduledoc "Host shell. Only literal inspection probes qualify for automatic handling."
+  @moduledoc "Host shell. Automatic operations use native tools or an isolated process."
   @behaviour Norn.Tool
   @impl true
   def tools,
@@ -7,7 +7,7 @@ defmodule Norn.Tools.Bash do
       %{
         name: "bash",
         description:
-          "Bash in the host workspace. Prefer workspace and skill tools. Auto supports literal workspace inspections, mkdir, touch, cp, and echo, printf or quoted heredocs to new files. Keep host scripts and external paths separate for review. Timeout 15s, output 64 KiB.",
+          "Bash in the host workspace. Prefer workspace and skill tools. Auto handles literal inspections, git status, mkdir, touch, cp, and echo, printf or quoted heredocs to new files. Supported tests and scripts run in a disposable Linux copy without external network or persistent writes. Separate host changes for human review. Timeout 15s, output 64 KiB.",
         fields: %{"command" => "Exact Bash command for review"}
       }
     ]

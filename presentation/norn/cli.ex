@@ -35,6 +35,7 @@ defmodule Norn.CLI do
            --skill NAME_OR_FILE --no-skills --project-skills --host-command PROGRAM
            --instructions --delegate --policy JSON --documents
            --auto (default, review risky actions) | --no-auto or --approve (ask every time)
+           --reviewer current|PROVIDER/MODEL|off  --review-mode observe|enforce  --review-timeout MS
            --max-tokens N --max-cost USD --max-steps N --context-bytes N
            --idle-timeout MS (without progress) --timeout MS (hard limit)
            --ephemeral --resume CHECKPOINT
@@ -367,7 +368,11 @@ defmodule Norn.CLI do
         wait(id, run, stream, seen <> chunk)
 
       {:norn, ^id, ^run, {:approval, key, name, args}} ->
-        decision = if Norn.Feedback.interactive?(), do: decision(name, args, key), else: :deny
+        decision =
+          if Norn.Feedback.interactive?(),
+            do: decision(name, args, key, {:local, id}),
+            else: :deny
+
         Norn.decide(id, key, decision)
         wait(id, run, stream, seen)
 
@@ -391,8 +396,8 @@ defmodule Norn.CLI do
   defp print(value) when is_binary(value), do: IO.puts(value)
   defp print(value), do: IO.puts(JSON.encode!(value))
 
-  defp decision(name, args, key) do
-    IO.write(:stderr, Norn.Feedback.approval(name, args, key))
+  defp decision(name, args, key, target) do
+    IO.write(:stderr, Norn.Feedback.approval(name, args, key, target))
     line = IO.gets("")
     Norn.Feedback.decision(name, key, if(is_binary(line), do: String.trim(line)))
   end
@@ -403,14 +408,18 @@ defmodule Norn.CLI do
     callback = fn
       %{"type" => "approval", "request" => key, "name" => name, "arguments" => args} ->
         if (attached or query.op == "ask") and Norn.Feedback.interactive?() do
-          choice = decision(name, args, key)
+          choice = decision(name, args, key, {Norn.Client.service(), query.id})
 
           case Server.request(%{op: choice, id: query.id, request: key}) do
             {:ok, _} -> :ok
             {:error, reason} -> IO.puts(:stderr, ProviderCLI.error(reason))
           end
         else
-          IO.puts(:stderr, Norn.Feedback.review(name, args))
+          IO.puts(
+            :stderr,
+            Norn.Feedback.review(name, args, key, {Norn.Client.service(), query.id})
+          )
+
           IO.puts(:stderr, "Review in ./norn tui --session #{query.id} or use a second terminal")
 
           for op <- ~w(allow deny always),
@@ -459,6 +468,14 @@ defmodule Norn.CLI do
           "/auto " <> value when value in ["on", "off", "reset"] ->
             mode = %{"on" => "auto", "off" => "ask", "reset" => "reset"}[value]
             remote(%{op: "approvals", id: id, mode: mode})
+            chat(id)
+
+          "/decisions" ->
+            case Norn.Client.command(Norn.Client.service(), id, "info", %{"history" => "none"}) do
+              {:ok, info} -> IO.puts(Norn.Feedback.decisions(info))
+              {:error, reason} -> IO.puts(:stderr, ProviderCLI.error(reason))
+            end
+
             chat(id)
 
           "/auto" ->

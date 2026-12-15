@@ -4,7 +4,7 @@ defmodule Norn.Diagnostics do
   fields. No provider callbacks, credential stores, shell commands or
   workspace operations are needed. A session ID must already be live.
   """
-  @programs ~w(codex bash python3 pdftotext podman secret-tool gcloud)
+  @programs ~w(codex bash python3 pdftotext podman secret-tool gcloud bwrap prlimit)
   @tools ~w(read_file create_file replace_text apply_patch bash run_command start_job
             start_container_job read_document create_document memory_search)
 

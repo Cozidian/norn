@@ -21,7 +21,10 @@ defmodule Norn do
   :idle_timeout (ms without progress, default 360000), :timeout (optional
   hard turn limit in ms), :image (data URL) and :max_steps (default 12).
   Auto reviews the risk of each granted tool call by default. Set
-  :auto to false to request confirmation for every tool.
+  :auto to false to request confirmation for every tool. Optional :reviewer
+  takes "current", "provider/model" or a model adapter. :review_mode defaults
+  to :observe. Only :enforce lets it decide sandboxed script requests.
+  :review_timeout is in milliseconds (default 15000).
   Pass :owner to close a session when that process exits. By default,
   sessions live independently of callers and subscribers.
   """
@@ -37,6 +40,10 @@ defmodule Norn do
     :name,
     :policy,
     :auto,
+    :reviewer,
+    :review_mode,
+    :review_timeout,
+    :inspection,
     :context_bytes,
     :max_tokens,
     :max_cost,
@@ -149,6 +156,7 @@ defmodule Norn do
           origin: nil,
           name: nil,
           model: next,
+          review: nil,
           image: nil,
           environment: nil,
           managed_environment: false,
@@ -234,6 +242,8 @@ defmodule Norn do
          :ok <- validate_text(opts[:system], opts[:name]),
          :ok <- check_owner(opts[:owner]),
          {:ok, model} <- resolve_model(opts[:provider], opts[:model]),
+         {:ok, review} <- Norn.Reviewer.configure(opts, model),
+         {:ok, inspection} <- Norn.Tools.Inspection.configure(opts[:inspection]),
          true <- is_integer(steps) and steps > 0,
          :ok <- check_environment(env),
          {:ok, opts} <- Norn.Access.defaults(opts),
@@ -241,6 +251,8 @@ defmodule Norn do
          {:ok, catalog} <- Tool.catalog(Keyword.get(opts, :tools, [])) do
       config = %{
         model: model,
+        review: review,
+        inspection: inspection,
         owner: opts[:owner],
         environment: env,
         catalog: catalog,
@@ -344,7 +356,8 @@ defmodule Norn do
 
   @doc """
   Start one tool action with the session's existing grants and approval rules.
-  No model runs. Attach first to receive the request and final result.
+  Skips the main model. An explicitly configured reviewer can still assess
+  a sandboxed script. Attach first to receive the request and final result.
   """
   def invoke(id, name, args) when is_binary(name) and is_map(args),
     do: call(id, {:invoke, name, args})

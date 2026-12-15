@@ -16,6 +16,10 @@ defmodule Norn.Tools.Probe do
   end
 
   defp run([], _, _, :ok, output), do: {:ok, output}
+
+  defp run([], _, _, {:error, {:inspection, _}}, output),
+    do: {:error, String.trim_trailing(output)}
+
   defp run([], _, _, error, _), do: error
 
   defp run([{op, action} | rest], config, info, status, output) do
@@ -29,6 +33,13 @@ defmodule Norn.Tools.Probe do
         {:ok, _} ->
           {:error, :too_large}
 
+        {:error, {:inspection, text}} = error
+        when byte_size(text) + byte_size(output) <= 65_536 ->
+          run(rest, config, info, error, output <> text)
+
+        {:error, {:inspection, _}} ->
+          {:error, :too_large}
+
         {:error, reason} = error ->
           run(rest, config, info, error, output <> Norn.Protocol.error(reason) <> "\n")
       end
@@ -38,6 +49,20 @@ defmodule Norn.Tools.Probe do
   defp perform(:pwd, _, %{backend: :podman}), do: {:ok, "/workspace\n"}
   defp perform(:pwd, _, %{root: root}), do: {:ok, root <> "\n"}
   defp perform({:text, text}, _, _), do: {:ok, text}
+
+  defp perform({:filter, source, op}, config, info) do
+    with {:ok, text} <- perform(source, config, info), do: {:ok, format(text, op)}
+  end
+
+  defp perform({:metadata, paths, flags}, _, _),
+    do: Norn.Tools.Inspection.metadata(paths, flags)
+
+  defp perform({:git_status, flags}, config, _) do
+    case Environment.execute(config.environment, :sandbox, {:git_status, flags}) do
+      {:error, reason} -> {:error, {:inspection, Norn.Protocol.error(reason) <> "\n"}}
+      ok -> ok
+    end
+  end
 
   defp perform({:batch, actions}, config, info),
     do: run(Enum.map(actions, &{"&&", &1}), config, info, :ok, "")
@@ -109,7 +134,7 @@ defmodule Norn.Tools.Probe do
         "-w" -> length(String.split(text))
       end
 
-    "#{count} #{path}\n"
+    if path, do: "#{count} #{path}\n", else: "#{count}\n"
   end
 
   defp format(text, op) do

@@ -201,8 +201,14 @@ defmodule Norn.Loop do
         emit.({:tool_started, name, args})
 
         case plan do
-          {:probe, operations} -> Norn.Tools.Probe.execute(config, operations)
-          _ -> Norn.Edits.execute(plan, config, name, args)
+          {:probe, operations} ->
+            Norn.Tools.Probe.execute(config, operations)
+
+          {:sandbox, _, argv} ->
+            Norn.Environment.execute(config.environment, :sandbox, {:copy, argv})
+
+          _ ->
+            Norn.Edits.execute(plan, config, name, args)
         end
         |> tool_result()
       else

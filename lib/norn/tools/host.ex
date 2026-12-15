@@ -73,6 +73,16 @@ defmodule Norn.Tools.Host do
   end
 
   def run(timeout, program, args, dir) do
+    env = [{~c"BASH_ENV", false}, {~c"ENV", false} | Norn.Auth.scrub_env()]
+
+    case capture(timeout, program, args, dir, env) do
+      {:ok, text} -> {:ok, text <> "\nexit status 0"}
+      error -> error
+    end
+  end
+
+  @doc false
+  def capture(timeout, program, args, dir, env) do
     port =
       Port.open({:spawn_executable, timeout}, [
         :binary,
@@ -80,7 +90,7 @@ defmodule Norn.Tools.Host do
         :stderr_to_stdout,
         :use_stdio,
         cd: dir,
-        env: [{~c"BASH_ENV", false}, {~c"ENV", false} | Norn.Auth.scrub_env()],
+        env: env,
         args: ["--kill-after=1s", "#{div(@timeout, 1000)}s", program | args]
       ])
 
@@ -110,7 +120,7 @@ defmodule Norn.Tools.Host do
         text = if String.valid?(output), do: output, else: "[non-text output]"
 
         case code do
-          0 -> {:ok, text <> "\nexit status 0"}
+          0 -> {:ok, text}
           124 -> {:error, :host_timeout}
           n -> {:error, "exit status #{n}\n" <> text}
         end

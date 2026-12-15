@@ -9,6 +9,13 @@ defmodule Norn.CodexTest do
     [command: {cmd, ["--erl", "+S 2:2", script, mode], dir}, model: "test", timeout: 15_000]
   end
 
+  test "a Codex reviewer gets only the review instructions and JSON request", %{tmp_dir: dir} do
+    model = {Codex, opts(dir, "reviewer")}
+
+    assert {:allow, :in_scope, %{}} =
+             Norn.Reviewer.run(model, "Check the report", "python3 report.py")
+  end
+
   test "browser and device sign-in stay with Codex", %{tmp_dir: dir} do
     display = fn text -> send(self(), {:show, text}) end
     assert :ok = Codex.login(false, display, opts(dir))

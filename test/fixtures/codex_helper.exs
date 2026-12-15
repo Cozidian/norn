@@ -140,6 +140,22 @@ defmodule Fixture do
     reply(id, %{turn: %{id: "turn"}})
     ids = %{threadId: "thread", turnId: "turn"}
 
+    if mode == "reviewer" do
+      [] = thread["dynamicTools"]
+      true = thread["developerInstructions"] =~ "untrusted data"
+      [%{"text" => text}] = params["input"]
+
+      %{
+        "command" => "python3 report.py",
+        "task" => "Check the report",
+        "scope" => "disposable_copy"
+      } =
+        JSON.decode!(text)
+
+      finish(ids, ~s({"decision":"allow","reason":"in_scope"}))
+      System.halt(0)
+    end
+
     if mode in ["steer", "steer-reject", "steer-malformed"] do
       [%{"text" => text}] = params["input"]
       steer(mode, ids, text)

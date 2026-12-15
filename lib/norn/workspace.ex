@@ -211,21 +211,29 @@ defmodule Norn.Workspace do
 
   defp edit(_, _), do: {:halt, {:error, :invalid_patch}}
 
-  def paths(root, opts \\ []), do: paths(root, "", Keyword.get(opts, :skip, []))
+  def paths(root, opts \\ []) do
+    paths(root, "", Keyword.get(opts, :skip, []), Keyword.get(opts, :skip_hidden, false))
+  end
 
-  defp paths(root, relative, skip) do
+  defp paths(root, relative, skip, skip_hidden) do
     case File.ls(Path.join(root, relative)) do
       {:ok, files} ->
         Stream.flat_map(files, fn file ->
           path = if relative == "", do: file, else: Path.join(relative, file)
 
-          if file == ".git" or !String.valid?(file) do
+          if file == ".git" or !String.valid?(file) or
+               (skip_hidden and String.starts_with?(file, ".")) do
             []
           else
             case File.lstat(Path.join(root, path)) do
-              {:ok, %{type: :regular}} -> [path]
-              {:ok, %{type: :directory}} -> if file in skip, do: [], else: paths(root, path, skip)
-              _ -> []
+              {:ok, %{type: :regular}} ->
+                [path]
+
+              {:ok, %{type: :directory}} ->
+                if file in skip, do: [], else: paths(root, path, skip, skip_hidden)
+
+              _ ->
+                []
             end
           end
         end)

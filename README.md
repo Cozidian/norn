@@ -27,13 +27,13 @@ Run `MIX_ENV=core mix run examples/events.exs` for a [headless example](examples
 
 `./norn` opens the interactive terminal. Choose a provider, then filter its model list by typing. Use ↑ and ↓ to move and Enter to select. Confirm the directory and permission mode or press Esc for conversation only. Press `$` for skills, `@` for files or `/` for commands. Choosing a model sends no prompt.
 
-## Moving to 0.9.1
+## Moving to 0.10
 
-Agent and Isolated now use Auto by default. New project files and small reversible edits can proceed without a prompt. To review every call, start with `--approve` or select Ask in `/auto`. See [tool approvals](RUNTIME.md#tool-approvals) before upgrading an unattended workflow.
+Auto handles routine inspections without a second model call. Try asking Norn to check installed programs, workspace files and Git status. Use `/decisions` to see how the session authorized each action. You can still choose Ask in `/auto` or start with `--approve`.
 
-In 0.9.1, Auto handles common Bash requests such as `mkdir -p notes && echo draft > notes/first.md`. Norn checks the whole sequence before starting and creates new files exclusively. Review is still required for overwrites, removal, outside paths and unsupported shell syntax. Built-in file readers ask before opening likely credentials such as `.env` and SSH keys. Search skips those paths. Rebuild the [Podman worker](#rootless-podman-on-linux) for the new directory commands and search filter.
+On Linux, Agent uses Bubblewrap for read-only Git status and supported test commands. Tests run in a temporary copy with no external network. Their changes are discarded. Run `./norn doctor` to check for the optional programs. See [tool approvals](RUNTIME.md#tool-approvals) for the precise scopes, file exclusions and limits.
 
-The default timeout now counts six minutes without progress. It pauses while you review a tool request. An explicit `--timeout` still caps the whole turn, including reviews.
+The optional [AI reviewer](RUNTIME.md#optional-ai-reviewer) is **off by default**. Start with `./norn tui --reviewer current` to observe recommendations from your selected model. This sends an extra request for eligible scripts and may consume credits. Add `--review-mode enforce` to let it decide those requests inside the disposable copy. Host commands remain under your control.
 
 If you run the service, let active work finish before stopping it with `./norn stop`. Rebuild with `mix escript.build` and restart with `./norn start`. Reopen saved sessions with fresh permissions. Pending work recovered by the service stays paused for review. Standalone `./norn resume` makes a separate copy of completed conversation history.
 
@@ -124,7 +124,7 @@ At a review, read the request, choose with the arrows or a shortcut, then press 
 | --- | --- |
 | Y | **Yes** runs this request once |
 | N | **No** skips it. This is the default |
-| A | **Always allow** remembers this exact tool and arguments for the live session |
+| A | **Always allow** remembers this exact tool, arguments and execution scope for the live session |
 
 A different command prompts again. `/auto reset` clears remembered choices. Press PgUp or PgDn to read a long request. Esc cancels the turn.
 
@@ -150,6 +150,7 @@ To try an installed game skill, choose Directory and enter a path such as `~/Gam
 | `/provider` | Choose a provider and model for a new conversation |
 | `/workspace DIR` | Choose permissions for a directory, creating its last component if needed |
 | `/auto` | Choose Auto or Ask, or clear remembered approvals |
+| `/decisions` | Inspect the latest 50 permission decisions and the configured reviewer |
 | `/permissions` and `/tools` | Change the current grants and inspect the effective rules |
 | `/doctor` | Check the runtime, workspace access, skill count and local programs offline |
 | `/memory` | Inspect saved notes and opt in to sending them to the provider |
@@ -254,7 +255,7 @@ end
 
 Extensions are trusted Elixir code running on the host. Tools may also use typed JSON schemas. Use the [environment API](lib/norn/environment.ex) to route file operations to the selected backend.
 
-## Scope of 0.9
+## Scope of 0.10
 
 - Each session accepts one active prompt and up to 16 pending messages within 128 KiB. Each environment serializes its operations. External editors and other runtimes can still change files.
 - Norn's model loop allows 12 model calls by default and up to 16 tools per response. The number of model calls is configurable with `max_steps:`. Codex manages its own loop. Inspect the actual results before relying on an answer.

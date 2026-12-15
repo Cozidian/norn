@@ -312,6 +312,16 @@ defmodule Norn.ServiceTest do
 
     assert :ok = Norn.Client.command(endpoint, id, "deny", %{"request" => fresh})
     assert_receive {:norn, ^id, ^third, {:finished, {:error, "denied"}}}, 1000
+
+    assert {:ok,
+            %{
+              decisions: [
+                %{source: "once", scope: "host", action: "deny"},
+                %{source: "always"} | _
+              ]
+            }} =
+             Norn.Client.command(endpoint, id, "info", %{"history" => "none"})
+
     assert :ok = Norn.Client.unsubscribe(next)
     stop(root, task)
   end

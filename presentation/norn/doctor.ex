@@ -5,6 +5,8 @@ defmodule Norn.Doctor do
   @programs [
     {"codex", "ChatGPT through Codex"},
     {"bash", "Host shell"},
+    {"bwrap", "Linux sandbox for Git, tests and scripts"},
+    {"prlimit", "Sandbox resource limits"},
     {"python3", "Background jobs and office documents"},
     {"pdftotext", "PDF text extraction"},
     {"podman", "Isolated workspaces"},
