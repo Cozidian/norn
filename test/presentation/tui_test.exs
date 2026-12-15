@@ -55,6 +55,18 @@ defmodule Norn.TUITest do
     Enum.join(lines, "\n")
   end
 
+  test "the welcome logo lines up at the minimum width and hides below it" do
+    s = %State{config: []}
+    {rows, _} = View.frame(s, {52, 24}, 0, false)
+
+    assert ["    ╱╲ ╱╲      N O R N", "    ╲ ╳ ╱", "    ╱╱ ╲╲      Ask a question" <> _] =
+             rows
+             |> Enum.filter(&String.contains?(&1, "╱"))
+             |> Enum.map(&String.trim_trailing/1)
+
+    assert render(s, {51, 24}) =~ "Type a prompt or / for commands"
+  end
+
   test "startup offers an explicit workspace decision and permissions change in place", c do
     s = State.init(c.config, nil, true) |> loaded() |> keys("\r")
     assert s.menu.kind == {:permissions, File.cwd!()}

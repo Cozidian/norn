@@ -375,9 +375,9 @@ defmodule Norn.TUI.View do
     lines =
       if w >= 48 and height >= 8 do
         [
-          {:brand, "  ╱╲  ╱╲     N O R N"},
-          {:brand, "  ╲ ╳ ╱      "},
-          {:dim, "  ╱╲╱╲╲      Ask a question or bring in context."},
+          {:brand, "  ╱╲ ╱╲      N O R N"},
+          {:brand, "  ╲ ╳ ╱"},
+          {:dim, "  ╱╱ ╲╲      Ask a question or bring in context."},
           {:normal, ""},
           {:normal, "  $   Select a skill for this turn"},
           {:normal, "  @   Attach a file from the workspace"},
