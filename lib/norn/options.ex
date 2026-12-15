@@ -99,9 +99,8 @@ defmodule Norn.Options do
           environment: env,
           policy: policy,
           auto: Map.get(flags, "auto", true) and flags["approve"] != true,
-          reviewer: flags["reviewer"],
+          reviewer: Map.get(flags, "reviewer", :auto),
           inspection: flags["inspection"],
-          review_mode: Map.get(flags, "review_mode", "observe"),
           review_timeout: Map.get(flags, "review_timeout", 15_000),
           store: store,
           system: system,
@@ -109,6 +108,12 @@ defmodule Norn.Options do
           managed_environment: flags[:managed_environment],
           image: image
         ] ++ selected
+
+      opts =
+        case Map.fetch(flags, "review_mode") do
+          {:ok, mode} -> Keyword.put(opts, :review_mode, mode)
+          :error -> opts
+        end
 
       case Norn.Access.configure(opts, flags["mode"], flags["memory"]) do
         {:ok, opts} ->

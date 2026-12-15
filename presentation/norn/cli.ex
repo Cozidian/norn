@@ -35,6 +35,7 @@ defmodule Norn.CLI do
            --skill NAME_OR_FILE --no-skills --project-skills --host-command PROGRAM
            --instructions --delegate --policy JSON --documents
            --auto (default, review risky actions) | --no-auto or --approve (ask every time)
+           Auto reviews bounded Agent proposals with the current model (extra tokens)
            --reviewer current|PROVIDER/MODEL|off  --review-mode observe|enforce  --review-timeout MS
            --max-tokens N --max-cost USD --max-steps N --context-bytes N
            --idle-timeout MS (without progress) --timeout MS (hard limit)

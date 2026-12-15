@@ -23,7 +23,8 @@ defmodule Norn do
   Auto reviews the risk of each granted tool call by default. Set
   :auto to false to request confirmation for every tool. Optional :reviewer
   takes "current", "provider/model" or a model adapter. :review_mode defaults
-  to :observe. Only :enforce lets it decide sandboxed script requests.
+  to :observe for explicit reviewers. Use reviewer: :auto for the CLI
+  default of enforcing bounded reviews on model proposals only.
   :review_timeout is in milliseconds (default 15000).
   Pass :owner to close a session when that process exits. By default,
   sessions live independently of callers and subscribers.
@@ -357,7 +358,7 @@ defmodule Norn do
   @doc """
   Start one tool action with the session's existing grants and approval rules.
   Skips the main model. An explicitly configured reviewer can still assess
-  a sandboxed script. Attach first to receive the request and final result.
+  a bounded action. Attach first to receive the request and final result.
   """
   def invoke(id, name, args) when is_binary(name) and is_map(args),
     do: call(id, {:invoke, name, args})

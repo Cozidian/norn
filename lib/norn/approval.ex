@@ -8,11 +8,23 @@ defmodule Norn.Approval do
   # Keep a fixed-size fingerprint, never another copy of a command, document
   # or secret. The session owns these keys separately from inherited config.
   def key(name, args, plan) do
+    target =
+      case plan do
+        {:sandbox, :query, spec} -> spec
+        {:output_directory, path, _} -> path
+        _ -> nil
+      end
+
     {name,
-     :crypto.hash(:sha256, :erlang.term_to_binary({scope(name, plan), args}, [:deterministic]))}
+     :crypto.hash(
+       :sha256,
+       :erlang.term_to_binary({scope(name, plan), args, target}, [:deterministic])
+     )}
   end
 
+  def scope(_, {:sandbox, :query, _}), do: :isolated_query
   def scope(_, {:sandbox, _, _}), do: :disposable_copy
+  def scope(_, {:output_directory, _, _}), do: :output_directory
 
   def scope(_, {:probe, ops}) do
     git =
@@ -51,7 +63,7 @@ defmodule Norn.Approval do
           MapSet.member?(remembered, key(name, args, plan)) ->
             {:allow, :always}
 
-          rule == :auto and match?({:sandbox, :script, _}, plan) and config.review != nil ->
+          rule == :auto and reviewable?(session, name, plan) ->
             :review
 
           true ->
@@ -59,6 +71,17 @@ defmodule Norn.Approval do
         end
     end
   end
+
+  # Implicit review is for model proposals only. Direct tool invocations
+  # stay offline unless the caller explicitly selected a reviewer.
+  defp reviewable?(%{config: %{review: nil}}, _, _), do: false
+
+  defp reviewable?(%{config: %{review: %{selection: :auto}}, run: %{tool: tool}}, _, _)
+       when not is_nil(tool), do: false
+
+  defp reviewable?(_, "bash", {:sandbox, kind, _}) when kind in [:script, :query], do: true
+  defp reviewable?(_, "bash", {:output_directory, _, _}), do: true
+  defp reviewable?(_, _, _), do: false
 
   # A hard stop for recognized literal removals, including background jobs.
   # Unknown shell programs still need explicit host approval.

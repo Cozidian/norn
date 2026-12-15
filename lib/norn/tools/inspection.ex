@@ -9,7 +9,8 @@ defmodule Norn.Tools.Inspection do
       ~w(LANG TERM XDG_CURRENT_DESKTOP XDG_SESSION_TYPE OMARCHY_GAME_VIBES_STUDIO OMARCHY_PATH),
     "roots" => ~w(~/Games/vibes ~/.local/share/omarchy /usr/share /usr/bin),
     "list_roots" => ~w(~/Games/vibes /usr/share /usr/bin),
-    "program_roots" => ~w(/usr/share /usr/bin)
+    "program_roots" => ~w(/usr/share /usr/bin),
+    "directory_roots" => ~w(~/Games/vibes)
   }
   @git_flags ~w(-s -sb -b --short --branch --porcelain --porcelain=v1 --porcelain=v2 -uno --untracked-files=no)
 
@@ -17,7 +18,7 @@ defmodule Norn.Tools.Inspection do
 
   def configure(%{"variables" => variables, "roots" => _} = policy)
       when is_list(variables) and length(variables) <= 64 do
-    scopes = ~w(roots list_roots program_roots)
+    scopes = ~w(roots list_roots program_roots directory_roots)
 
     if Map.keys(policy) -- Map.keys(@defaults) == [] and
          Enum.all?(
@@ -208,7 +209,7 @@ defmodule Norn.Tools.Inspection do
         {:unset, key} ->
           {:absent, "#{key} · unset\n"}
 
-        {base, rel, display} ->
+        {base, rel, display} = entry ->
           args = %{"path" => rel, "flags" => flags}
 
           result =
@@ -218,6 +219,7 @@ defmodule Norn.Tools.Inspection do
 
           case result do
             {:ok, text} -> {:ok, text}
+            {:error, :symlink} when is_binary(base) -> stat(entry, flags)
             {:error, reason} -> issue(display, reason)
           end
       end)
@@ -265,8 +267,10 @@ defmodule Norn.Tools.Inspection do
   defp stat({:unset, key}, _), do: {:absent, "#{key} · unset\n"}
 
   defp stat({base, rel, display}, flags) do
-    with {:ok, file} <- Workspace.resolve(base, rel),
-         {:ok, stat} <- File.lstat(file) do
+    # ls -l describes the link itself. Resolve every parent first, then
+    # lstat only the last component without opening or following the link.
+    with {:ok, dir} <- Workspace.resolve(base, Path.dirname(rel)),
+         {:ok, stat} <- File.lstat(Path.join(dir, Path.basename(rel))) do
       mode = Integer.to_string(Bitwise.band(stat.mode, 0o777), 8)
 
       details =

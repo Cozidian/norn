@@ -124,7 +124,13 @@ defmodule Norn.TUI.State do
       info.mode == "agent" ->
         writes = if edits, do: "edits", else: "no edits"
         bash = if allowed.("bash"), do: " + Bash", else: " · no Bash"
-        "Agent · " <> writes <> bash
+
+        review =
+          if info[:auto] && info[:reviewer] && allowed.("bash"),
+            do: "  ·  AI review " <> to_string(info.reviewer.mode),
+            else: ""
+
+        "Agent · " <> writes <> bash <> review
 
       info.mode == "isolated" ->
         "Isolated · Podman"
@@ -1203,7 +1209,7 @@ defmodule Norn.TUI.State do
   defp progress(s, {:usage, report}), do: %{s | usage: Norn.Usage.add(s.usage, report)}
 
   defp progress(s, {:review_started, name, mode}),
-    do: log(s, :event, "Reviewing #{name} · #{mode} · disposable copy")
+    do: log(s, :event, "AI review · #{name} · #{mode}")
 
   defp progress(s, {:agent_progress, text}), do: log(s, :event, text)
 

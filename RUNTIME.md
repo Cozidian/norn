@@ -347,7 +347,9 @@ The default TUI offers the current directory after model selection. Select Direc
 | Literal inspection followed by one `head`, `tail` or `wc -l/-w/-c` filter | Filter the data in Elixir with the same read grants |
 | Agent desktop metadata, directory listings, installed scripts and public variables | Use the session's inspection settings, described below |
 | Agent `git status` on Linux | Use a read-only Bubblewrap mount with optional locks, project Git config, hooks and submodule checks disabled |
-| Supported Agent tests and scripts on Linux | Run tests automatically in a disposable copy. Ask about scripts or use the optional reviewer within that same copy |
+| Standalone Agent version and help checks on Linux | Review a single `--version` or `--help` argument in an empty sandbox |
+| Supported Agent tests and scripts on Linux | Run tests automatically in a disposable copy. Review scripts within the same copy |
+| Agent `mkdir` or `mkdir -p` below a configured output root | Review the single directory request. Approved directories persist outside the workspace |
 | Recognized literal removals of system paths | Deny before execution, including when preceded by ordinary operations |
 | Other shell requests, named host executables, background job starts and stops, workspace copies and persistent memory changes | Review before proceeding |
 
@@ -381,7 +383,7 @@ In Elixir, set `auto: false` on session creation or call `Norn.approvals(id, :as
 
 ### Local inspections and Linux isolation
 
-Agent can answer these requests in Elixir. The settings are independent and apply only to the host Bash tool in Auto.
+Agent can handle these requests in Elixir. The settings are independent and apply only to the host Bash tool in Auto. Directory creation is the only operation in this table that can change files outside the workspace.
 
 | Setting | Allowed operation | Default scope |
 | --- | --- | --- |
@@ -389,12 +391,17 @@ Agent can answer these requests in Elixir. The settings are independent and appl
 | `roots` | Check a specific path with `ls -ld` or `test -e/-f/-d` | `~/Games/vibes`, `~/.local/share/omarchy`, `/usr/share`, `/usr/bin` |
 | `list_roots` | List names and metadata, including hidden names with `ls -la` | `~/Games/vibes`, `/usr/share`, `/usr/bin` |
 | `program_roots` | Read installed scripts with literal commands such as `cat`, `head` and `sed -n '1,20p'` | `/usr/share`, `/usr/bin` |
+| `directory_roots` | Submit a single new directory for review below an existing output root | `~/Games/vibes` |
+
+An `ls -l` or `ls -ld` listing can report the final symlink itself without following it. Linked parents still stop the lookup.
+
+For example, `mkdir -p ~/Games/vibes/driftfall` can go to the reviewer if `~/Games/vibes` already exists and the session has the workspace create grant. Norn checks each component before review and again before creating the directory. Linked, hidden, sensitive and parent-relative paths are excluded. The operation can create missing subdirectories with `-p`. It cannot write files, replace contents or execute shell code. New directories survive the session and have no undo receipt.
 
 Installed scripts must be regular text files up to 256 KiB, readable and executable by everyone, with no group or other write permission. Norn accepts one final symlink if both paths are inside configured program directories. It checks the target again before reading. Hidden paths, likely credential files, linked parents and chained links are excluded. The command output limit remains 64 KiB. This grant permits neither executing a script nor redirecting it into a file.
 
 An unset variable, a missing program or a missing path in a listing or existence check is a normal result. The tool reports the nonzero exit status and respects `&&` and `||`. Failed file reads still report errors. The terminal folds long results by default. Ctrl-O toggles the 12 most recent folded results in the current view. This changes only what the terminal displays.
 
-Replace the defaults in your private runtime configuration or pass the inner map as `:inspection` in Elixir. Custom settings require `variables` and `roots`. Omitted `list_roots` and `program_roots` default to empty lists, so existing custom policies keep their scope. Set `variables` and `roots` to empty lists and omit both optional keys to disable these extra permissions. Only include values, names and scripts you are comfortable sending to the main provider.
+Replace the defaults in your private runtime configuration or pass the inner map as `:inspection` in Elixir. Custom settings require `variables` and `roots`. Omitted `list_roots`, `program_roots` and `directory_roots` default to empty lists, so existing custom policies keep their scope. Set `variables` and `roots` to empty lists and omit the optional keys to disable these extra permissions. Only include values, names and scripts you are comfortable sending to the main provider.
 
 ```json
 {
@@ -403,7 +410,8 @@ Replace the defaults in your private runtime configuration or pass the inner map
       "variables": ["LANG", "DOCUMENT_TEMPLATES"],
       "roots": ["~/Documents/templates"],
       "list_roots": ["~/Documents/templates"],
-      "program_roots": ["/usr/bin"]
+      "program_roots": ["/usr/bin"],
+      "directory_roots": ["~/Documents/exports"]
     }
   }
 }
@@ -411,32 +419,33 @@ Replace the defaults in your private runtime configuration or pass the inner map
 
 Linux isolation uses the system copies of `bwrap`, `prlimit` and `timeout` in `/usr/bin`. It needs working unprivileged user and network namespaces. The sandbox starts with a clean environment, read-only system programs and libraries, private temporary space and no external network. A sandbox error ends the operation. Norn never retries the program on the host automatically.
 
+- **Version and help** requests such as `node --version` or `python3 --help` use the executable selected by PATH. A standalone runtime outside `/usr/bin` is mounted individually. Norn rechecks the executable before launch. The project and host home directory are absent from the sandbox. Programs that need adjacent resources may fail.
 - **Git status** needs a regular checkout with a `.git` directory in the workspace root. It can show file names, including hidden files. It hides local Git configuration and omits submodules, so results can differ from your interactive Git setup. Linked worktrees and missing isolation tools return an error. Earlier inspection results are preserved.
 - **Tests** run automatically for exact commands such as `python3 -m unittest`, `python3 -m pytest`, `node --test`, `npm test` and `mix test` when the program and sandbox tools are installed under `/usr/bin`. Each run gets a temporary project copy. Changes disappear when the command exits. Host environment variables, home-directory runtime managers, dotfiles, symlinks, likely credentials and directories named `node_modules`, `_build`, `deps` or `target` are omitted. Tests relying on those resources may fail. Ordinary files can still contain secrets. Keep sensitive material out of the workspace.
 - **Scripts** such as `python3 report.py`, `node check.js`, `bash verify.sh`, `make check` and `npm run lint` can use the same copy with approval. Only standalone invocations with simple arguments qualify. The copy is limited to 2,048 files, 64 MiB and a bounded mount argument list. The normal 15-second deadline and 64 KiB output limit apply. For persistent results, use workspace tools or explicitly review a host action.
 
 If the sandbox or requested test or script runner is absent, Norn leaves that command for explicit host approval. Check the prompt for **HOST Bash** versus **Sandbox**. Review commands carefully, especially in Ask mode, where Norn asks about the original command. Run `mix test --include bubblewrap test/sandbox_test.exs` for local isolation checks.
 
-### Optional AI reviewer
+### AI reviewer
 
-Review is off by default. While Auto is active, select a reviewer when opening a session.
+New Agent sessions opened through the CLI or TUI use the selected model in `enforce` mode by default. Norn starts a separate request only for an eligible model proposal. Direct `norn tool` calls remain offline by default. Explicitly choosing a reviewer also covers direct requests and defaults to `observe` for compatibility.
 
 ```sh
-# Observe the selected provider's recommendations and decide yourself
-./norn tui --reviewer current
+# Disable extra requests and decide eligible proposals yourself
+./norn tui --reviewer off
 
-# Let the reviewer approve or deny eligible sandboxed scripts
-./norn tui --reviewer current --review-mode enforce
+# See recommendations and decide yourself
+./norn tui --review-mode observe
 
 # Select an independent provider and model
-./norn tui --reviewer "openrouter/$REVIEW_MODEL" --review-timeout 10000
+./norn tui --reviewer "openrouter/$REVIEW_MODEL" --review-mode enforce --review-timeout 10000
 ```
 
-The reviewer receives a fresh request containing the literal command, its disposable scope, and the current user prompt with any delivered corrections. Direct tool invocations use a short description instead of a conversation. Norn sends no previous turns, attachments, tool results or tool grants to the reviewer. **The command and prompt can themselves contain private data.** Each review can consume credits, including in observation mode. Reported usage counts toward session budgets.
+The reviewer receives the literal command, its scope, the current user prompt with delivered corrections, and selected skill names when present. Direct tool invocations use a short description. The review request excludes previous turns, skill bodies, attachments, tool results and tool grants. **The command and prompt can themselves contain private data.** Each review can consume credits, including in observation mode. Reported usage counts toward session budgets.
 
-Only eligible script calls in the disposable copy can reach the reviewer. Known inspections, test commands, explicit policy decisions, remembered grants, ordinary edits and host escalations bypass it. A reviewer cannot grant host access or remember an approval. In `observe` mode, a recommendation always waits for a human decision. In `enforce` mode, a clear approval can execute the bound plan once and a rejection skips it. Uncertain, malformed, unavailable or late results ask you. The default review timeout is 15 seconds. Issues with budget or task text over 4,096 bytes skip model review and ask you directly. The optional turn deadline continues to apply.
+Only `isolated_query`, `disposable_copy` scripts and `output_directory` actions qualify. Routine inspections, test commands, explicit policies, remembered grants, ordinary edits and host escalations bypass review. A reviewer cannot authorize unrestricted Bash or remember an approval. In `observe` mode, a recommendation always waits for a human decision. In `enforce` mode, a clear approval can execute the bound plan once and a rejection skips it. Uncertain, malformed, unavailable or late results ask you. The default review timeout is 15 seconds. Issues with budget or task text over 4,096 bytes skip model review and ask you directly. The optional turn deadline continues to apply.
 
-Use `/decisions` to inspect the latest 50 decisions in a live session. The journal records decisions for persistent sessions. In Elixir, pass `reviewer: "current"` or a model adapter, `review_mode: :observe` or `:enforce`, and optionally `review_timeout: 15_000`. The snapshot includes `reviewer`, `reviewing`, `decisions` and the pending approval's `scope` and `reason`. Connected clients receive `{:review_started, name, mode}` and the existing approval events.
+Use `/decisions` to inspect the latest 50 decisions in a live session. The journal records decisions for persistent sessions. Direct Elixir SDK sessions remain opt-in. Pass `reviewer: :auto` for CLI behavior, or choose `reviewer: "current"` or a model adapter with `review_mode: :observe` or `:enforce` and optionally `review_timeout: 15_000`. The snapshot includes `reviewer`, `reviewing`, `decisions` and the pending approval's `scope` and `reason`. Connected clients receive `{:review_started, name, mode}` and the existing approval events.
 
 ### Installed skills
 

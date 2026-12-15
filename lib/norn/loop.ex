@@ -204,6 +204,12 @@ defmodule Norn.Loop do
           {:probe, operations} ->
             Norn.Tools.Probe.execute(config, operations)
 
+          {:sandbox, :query, spec} ->
+            Norn.Environment.execute(config.environment, :sandbox, {:query, spec})
+
+          {:output_directory, _, _} ->
+            Norn.Environment.execute(config.environment, :output_directory, plan)
+
           {:sandbox, _, argv} ->
             Norn.Environment.execute(config.environment, :sandbox, {:copy, argv})
 

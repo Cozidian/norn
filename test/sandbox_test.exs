@@ -81,8 +81,9 @@ defmodule Norn.SandboxTest do
     assert {:ok, text} = run(id, "ls -ld '#{file}'")
     assert text =~ "regular"
     refute text =~ "private text"
-    assert {:error, text} = run(id, "ls -ld '#{external}/link'")
+    assert {:ok, text} = run(id, "ls -ld '#{external}/link'")
     assert text =~ "symlink"
+    refute text =~ "private text"
 
     for command <- [
           "cat '#{file}'",

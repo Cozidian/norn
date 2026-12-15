@@ -63,12 +63,16 @@ defmodule Norn.InspectionTest do
     assert "OMARCHY_GAME_VIBES_STUDIO" in defaults["variables"]
     assert Path.expand("~/Games/vibes") in defaults["list_roots"]
     refute Path.expand("~/Games/vibes") in defaults["program_roots"]
+    assert [Path.expand("~/Games/vibes")] == defaults["directory_roots"]
     assert "/usr/share" in defaults["program_roots"]
     assert "/usr/bin" in defaults["program_roots"]
     base = %{"variables" => [], "roots" => ["/usr/share"]}
     assert {:ok, %{"list_roots" => [], "program_roots" => []}} = Inspection.configure(base)
 
-    for field <- ~w(list_roots program_roots unknown), invalid <- [["/"], ["relative"], nil] do
+    assert {:ok, %{"directory_roots" => []}} = Inspection.configure(base)
+
+    for field <- ~w(list_roots program_roots directory_roots unknown),
+        invalid <- [["/"], ["relative"], nil] do
       assert {:error, :invalid_inspection} = Inspection.configure(Map.put(base, field, invalid))
     end
   end
@@ -162,6 +166,14 @@ defmodule Norn.InspectionTest do
     outside = Path.join(c.games, "one")
     File.chmod!(outside, 0o755)
     File.ln_s!(outside, Path.join(c.share, "outside"))
+    File.ln_s!(outside, Path.join(c.games, "alias"))
+    assert {:ok, listing} = run(c.id, "ls -l '#{c.games}/missing' '#{c.games}/alias'")
+    assert listing =~ "symlink"
+    assert listing =~ "not found"
+    assert listing =~ "exit status 2"
+    refute listing =~ "personal draft"
+    assert {:error, error} = run(c.id, "ls -ld '#{c.share}/parent/viewer'")
+    assert error =~ "symlink"
 
     for path <- ["#{c.bin}/chain", "#{c.share}/parent/viewer", "#{c.share}/outside", outside] do
       review(c.id, "cat '#{path}'")

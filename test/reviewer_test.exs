@@ -1,5 +1,5 @@
 defmodule Norn.ReviewerTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case
   @moduletag :tmp_dir
 
   defmodule Judge do
@@ -19,6 +19,23 @@ defmodule Norn.ReviewerTest do
     def run([_, %{role: :user}], [], _, emit, _) do
       emit.({:usage, %{total_tokens: 5}})
       {:ok, ~s({"decision":"allow","reason":"in_scope"}), []}
+    end
+  end
+
+  defmodule Hybrid do
+    def chat([%{role: :system}, %{role: :user, content: text}], [], opts) do
+      send(opts[:owner], {:review, self(), JSON.decode!(text)})
+      {:ok, ~s({"decision":"allow","reason":"in_scope"}), %{total_tokens: 7}}
+    end
+
+    def chat(history, [_ | _], opts) do
+      case List.last(history) do
+        %{role: :tool, content: result} ->
+          {:ok, result}
+
+        %{role: :user} ->
+          {:tools, [%{name: "bash", arguments: %{"command" => opts[:command]}}]}
+      end
     end
   end
 
@@ -56,6 +73,159 @@ defmodule Norn.ReviewerTest do
     refute_received {:review, _, _}
     assert :ok = Norn.decide(id, key, :deny)
     assert_receive {:norn, ^id, ^run, {:finished, {:error, :denied}}}, 1500
+  end
+
+  defp configured(c, command, overrides \\ %{}) do
+    {:ok, owner} = Norn.session(c.opts)
+
+    flags = %{
+      "mode" => "agent",
+      "skills" => false,
+      "share" => owner,
+      "inspection" => %{"variables" => [], "roots" => [], "directory_roots" => [c.tmp_dir]}
+    }
+
+    {:ok, opts, nil} = Norn.Options.build(Map.merge(flags, overrides), nil)
+    model = {Hybrid, owner: self(), command: command}
+    {:ok, id} = Norn.session(Keyword.put(opts, :model, model))
+    {:ok, _} = Norn.attach(id)
+    id
+  end
+
+  test "CLI Auto uses the selected model without tools for a bounded directory request", c do
+    dest = Path.join(c.tmp_dir, "publishing/report")
+    cmd = "mkdir -p '#{dest}'"
+    id = configured(c, cmd)
+    assert %{mode: "enforce"} = Norn.info(id).reviewer
+    assert {:ok, run} = Norn.submit(id, "Prepare a report directory")
+
+    assert_receive {:review, _,
+                    %{
+                      "command" => ^cmd,
+                      "scope" => "output_directory",
+                      "task" => "Prepare a report directory"
+                    }},
+                   1500
+
+    assert_receive {:norn, ^id, ^run, {:finished, {:ok, output}}}, 1500
+    refute_received {:norn, ^id, ^run, {:approval, _, _, _}}
+    assert output =~ "Directory ready"
+    assert File.dir?(dest)
+    assert File.ls!(dest) == []
+
+    assert [%{scope: :output_directory, source: :reviewer, action: :allow}] =
+             Norn.info(id).decisions
+
+    assert Norn.info(id).usage.totals.total_tokens == 7
+    # A separate direct request does not implicitly spend credits.
+    denied(id, cmd)
+  end
+
+  test "explicit off and Ask suppress model calls, and observe still needs confirmation", c do
+    dest = Path.join(c.tmp_dir, "review")
+    cmd = "mkdir -p '#{dest}'"
+
+    for flags <- [%{"reviewer" => "off"}, %{"approve" => true}, %{"review_mode" => "observe"}] do
+      id = configured(c, cmd, flags)
+      assert {:ok, run} = Norn.submit(id, "Create a review directory")
+      assert_receive {:norn, ^id, ^run, {:approval, ticket, "bash", _}}, 1500
+
+      if flags["review_mode"] == "observe" do
+        assert_received {:review, _, _}
+        assert Norn.info(id).approval.reason == :in_scope
+      else
+        refute_received {:review, _, _}
+      end
+
+      refute File.exists?(dest)
+      assert :ok = Norn.decide(id, ticket, :deny)
+      assert_receive {:norn, ^id, ^run, {:finished, _}}, 1500
+    end
+  end
+
+  test "directory review cannot authorize another effect or follow an exchanged parent", c do
+    root = Path.join(c.tmp_dir, "outputs")
+    File.mkdir!(root)
+    scope = %{"variables" => [], "roots" => [], "directory_roots" => [root]}
+    opts = [inspection: scope, review_mode: "enforce"]
+    id = open(c, @allow, opts)
+
+    for cmd <- [
+          "mkdir -p '#{root}-other/new'",
+          "mkdir -p '#{root}/../other'",
+          "mkdir -p '#{root}/.config/x'",
+          "mkdir -p '#{root}/secrets'",
+          "mkdir -p '#{root}/new'; touch unintended",
+          "touch '#{root}/new'",
+          "node --version && touch unintended",
+          "node --version script.js"
+        ] do
+      denied(id, cmd)
+    end
+
+    cmd = "mkdir -p '#{root}/nested/file'"
+    denied(open(c, @allow, opts ++ [policy: %{"create_file" => :deny}]), cmd)
+    rejected = open(c, @deny, opts)
+    {:ok, run} = Norn.invoke(rejected, "bash", %{"command" => cmd})
+    assert_receive {:review, _, %{"scope" => "output_directory"}}, 1500
+    assert_receive {:norn, ^rejected, ^run, {:finished, {:error, :denied}}}, 1500
+    assert File.ls!(root) == []
+
+    pending = open(c, @allow, inspection: scope)
+    {:ok, run} = Norn.invoke(pending, "bash", %{"command" => cmd})
+    assert_receive {:review, _, _}, 1500
+    assert_receive {:norn, ^pending, ^run, {:approval, key, _, _}}, 1500
+    File.ln_s!(c.root, Path.join(root, "nested"))
+    :ok = Norn.decide(pending, key, :allow)
+    assert_receive {:norn, ^pending, ^run, {:finished, {:error, :symlink}}}, 1500
+    refute File.exists?(Path.join(c.root, "file"))
+    denied(id, cmd)
+  end
+
+  @tag :bubblewrap
+  test "help queries see no project or host environment and a changed binary is refused", c do
+    tool = Path.join(c.tmp_dir, "norn-test-query")
+    path = System.fetch_env!("PATH")
+    on_exit(fn -> System.put_env("PATH", path) end)
+
+    File.write!(tool, """
+    #!/bin/sh
+    test "$1" = --help || exit 2
+    test "$HOME" = /tmp || exit 3
+    test ! -e report.py || exit 4
+    test ! -e '#{c.root}' || exit 5
+    echo isolated
+    """)
+
+    File.chmod!(tool, 0o755)
+    System.put_env("PATH", c.tmp_dir <> ":" <> path)
+    cmd = "norn-test-query --help"
+    id = open(c, @allow, review_mode: "enforce")
+    {:ok, run} = Norn.invoke(id, "bash", %{"command" => cmd})
+    assert_receive {:review, _, %{"scope" => "isolated_query"}}, 1500
+    assert_receive {:norn, ^id, ^run, {:finished, {:ok, "isolated\n\nexit status 0"}}}, 5000
+
+    pending = open(c, @allow)
+    {:ok, run} = Norn.invoke(pending, "bash", %{"command" => cmd})
+    assert_receive {:norn, ^pending, ^run, {:approval, key, _, _}}, 1500
+    File.write!(tool, "#!/bin/sh\necho replaced\n")
+    :ok = Norn.decide(pending, key, :allow)
+    assert_receive {:norn, ^pending, ^run, {:finished, {:error, :program_changed}}}, 1500
+  end
+
+  @tag :bubblewrap
+  test "the selected model can approve a version check in an empty sandbox", c do
+    cmd = if System.find_executable("node"), do: "node --version", else: "bash --version"
+    id = configured(c, cmd)
+    {:ok, run} = Norn.submit(id, "Check the build tool version")
+    assert_receive {:review, _, %{"command" => ^cmd, "scope" => "isolated_query"}}, 1500
+    assert_receive {:norn, ^id, ^run, {:finished, {:ok, text}}}, 6000
+    assert text =~ ~r/\d+\.\d+/
+    assert text =~ "exit status 0"
+    refute_received {:norn, ^id, ^run, {:approval, _, _, _}}
+
+    assert [%{scope: :isolated_query, source: :reviewer, action: :allow}] =
+             Norn.info(id).decisions
   end
 
   test "agent adapters get no tools and report usage" do

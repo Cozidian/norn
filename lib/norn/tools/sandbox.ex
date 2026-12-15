@@ -26,14 +26,25 @@ defmodule Norn.Tools.Sandbox do
     :os.type() == {:unix, :linux} and Enum.all?([@bwrap, @timeout, @limit], &File.regular?/1)
   end
 
+  # Bind the selected PATH executable, including standalone binaries from
+  # version managers. Give a version/help request no project mount at all.
+  def plan([{:start, [name, flag]}], config)
+      when is_binary(name) and flag in ~w(--version --help) do
+    with true <- Regex.match?(~r/\A[A-Za-z0-9_][A-Za-z0-9_+.-]*\z/, name),
+         true <- granted?(config) and installed?(),
+         "/" <> _ = path <- System.find_executable(name),
+         {:ok, identity} <- executable(path) do
+      {:sandbox, :query, {path, flag, identity}}
+    else
+      _ -> nil
+    end
+  end
+
   # The literal parser has already rejected substitutions and operators.
   # Bind argv once. No user-supplied string is re-parsed by a shell.
   def plan([{:start, [bin | args] = argv}], config) when is_binary(bin) and length(args) <= 32 do
     with true <- Enum.all?(argv, &argument?/1),
-         true <- match?({Tools.Read, _}, config.catalog["read_file"]),
-         true <- match?({Tools.Read, _}, config.catalog["list_files"]),
-         :auto <- Access.action(config, "read_file"),
-         :allow <- Access.action(config, "list_files"),
+         true <- granted?(config),
          true <- installed?() and File.regular?("/usr/bin/" <> bin) do
       cond do
         argv in @tests -> {:sandbox, :test, argv}
@@ -46,6 +57,28 @@ defmodule Norn.Tools.Sandbox do
   end
 
   def plan(_, _), do: nil
+
+  defp granted?(config) do
+    match?({Tools.Read, _}, config.catalog["read_file"]) and
+      match?({Tools.Read, _}, config.catalog["list_files"]) and
+      Access.action(config, "read_file") == :auto and
+      Access.action(config, "list_files") == :allow
+  end
+
+  defp executable(path) do
+    # System links will resolve inside the mount namespace. A standalone
+    # binary must be a real executable, never an extra directory mount.
+    with true <- Path.expand(path) == path and not Workspace.credential_path?(path),
+         true <-
+           Path.dirname(path) == "/usr/bin" or
+             match?({:ok, _}, Workspace.resolve("/", Path.relative_to(path, "/"))),
+         {:ok, %{type: :regular} = stat} <- File.stat(path, time: :posix),
+         true <- Bitwise.band(stat.mode, 0o111) != 0 do
+      {:ok, Map.take(stat, [:inode, :major_device, :size, :mtime, :ctime])}
+    else
+      _ -> {:error, :invalid_program}
+    end
+  end
 
   defp argument?(word) do
     is_binary(word) and Regex.match?(~r/\A[A-Za-z0-9_.+\/-]+\z/, word) and
@@ -61,6 +94,27 @@ defmodule Norn.Tools.Sandbox do
   defp script?("npm", ["run", name]), do: not String.starts_with?(name, "-")
   defp script?("make", [target]), do: not String.starts_with?(target, "-")
   defp script?(_, _), do: false
+
+  def execute(_, {:query, {path, flag, identity}}) when flag in ~w(--version --help) do
+    with :ok <- available(),
+         {:ok, ^identity} <- executable(path) do
+      {mounts, bin} =
+        if Path.dirname(path) == "/usr/bin" do
+          {[], path}
+        else
+          target = "/tool/" <> Path.basename(path)
+          {["--ro-bind", path, target], target}
+        end
+
+      case isolated(["--dir", "/workspace" | mounts], [bin, flag]) do
+        {:ok, output} -> {:ok, output <> "\nexit status 0"}
+        error -> error
+      end
+    else
+      {:ok, _} -> {:error, :program_changed}
+      error -> error
+    end
+  end
 
   def execute(root, {:git_status, flags}) do
     with :ok <- available(),

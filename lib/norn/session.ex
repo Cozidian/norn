@@ -504,6 +504,7 @@ defmodule Norn.Session do
     %{model: model, timeout: timeout} = s.config.review
     command = request.arguments["command"]
     intent = if s.run.tool, do: "Direct request to run this command", else: s.run.intent
+    skills = s.run.review_skills
 
     cond do
       Norn.Context.budget(s.usage, s.config.limits) != :ok ->
@@ -515,7 +516,7 @@ defmodule Norn.Session do
       true ->
         task =
           Task.Supervisor.async_nolink(Norn.Runs, fn ->
-            Norn.Reviewer.run(model, intent, command)
+            Norn.Reviewer.run(model, intent, command, request.scope, skills)
           end)
 
         timer = Process.send_after(self(), {:review_timeout, task.ref}, timeout)
@@ -649,6 +650,7 @@ defmodule Norn.Session do
       from: from,
       prompt: text,
       intent: text,
+      review_skills: [],
       tool: tool,
       activity: Activity.new(),
       job_grant: nil,
@@ -740,6 +742,9 @@ defmodule Norn.Session do
 
     s =
       case event do
+        {:skills_selected, items} ->
+          put_in(s.run.review_skills, Enum.map(items, & &1.name))
+
         {:tool_started, name, _} when name in ["bash", "run_command", "run_host_command"] ->
           %{s | command_count: s.command_count + 1}
 

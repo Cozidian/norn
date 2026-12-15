@@ -16,6 +16,42 @@ defmodule Norn.CodexTest do
              Norn.Reviewer.run(model, "Check the report", "python3 report.py")
   end
 
+  test "a Codex turn can pause for a separate tool-free review on the same model", %{tmp_dir: dir} do
+    workspace = Path.join(dir, "project")
+    outputs = Path.join(dir, "outputs")
+    skills = Path.join(dir, "skills")
+    skill = Path.join(skills, "reports")
+    for path <- [workspace, outputs, skill], do: File.mkdir_p!(path)
+
+    File.write!(Path.join(skill, "SKILL.md"), """
+    ---
+    name: reports
+    description: Prepare report outputs.
+    ---
+    Private skill body
+    """)
+
+    flags = %{
+      "mode" => "agent",
+      "workspace" => workspace,
+      "skill_dirs" => [skills],
+      "inspection" => %{"variables" => [], "roots" => [], "directory_roots" => [outputs]}
+    }
+
+    {:ok, config, env} = Norn.Options.build(flags, nil)
+    on_exit(fn -> if Process.alive?(env), do: Norn.close_environment(env) end)
+    {:ok, id} = Norn.session(Keyword.put(config, :model, {Codex, opts(dir, "hybrid")}))
+    {:ok, _} = Norn.attach(id)
+    {:ok, run} = Norn.submit(id, "Prepare the report folder", skills: ["reports"])
+    assert_receive {:norn, ^id, ^run, {:review_started, "bash", "enforce"}}, 8000
+    assert_receive {:norn, ^id, ^run, {:finished, {:ok, "Report folder ready"}}}, 8000
+    refute_received {:norn, ^id, ^run, {:approval, _, _, _}}
+    assert File.dir?(Path.join(outputs, "report"))
+
+    assert [%{action: :allow, source: :reviewer, scope: :output_directory}] =
+             Norn.info(id).decisions
+  end
+
   test "browser and device sign-in stay with Codex", %{tmp_dir: dir} do
     display = fn text -> send(self(), {:show, text}) end
     assert :ok = Codex.login(false, display, opts(dir))

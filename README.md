@@ -27,7 +27,7 @@ Run `MIX_ENV=core mix run examples/events.exs` for a [headless example](examples
 
 `./norn` opens the interactive terminal. Choose a provider, then filter its model list by typing. Use ↑ and ↓ to move and Enter to select. Confirm the directory and permission mode or press Esc for conversation only. Press `$` for skills, `@` for files or `/` for commands. Choosing a model sends no prompt.
 
-## Moving to 0.10.1
+## Moving to 0.11
 
 Auto handles routine inspections without a second model call. Try asking Norn to check installed programs, workspace files and Git status. Use `/decisions` to see how the session authorized each action. You can still choose Ask in `/auto` or start with `--approve`.
 
@@ -35,7 +35,9 @@ In Agent mode, Auto can look up public environment variables, list selected dire
 
 On Linux, Agent uses Bubblewrap for read-only Git status and supported test commands. Tests run in a temporary copy with no external network. Their changes are discarded. Run `./norn doctor` to check for the optional programs. See [tool approvals](RUNTIME.md#tool-approvals) for the precise scopes, file exclusions and limits.
 
-The optional [AI reviewer](RUNTIME.md#optional-ai-reviewer) is **off by default**. Start with `./norn tui --reviewer current` to observe recommendations from your selected model. This sends an extra request for eligible scripts and may consume credits. Add `--review-mode enforce` to let it decide those requests inside the disposable copy. Host commands remain under your control.
+**Auto now uses your selected model for bounded reviews in new CLI and TUI Agent sessions.** The [AI reviewer](RUNTIME.md#ai-reviewer) can decide on a sandboxed tool query such as `node --version`, a supported script in a disposable project copy, or creating a directory below a configured output root. The default output root is `~/Games/vibes`. New directories persist. Other host commands still need your decision.
+
+Each review is a separate request and can consume credits. Use `./norn tui --reviewer off` to disable it or `./norn tui --review-mode observe` to make the final decision yourself. Check the active model, scope and verdict with `/decisions`.
 
 If you run the service, let active work finish before stopping it with `./norn stop`. Rebuild with `mix escript.build` and restart with `./norn start`. Reopen saved sessions with fresh permissions. Pending work recovered by the service stays paused for review. Standalone `./norn resume` makes a separate copy of completed conversation history.
 
@@ -258,7 +260,7 @@ end
 
 Extensions are trusted Elixir code running on the host. Tools may also use typed JSON schemas. Use the [environment API](lib/norn/environment.ex) to route file operations to the selected backend.
 
-## Scope of 0.10
+## Scope of 0.11
 
 - Each session accepts one active prompt and up to 16 pending messages within 128 KiB. Each environment serializes its operations. External editors and other runtimes can still change files.
 - Norn's model loop allows 12 model calls by default and up to 16 tools per response. The number of model calls is configurable with `max_steps:`. Codex manages its own loop. Inspect the actual results before relying on an answer.

@@ -16,9 +16,14 @@ defmodule Norn.Tools.ShellPlan do
       ops = Enum.map(steps, fn {op, words} -> {op, translate(words, context)} end)
 
       cond do
-        Enum.all?(ops, &elem(&1, 1)) -> {:probe, ops}
-        context.host -> Tools.Sandbox.plan(steps, config)
-        true -> nil
+        Enum.all?(ops, &elem(&1, 1)) ->
+          {:probe, ops}
+
+        context.host ->
+          Tools.OutputDirectory.plan(steps, context) || Tools.Sandbox.plan(steps, config)
+
+        true ->
+          nil
       end
     else
       _ -> nil

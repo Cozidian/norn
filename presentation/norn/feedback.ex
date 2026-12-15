@@ -27,10 +27,16 @@ defmodule Norn.Feedback do
   def review("bash", %{"command" => cmd} = args, key, {endpoint, id}) do
     case Norn.Client.command(endpoint, id, "info", %{"history" => "none"}) do
       {:ok, %{approval: %{id: ^key, scope: scope, reason: reason}}}
-      when scope in [:disposable_copy, "disposable_copy"] ->
+      when scope in [
+             :disposable_copy,
+             "disposable_copy",
+             :isolated_query,
+             "isolated_query",
+             :output_directory,
+             "output_directory"
+           ] ->
         clean(
-          "Sandbox · temporary project copy · no network · changes discarded\n" <>
-            explanation(to_string(reason)) <> script(cmd)
+          scope_label(to_string(scope)) <> "\n" <> explanation(to_string(reason)) <> script(cmd)
         )
 
       _ ->
@@ -39,6 +45,15 @@ defmodule Norn.Feedback do
   end
 
   def review(name, args, _, _), do: review(name, args)
+
+  defp scope_label("disposable_copy"),
+    do: "Sandbox · temporary project copy · no network · changes discarded"
+
+  defp scope_label("isolated_query"),
+    do: "Sandbox · version or help only · no project files or network"
+
+  defp scope_label("output_directory"),
+    do: "Create directory outside workspace · persists on disk · no shell"
 
   defp explanation("confirmation_required"), do: ""
   defp explanation("in_scope"), do: "Observation only · reviewer recommends allowing\n"

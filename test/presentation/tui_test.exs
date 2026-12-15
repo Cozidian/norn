@@ -342,7 +342,8 @@ defmodule Norn.TUITest do
     assert s.remembered == %{"bash" => 1}
     assert render(keys(s, "/tools\r"), {100, 34}) =~ "Always allow · bash"
     history = render(keys(s, "/decisions\r"), {100, 34})
-    assert history =~ "Reviewer off"
+    assert history =~ "Reviewer · enforce · test-tui alpha"
+    assert history =~ "AI review enforce"
     assert history =~ "bash · allow · host · always"
     s = keys(s, "/auto reset\r")
     assert s.remembered == %{}

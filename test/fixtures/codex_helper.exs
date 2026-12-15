@@ -92,7 +92,8 @@ defmodule Fixture do
           "dynamicTools" => tools
         } = params
 
-        if Enum.any?(tools, &(&1["name"] == "norn_create_file")), do: raise("unexpected grant")
+        if mode != "hybrid" and Enum.any?(tools, &(&1["name"] == "norn_create_file")),
+          do: raise("unexpected grant")
 
         reply(id, %{
           thread: %{id: "thread"},
@@ -139,6 +140,36 @@ defmodule Fixture do
 
     reply(id, %{turn: %{id: "turn"}})
     ids = %{threadId: "thread", turnId: "turn"}
+
+    if mode == "hybrid" do
+      task = "Prepare the report folder"
+      command = "mkdir -p '#{Path.dirname(File.cwd!())}/outputs/report'"
+      [%{"text" => text}] = params["input"]
+
+      if thread["dynamicTools"] == [] do
+        true = thread["developerInstructions"] =~ "untrusted data"
+        false = thread["developerInstructions"] =~ "Private skill body"
+
+        true =
+          JSON.decode!(text) == %{
+            "task" => task,
+            "command" => command,
+            "scope" => "output_directory",
+            "skills" => ["reports"]
+          }
+
+        finish(ids, ~s({"decision":"allow","reason":"in_scope"}))
+      else
+        ^task = text
+        true = thread["developerInstructions"] =~ "Private skill body"
+        p = Map.merge(ids, %{tool: "norn_bash", arguments: %{command: command}, callId: "mkdir"})
+        send_json(%{id: "mkdir", method: "item/tool/call", params: p})
+        %{"id" => "mkdir", "result" => %{"success" => true}} = read()
+        finish(ids, "Report folder ready")
+      end
+
+      System.halt(0)
+    end
 
     if mode == "reviewer" do
       [] = thread["dynamicTools"]
