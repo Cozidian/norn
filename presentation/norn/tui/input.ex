@@ -42,6 +42,7 @@ defmodule Norn.TUI.Input do
     <<5>> => :end,
     <<21>> => :clear,
     <<23>> => :word,
+    <<15>> => :output,
     <<16>> => :models,
     <<18>> => :history,
     <<19>> => :sessions,

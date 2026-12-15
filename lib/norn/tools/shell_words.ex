@@ -4,7 +4,7 @@ defmodule Norn.Tools.ShellWords do
   # A literal subset of shell notation. Unmatched bytes, adjacent quoted
   # fragments, substitutions and unsupported operators invalidate the plan.
   # The resulting words are data for workspace operations, never shell input.
-  @token ~r/\G(?:[ \t]+|&&|\|\||[|;\n]|>>?|'[^'\n]*'|"(?:\$[A-Z_][A-Z_0-9]*)?(?:[^"\x24\x60\\\n]|\\[nt])*"|(?:(?:\$(?:HOME|PWD)|~)\/)?[\p{L}\p{N}_.,:\/@%+=-]+)/u
+  @token ~r/\G(?:[ \t]+|&&|\|\||[|;\n]|>>?|'[^'\n]*'|"(?:\$[A-Z_][A-Z_0-9]*)?(?:[^"\x24\x60\\\n]|\\[nt])*"|\$[A-Z_][A-Z_0-9]*(?:\/[\p{L}\p{N}_.,:\/@%+=-]+)?|(?:~\/)?[\p{L}\p{N}_.,:\/@%+=-]+)/u
   @path ~S"[\w.\/@+-]+"
   @document Regex.compile!(
               "\\Acat\\s+(?:>\\s*(#{@path})\\s+<<\\s*'([A-Za-z_]\\w*)'|<<\\s*'([A-Za-z_]\\w*)'\\s*>\\s*(#{@path}))[ \\t]*\\n(.*)\\z",

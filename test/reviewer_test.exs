@@ -107,7 +107,7 @@ defmodule Norn.ReviewerTest do
           "touch new; curl example.invalid",
           "printf '%s' \"$PRIVATE\"",
           "ls -ld ~/Games/../.ssh",
-          "ls ~/Games/vibes",
+          "ls ~/Games/vibes-other",
           "ls -ld /etc/passwd",
           "cat ~/Games/vibes/a",
           "git status --short && git push",

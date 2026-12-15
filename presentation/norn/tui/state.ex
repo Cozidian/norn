@@ -37,6 +37,8 @@ defmodule Norn.TUI.State do
             jobs: [],
             action: nil,
             log: [],
+            outputs: [],
+            expanded_output: false,
             scroll: 0,
             notice: nil,
             run: nil,
@@ -407,6 +409,11 @@ defmodule Norn.TUI.State do
   def key(s, :page_up), do: Conversation.page_up(s)
   def key(s, :page_down), do: %{s | scroll: max(0, s.scroll - 6)}
 
+  def key(%{approval: nil, menu: nil, outputs: [_ | _]} = s, :output),
+    do: %{s | expanded_output: not s.expanded_output, scroll: 0}
+
+  def key(s, :output), do: s
+
   def key(%{id: id} = s, :sessions) when not is_nil(id) do
     if s.job, do: Task.shutdown(s.job, :brutal_kill)
     command(%{s | menu: nil, job: nil, decision: ""}, "sessions")
@@ -763,6 +770,7 @@ defmodule Norn.TUI.State do
     $  skills      @  files         Repeat $$ or @@ for a literal symbol
     ↑↓  recall     Alt-Enter  newline    Ctrl-U  clear input
     PgUp/PgDn  scroll    Esc  close picker or stop run    Ctrl-D  exit
+    Ctrl-O  expand or collapse recent command output
     While running, Enter queues a follow-up and Tab steers with plain text.
     /queue  edit, pause or resume pending messages    /cancel  stop this turn
     Ctrl-S  live sessions    /rename NAME    /resume  saved conversations
@@ -1220,16 +1228,13 @@ defmodule Norn.TUI.State do
     log(s, :event, "Child created · /environments to switch")
   end
 
-  defp progress(s, {:tool_finished, name, {status, result}})
-       when name in ["bash", "run_command", "run_host_command"] do
-    output = if is_binary(result), do: result, else: ProviderCLI.error(result)
+  # A direct invocation sends the same result again in :finished.
+  defp progress(%{action: name} = s, {:tool_finished, name, _})
+       when name in ["bash", "run_command", "run_host_command"], do: s
 
-    log(
-      s,
-      if(status == :ok, do: :event, else: :error),
-      Norn.Feedback.clip(output)
-    )
-  end
+  defp progress(s, {:tool_finished, name, result})
+       when name in ["bash", "run_command", "run_host_command"],
+       do: Conversation.output(s, result)
 
   defp progress(s, {:tool_finished, name, {:ok, result}})
        when name in [
@@ -1258,6 +1263,7 @@ defmodule Norn.TUI.State do
     }
 
     case result do
+      _ when name in ["bash", "run_command", "run_host_command"] -> Conversation.output(s, result)
       {:ok, _} when name in ["start_job", "start_container_job"] -> s
       {:ok, text} -> log(s, :event, Norn.Feedback.clip(text))
       {:error, reason} -> fail(s, reason)

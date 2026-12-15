@@ -27,9 +27,11 @@ Run `MIX_ENV=core mix run examples/events.exs` for a [headless example](examples
 
 `./norn` opens the interactive terminal. Choose a provider, then filter its model list by typing. Use ↑ and ↓ to move and Enter to select. Confirm the directory and permission mode or press Esc for conversation only. Press `$` for skills, `@` for files or `/` for commands. Choosing a model sends no prompt.
 
-## Moving to 0.10
+## Moving to 0.10.1
 
 Auto handles routine inspections without a second model call. Try asking Norn to check installed programs, workspace files and Git status. Use `/decisions` to see how the session authorized each action. You can still choose Ask in `/auto` or start with `--approve`.
+
+In Agent mode, Auto can look up public environment variables, list selected directories and read public executable scripts under `/usr/bin` and `/usr/share`. Each has its own [inspection settings](RUNTIME.md#local-inspections-and-linux-isolation). For example, listing `~/Games/vibes` from another workspace reveals names and metadata. Reading a game file there still needs separate permission.
 
 On Linux, Agent uses Bubblewrap for read-only Git status and supported test commands. Tests run in a temporary copy with no external network. Their changes are discarded. Run `./norn doctor` to check for the optional programs. See [tool approvals](RUNTIME.md#tool-approvals) for the precise scopes, file exclusions and limits.
 
@@ -139,6 +141,7 @@ To try an installed game skill, choose Directory and enter a path such as `~/Gam
 | `/queue` | Review, edit, remove, pause or resume pending messages |
 | `/run mix test` | Review a background command in Agent or Isolated mode, without a model call |
 | `/jobs` | Follow a job's output, see its exit code or stop it |
+| Ctrl-O | Expand or collapse the last 12 long command results in this view. Use PgUp and PgDn to scroll. |
 | Tab during a text replacement | Toggle the exact request and a diff with neighboring lines |
 | `/changes` | Review a text edit. Press `u` to open the undo confirmation |
 | Ctrl-S or `/sessions` | Find a live conversation, including ones awaiting approval |

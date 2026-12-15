@@ -263,6 +263,18 @@ try:
     expect("exit status 0")
     with open(os.path.join(sys.argv[1], "drafts/note.md"), encoding="utf-8") as note:
         assert note.read() == "review\n"
+    # Exercise output folding through the service and the real terminal.
+    with open(os.path.join(sys.argv[1], "long.txt"), "w", encoding="utf-8") as report:
+        report.write("data\n" * 9 + "end of report\n")
+    cli("tool", sid, "bash", json.dumps({"command": "cat long.txt"}))
+    expect("Output · 10 lines · exit status 0 · Ctrl+O expand")
+    send("\x0f")
+    expect("end of report")
+    expect("Ctrl+O collapse")
+    send("\x0f")
+    expect("Ctrl+O expand")
+    cli("tool", sid, "bash", json.dumps({"command": "ls -ld no-such-draft"}))
+    expect("no-such-draft · not found · exit status 2")
     cli("tool", sid, "bash", json.dumps({"command": "set -e\nprintf 'one'\nprintf 'two'"}))
     expect("HOST Bash")
     expect("printf 'one'")

@@ -483,6 +483,7 @@ defmodule Norn.TUI.View do
 
     lines =
       entries
+      |> Stream.map(&Norn.TUI.Conversation.display(&1, s))
       |> Stream.flat_map(fn {role, text} ->
         {label, prefix} =
           case role do

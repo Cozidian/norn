@@ -345,7 +345,7 @@ The default TUI offers the current directory after model selection. Select Direc
 | `mkdir -p`, `touch`, `cp`, literal `echo`, `printf` or a quoted `cat` heredoc to a new file | Use the workspace create grant. Existing file destinations go to review |
 | Literal host `command -v PROGRAM` or `which PROGRAM` | Look up up to 32 executable names on PATH without launching them |
 | Literal inspection followed by one `head`, `tail` or `wc -l/-w/-c` filter | Filter the data in Elixir with the same read grants |
-| Agent desktop metadata and `printf` with public variables | Use the session's inspection settings, described below |
+| Agent desktop metadata, directory listings, installed scripts and public variables | Use the session's inspection settings, described below |
 | Agent `git status` on Linux | Use a read-only Bubblewrap mount with optional locks, project Git config, hooks and submodule checks disabled |
 | Supported Agent tests and scripts on Linux | Run tests automatically in a disposable copy. Ask about scripts or use the optional reviewer within that same copy |
 | Recognized literal removals of system paths | Deny before execution, including when preceded by ordinary operations |
@@ -381,16 +381,29 @@ In Elixir, set `auto: false` on session creation or call `Norn.approvals(id, :as
 
 ### Local inspections and Linux isolation
 
-In Agent mode, `ls -ld` can check specific paths under public roots. The result includes metadata such as type and size. Listing the contents of those directories or reading files outside the workspace still requires separate authority. The defaults cover `~/Games/vibes`, `~/.local/share/omarchy` and `/usr/share`. Quoted variables are accepted as data in simple `printf` formats and as prefixes for these metadata checks. The defaults expose `LANG`, `TERM`, `XDG_CURRENT_DESKTOP`, `XDG_SESSION_TYPE`, `OMARCHY_GAME_VIBES_STUDIO` and `OMARCHY_PATH`. The planner never expands arbitrary variables into executable shell text.
+Agent can answer these requests in Elixir. The settings are independent and apply only to the host Bash tool in Auto.
 
-Replace these lists in your private runtime configuration or pass the inner map as `:inspection` in Elixir. Both arrays are required. Use two empty arrays to disable these extra permissions. Only include public values you are comfortable sending to the main provider.
+| Setting | Allowed operation | Default scope |
+| --- | --- | --- |
+| `variables` | Named `printenv` lookups, simple `echo` and `printf` data, and path prefixes subject to the same file checks | `LANG`, `TERM`, `XDG_CURRENT_DESKTOP`, `XDG_SESSION_TYPE`, `OMARCHY_GAME_VIBES_STUDIO`, `OMARCHY_PATH` |
+| `roots` | Check a specific path with `ls -ld` or `test -e/-f/-d` | `~/Games/vibes`, `~/.local/share/omarchy`, `/usr/share`, `/usr/bin` |
+| `list_roots` | List names and metadata, including hidden names with `ls -la` | `~/Games/vibes`, `/usr/share`, `/usr/bin` |
+| `program_roots` | Read installed scripts with literal commands such as `cat`, `head` and `sed -n '1,20p'` | `/usr/share`, `/usr/bin` |
+
+Installed scripts must be regular text files up to 256 KiB, readable and executable by everyone, with no group or other write permission. Norn accepts one final symlink if both paths are inside configured program directories. It checks the target again before reading. Hidden paths, likely credential files, linked parents and chained links are excluded. The command output limit remains 64 KiB. This grant permits neither executing a script nor redirecting it into a file.
+
+An unset variable, a missing program or a missing path in a listing or existence check is a normal result. The tool reports the nonzero exit status and respects `&&` and `||`. Failed file reads still report errors. The terminal folds long results by default. Ctrl-O toggles the 12 most recent folded results in the current view. This changes only what the terminal displays.
+
+Replace the defaults in your private runtime configuration or pass the inner map as `:inspection` in Elixir. Custom settings require `variables` and `roots`. Omitted `list_roots` and `program_roots` default to empty lists, so existing custom policies keep their scope. Set `variables` and `roots` to empty lists and omit both optional keys to disable these extra permissions. Only include values, names and scripts you are comfortable sending to the main provider.
 
 ```json
 {
   "defaults": {
     "inspection": {
       "variables": ["LANG", "DOCUMENT_TEMPLATES"],
-      "roots": ["~/Documents/templates"]
+      "roots": ["~/Documents/templates"],
+      "list_roots": ["~/Documents/templates"],
+      "program_roots": ["/usr/bin"]
     }
   }
 }

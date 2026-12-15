@@ -1,6 +1,6 @@
 defmodule Norn.Tools.Probe do
   @moduledoc "Execute a prechecked literal command sequence without starting a shell."
-  alias Norn.{Edits, Environment, Skills}
+  alias Norn.{Edits, Environment, Skills, Tools}
 
   def execute(config, operations) do
     info = Environment.info(config.environment)
@@ -10,12 +10,16 @@ defmodule Norn.Tools.Probe do
         suffix = if info.backend == :podman, do: "\nexit status 0\n", else: "\nexit status 0"
         {:ok, output <> suffix}
 
+      {:absent, code, output} ->
+        {:ok, output <> "\nexit status #{code}"}
+
       error ->
         error
     end
   end
 
   defp run([], _, _, :ok, output), do: {:ok, output}
+  defp run([], _, _, {:absent, code}, output), do: {:absent, code, output}
 
   defp run([], _, _, {:error, {:inspection, _}}, output),
     do: {:error, String.trim_trailing(output)}
@@ -31,6 +35,12 @@ defmodule Norn.Tools.Probe do
           run(rest, config, info, :ok, output <> text)
 
         {:ok, _} ->
+          {:error, :too_large}
+
+        {:absent, code, text} when byte_size(text) + byte_size(output) <= 65_536 ->
+          run(rest, config, info, {:absent, code}, output <> text)
+
+        {:absent, _, _} ->
           {:error, :too_large}
 
         {:error, {:inspection, text}} = error
@@ -55,7 +65,13 @@ defmodule Norn.Tools.Probe do
   end
 
   defp perform({:metadata, paths, flags}, _, _),
-    do: Norn.Tools.Inspection.metadata(paths, flags)
+    do: Tools.Inspection.metadata(paths, flags)
+
+  defp perform({:directory, paths, flags}, config, _),
+    do: Tools.Inspection.directory(paths, flags, config.environment)
+
+  defp perform({:variables, pairs}, _, _), do: Tools.Inspection.variables(pairs)
+  defp perform({:exists, target, flag}, _, _), do: Tools.Inspection.exists(target, flag)
 
   defp perform({:git_status, flags}, config, _) do
     case Environment.execute(config.environment, :sandbox, {:git_status, flags}) do
@@ -76,24 +92,9 @@ defmodule Norn.Tools.Probe do
 
   defp perform({:locate, names}, _, %{backend: :local}) do
     case Enum.flat_map(names, &List.wrap(System.find_executable(&1))) do
-      [] -> {:error, "exit status 1\n"}
+      [] -> {:absent, 1, "No matching programs found\n"}
       paths -> {:ok, Enum.join(paths, "\n") <> "\n"}
     end
-  end
-
-  defp perform({:list, paths, flags}, config, _) do
-    Enum.reduce_while(paths, {:ok, ""}, fn path, {:ok, acc} ->
-      case Environment.execute(config.environment, "ls", %{"path" => path, "flags" => flags}) do
-        {:ok, lines} when byte_size(acc) + byte_size(lines) <= 65_536 ->
-          {:cont, {:ok, acc <> lines}}
-
-        {:ok, _} ->
-          {:halt, {:error, :too_large}}
-
-        error ->
-          {:halt, error}
-      end
-    end)
   end
 
   defp perform({:mkdir, path, parents}, config, _),
@@ -121,6 +122,7 @@ defmodule Norn.Tools.Probe do
   end
 
   defp read(_, {:text, text}), do: {:ok, text}
+  defp read(_, {:program, path}), do: Tools.Program.read(path)
   defp read(_, {:skill, skill, path}), do: Skills.resource(skill, path)
   defp read(env, {:file, path}), do: Environment.execute(env, "read_file", %{"path" => path})
 

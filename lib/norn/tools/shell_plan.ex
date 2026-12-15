@@ -31,7 +31,7 @@ defmodule Norn.Tools.ShellPlan do
 
   defp translate(tokens, ctx) do
     # Bind only known path prefixes. The resulting absolute paths must
-    # still be inside the workspace or match a granted skill resource.
+    # still satisfy the selected operation's path grant.
     tokens =
       Enum.map(tokens, fn
         {:home, suffix} when ctx.host -> System.user_home!() <> "/" <> suffix
@@ -47,11 +47,12 @@ defmodule Norn.Tools.ShellPlan do
         with source
              when is_tuple(source) and
                     elem(source, 0) in [
-                      :list,
                       :read,
                       :glob,
                       :locate,
                       :metadata,
+                      :directory,
+                      :variables,
                       :git_status,
                       :text
                     ] <- simple(words, ctx),
@@ -63,7 +64,9 @@ defmodule Norn.Tools.ShellPlan do
     end
   end
 
-  defp simple(tokens, ctx), do: Tools.Inspection.plan(tokens, ctx) || literal(tokens, ctx)
+  defp simple(tokens, ctx) do
+    Tools.Inspection.plan(tokens, ctx) || literal(Tools.Inspection.read_paths(tokens, ctx), ctx)
+  end
 
   defp filter([name]) when name in ["head", "tail"], do: {name, 10}
   defp filter([name, "-" <> n]) when name in ["head", "tail"], do: filter([name, "-n", n])
@@ -138,9 +141,9 @@ defmodule Norn.Tools.ShellPlan do
 
     if match?({Tools.Read, _}, ctx.config.catalog["list_files"]) and
          Access.action(ctx.config, "list_files") == :allow and length(files) <= 32 and
-         Enum.all?(files, &is_binary/1) and
+         Enum.all?(files, &(is_binary(&1) and not Workspace.credential_path?(&1))) and
          Enum.all?(flags, &Regex.match?(~r/\A-[1laAdh]+\z/, &1)) do
-      {:list, files, Enum.join(flags)}
+      {:directory, Enum.map(files, &{:workspace, &1, &1}), Enum.join(flags)}
     end
   end
 
@@ -191,7 +194,7 @@ defmodule Norn.Tools.ShellPlan do
         Access.action(ctx.config, name) == :allow
 
   defp read(ctx, path, format) do
-    if src = source(ctx, path), do: {:read, src, format}
+    if src = source(ctx, path) || Tools.Inspection.program(ctx, path), do: {:read, src, format}
   end
 
   defp source(ctx, path) do
@@ -256,6 +259,7 @@ defmodule Norn.Tools.ShellPlan do
   defp copy_allowed?(ctx, {:skill, skill, path}),
     do: path in skill.assets and Access.action(ctx.config, "copy_skill_asset") in [:allow, :auto]
 
+  defp copy_allowed?(_, {:program, _}), do: false
   defp copy_allowed?(_, _), do: true
 
   defp mkdir(ctx, path, parents) do

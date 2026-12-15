@@ -1,9 +1,10 @@
 # Runtime verification
 
-The checks below define the scope of Norn 0.10. Green means the listed behavior has been exercised. External provider availability is tracked separately.
+The checks below define the scope of Norn 0.10.1. Green means the listed behavior has been exercised. External provider availability is tracked separately.
 
 | Area | Verified behavior | Evidence |
 |---|---|---|
+| 🟢 Local inspections | Public variables, scoped listings, installed script links, missing paths, short-circuit behavior and expandable terminal output | [Inspection tests](test/inspection_test.exs), [terminal tests](test/presentation/tui_test.exs) |
 | 🟢 Linux Auto | Desktop inspection without prompts, Git index preservation, isolated tests, discarded writes and blocked external network | [Bubblewrap tests](test/sandbox_test.exs) with `mix test --include bubblewrap` |
 | 🟢 Optional AI review | Tool-free provider fixtures, observation and enforcement, budgets, steering, cancellation and timeout | [Reviewer tests](test/reviewer_test.exs), [Codex protocol fixture](test/integration/codex_test.exs) |
 | 🟢 Headless runtime | Compile and exercise the runtime without presentation modules. Check compiled dependencies and terminal I/O in CI. | [Architecture tests](test/architecture_test.exs), [CI](.github/workflows/ci.yml) |

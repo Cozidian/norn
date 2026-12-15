@@ -55,6 +55,39 @@ defmodule Norn.TUITest do
     Enum.join(lines, "\n")
   end
 
+  test "long command results fold in the transcript and expand without losing the tail" do
+    s = %State{config: [], id: "session", run: "turn"}
+    text = String.duplicate("a", 2400) <> "\nlast line\e[2J\n\nexit status 0"
+    finished = {:norn, s.id, s.run, {:tool_finished, "bash", {:ok, text}}}
+    s = State.event(s, finished)
+    assert render(s) =~ "Output · 2 lines · exit status 0 · Ctrl+O expand"
+    refute render(s) =~ "last line"
+    expanded = keys(s, <<15>>)
+    assert render(expanded) =~ "last line"
+    refute render(expanded) =~ "\e[2J"
+    assert render(expanded) =~ "Ctrl+O collapse"
+    assert render(keys(expanded, <<15>>)) == render(s)
+    s = Enum.reduce(1..20, s, fn _, acc -> State.event(acc, finished) end)
+    assert length(s.outputs) == 12
+    assert length(s.log) == 21
+    pending = %{s | approval: {"bash", "ticket", "HOST Bash\n  review me"}}
+    assert keys(pending, <<15>>) == pending
+  end
+
+  test "expected absence, genuine failure and directly invoked commands stay distinct" do
+    s = %State{config: [], id: "session", run: "turn"}
+    result = {:ok, "missing · not found\n\nexit status 2"}
+    event = {:norn, s.id, s.run, {:tool_finished, "bash", result}}
+    screen = render(State.event(s, event))
+    assert screen =~ "missing · not found"
+    assert screen =~ "exit status 2"
+    refute screen =~ "Failed"
+    direct = State.event(%{s | action: "bash"}, event)
+    assert [_] = State.event(direct, {:norn, s.id, s.run, {:finished, result}}).log
+    error = {:norn, s.id, s.run, {:tool_finished, "bash", {:error, :enoent}}}
+    assert render(State.event(s, error)) =~ "Failed"
+  end
+
   test "the welcome logo lines up at the minimum width and hides below it" do
     s = %State{config: []}
     {rows, _} = View.frame(s, {52, 24}, 0, false)

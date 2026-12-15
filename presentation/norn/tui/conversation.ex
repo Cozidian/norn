@@ -17,7 +17,7 @@ defmodule Norn.TUI.Conversation do
   def restore(s, info) do
     {log, history} = dialogue(info.history)
     older = info.history_window && info.history_window.before
-    s = %{s | log: log, history: history, older: older}
+    s = %{s | log: log, history: history, older: older, outputs: [], expanded_output: false}
 
     case info.active do
       nil ->
@@ -87,6 +87,57 @@ defmodule Norn.TUI.Conversation do
   end
 
   def observe(s, event), do: %{s | activity: Activity.observe(s.activity, event)}
+
+  def output(s, {:error, reason}) do
+    text = if is_binary(reason), do: reason, else: ProviderCLI.error(reason)
+    %{s | log: [{:error, Norn.Feedback.clip(text)} | s.log]}
+  end
+
+  def output(s, {:ok, result}) do
+    {body, status} =
+      case Regex.run(~r/\n(exit status \d+)\n?\z/, result) do
+        [suffix, code] -> {String.replace_suffix(result, suffix, ""), code}
+        nil -> {result, ""}
+      end
+
+    text = String.trim_trailing(body, "\n")
+    lines = length(:binary.matches(text, "\n")) + 1
+
+    cond do
+      text == "" and status == "" ->
+        s
+
+      lines <= 4 and byte_size(text) <= 320 ->
+        %{s | log: [{:event, with_status(text, status)} | s.log]}
+
+      true ->
+        # Retain only the last twelve large results in this view.
+        ref = make_ref()
+        count = if lines == 1, do: "#{byte_size(text)} bytes", else: "#{lines} lines"
+
+        entry = {{:output, ref}, with_status("Output · " <> count, status)}
+        %{s | outputs: [{ref, text} | Enum.take(s.outputs, 11)], log: [entry | s.log]}
+    end
+  end
+
+  defp with_status("", status), do: status
+  defp with_status(text, ""), do: text
+  defp with_status(text, status), do: text <> " · " <> status
+
+  def display({{:output, ref}, summary}, s) do
+    case List.keyfind(s.outputs, ref, 0) do
+      nil ->
+        {:event, summary}
+
+      {_, text} when s.expanded_output ->
+        {:event, text <> "\n" <> summary <> " · Ctrl+O collapse"}
+
+      _ ->
+        {:event, summary <> " · Ctrl+O expand"}
+    end
+  end
+
+  def display(entry, _), do: entry
 
   def status(s) do
     a = s.activity
