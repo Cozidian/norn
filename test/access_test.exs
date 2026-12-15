@@ -73,8 +73,8 @@ defmodule Norn.AccessTest do
     assert {:ok, "Created note"} =
              TestModel.ask(id, "create_file", %{path: "note", content: "Yes"})
 
-    assert {:ok, "Error: :denied"} = decide(id, "bash", %{command: "touch denied"}, :deny)
-    refute File.exists?(Path.join(c.root, "denied"))
+    assert {:ok, "Error: :denied"} = decide(id, "bash", %{command: "touch .env"}, :deny)
+    refute File.exists?(Path.join(c.root, ".env"))
     assert {:ok, "Yes\nexit status 0"} = TestModel.ask(id, "bash", %{command: "cat note"})
     assert Norn.info(id).command_count == 1
     {:ok, read} = Norn.Access.configure(opts, "read", false)

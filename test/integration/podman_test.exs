@@ -22,6 +22,17 @@ defmodule Norn.PodmanTest do
     File.write!(Path.join(tmp, ".env"), "ready private")
     assert {:ok, "example.txt:1: ready"} = ask(id, "search", %{text: "ready"})
     assert {:ok, "ready\nexit status 0\n"} = ask(id, "run_command", %{command: "cat example.txt"})
+
+    assert {:ok, output} =
+             ask(id, "run_command", %{
+               command: "mkdir -p docs && echo demo > docs/test && ls -l docs"
+             })
+
+    assert output =~ "test"
+    assert File.read!(Path.join(tmp, "docs/test")) == "demo\n"
+    {:ok, [file | _]} = Norn.edits(id)
+    assert :ok = Norn.undo(id, file.id)
+    refute File.exists?(Path.join(tmp, "docs/test"))
     assert {:ok, _} = ask(id, "replace_text", %{path: "example.txt", old: "ready", new: "set"})
     assert {:ok, [modified, created]} = Norn.edits(id)
     assert :ok = Norn.undo(id, modified.id)

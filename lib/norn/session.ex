@@ -403,7 +403,7 @@ defmodule Norn.Session do
         record(s, "approval_requested", %{name: name, request: key, arguments: args})
 
         approval = %{from: from, id: key, name: name, arguments: args, plan: plan}
-        state = Directory.update(%{s | approval: approval})
+        state = Directory.update(pause_idle(%{s | approval: approval}))
 
         notify(s, {:approval, key, name, args})
         {:noreply, state}
@@ -478,7 +478,12 @@ defmodule Norn.Session do
 
     notify(s, {:approval_resolved, a.id, choice})
     GenServer.reply(a.from, action)
-    s |> grant_job(a.name, a.arguments, action) |> Map.put(:approval, nil) |> Directory.update()
+
+    s
+    |> grant_job(a.name, a.arguments, action)
+    |> Map.put(:approval, nil)
+    |> resume_idle()
+    |> Directory.update()
   end
 
   defp grant_job(s, name, args, :allow) when name in ["start_job", "start_container_job"],
@@ -541,6 +546,8 @@ defmodule Norn.Session do
       model_started: false,
       sending: nil,
       actions: [],
+      idle_timer: nil,
+      last_progress: nil,
       start: System.monotonic_time(:millisecond)
     }
 
@@ -560,7 +567,9 @@ defmodule Norn.Session do
       if config.limits.timeout,
         do: Process.send_after(self(), {:deadline, id}, config.limits.timeout)
 
-    state = Directory.update(%{state | run: Map.merge(run, %{task: task, timer: timer})})
+    state =
+      Directory.update(resume_idle(%{state | run: Map.merge(run, %{task: task, timer: timer})}))
+
     notify(state, if(tool, do: {:action_started, tool}, else: {:started, text}))
     state
   end
@@ -593,7 +602,31 @@ defmodule Norn.Session do
       else: throw({:halt_run, :invalid_response})
   end
 
+  # The optional hard cap runs independently. Keep one idle alarm in flight
+  # across streamed tokens and recheck the latest progress when it fires.
+  defp pause_idle(s) do
+    if s.run.idle_timer, do: Process.cancel_timer(s.run.idle_timer)
+    put_in(s.run.idle_timer, nil)
+  end
+
+  defp resume_idle(s) do
+    if ms = s.config.limits.idle_timeout do
+      s |> progress() |> arm_idle(ms)
+    else
+      s
+    end
+  end
+
+  defp arm_idle(s, ms) do
+    put_in(s.run.idle_timer, :erlang.start_timer(ms, self(), :idle))
+  end
+
+  defp progress(s), do: put_in(s.run.last_progress, System.monotonic_time(:millisecond))
+
+  defp publish(s, :agent_activity), do: {:reply, :ok, progress(s)}
+
   defp publish(s, event) do
+    s = progress(s)
     s = update_in(s.run.activity, &Activity.observe(&1, event))
 
     s =
@@ -634,9 +667,21 @@ defmodule Norn.Session do
   end
 
   @impl true
+  def handle_info({:stream, id, {:delta, ""}}, %{run: %{id: id}} = s), do: {:noreply, s}
+
   def handle_info({:stream, id, event}, %{run: %{id: id}} = s) do
     notify(s, event)
-    {:noreply, update_in(s.run.activity, &Activity.observe(&1, event))}
+    {:noreply, progress(update_in(s.run.activity, &Activity.observe(&1, event)))}
+  end
+
+  def handle_info({:timeout, ref, :idle}, %{run: %{idle_timer: ref}} = s)
+      when is_reference(ref) do
+    remaining =
+      s.run.last_progress + s.config.limits.idle_timeout - System.monotonic_time(:millisecond)
+
+    if remaining > 0,
+      do: {:noreply, arm_idle(s, remaining)},
+      else: {:noreply, stop_run(s, :idle_timeout)}
   end
 
   def handle_info({:deadline, id}, %{run: %{id: id}} = s), do: {:noreply, stop_run(s, :timeout)}
@@ -708,6 +753,7 @@ defmodule Norn.Session do
 
   defp finish(s, result, delta) do
     if s.run.timer, do: Process.cancel_timer(s.run.timer)
+    if s.run.idle_timer, do: Process.cancel_timer(s.run.idle_timer)
 
     err =
       case result do

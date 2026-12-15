@@ -18,7 +18,7 @@ defmodule Norn.Options do
       "documents" => true
     }
   }
-  @keys ~w(name provider model context_bytes max_steps max_tokens max_cost timeout)a
+  @keys ~w(name provider model context_bytes max_steps max_tokens max_cost timeout idle_timeout)a
 
   def config(flags) do
     file = Path.join(Norn.Journal.root(), "config.json")

@@ -54,7 +54,7 @@ defmodule Norn.CLITest do
   end
 
   test "redirected input cannot grant a pending command", %{tmp_dir: dir} do
-    query = "call:" <> JSON.encode!(["bash", %{"command" => "printf test > marker"}])
+    query = "call:" <> JSON.encode!(["bash", %{"command" => "sh -c 'printf test > marker'"}])
 
     opts =
       ~w(ask --provider test --model offline --ephemeral --workspace) ++

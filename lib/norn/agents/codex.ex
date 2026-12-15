@@ -153,7 +153,9 @@ defmodule Norn.Agents.Codex do
           turn_id = result["turn"]["id"]
           if !is_binary(turn_id), do: RPC.fail(:invalid_codex_turn)
 
-          watch(c, %{
+          # Once the turn starts the session owns the inactivity timer and
+          # optional hard limit. Its run task also owns and closes the port.
+          watch(%{c | deadline: :session}, %{
             thread: id,
             turn: turn_id,
             answer: nil,
@@ -243,6 +245,19 @@ defmodule Norn.Agents.Codex do
       }
       when is_binary(delta) ->
         state.emit.({:delta, delta})
+        watch(c, state)
+
+      %{
+        "method" => method,
+        "params" => %{"threadId" => ^thread, "turnId" => ^turn, "delta" => delta}
+      }
+      when method in [
+             "item/reasoning/summaryTextDelta",
+             "item/reasoning/textDelta",
+             "item/plan/delta"
+           ] and is_binary(delta) and delta != "" ->
+        # Signal progress only. Never forward or persist private reasoning.
+        state.emit.(:agent_activity)
         watch(c, state)
 
       %{

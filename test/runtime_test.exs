@@ -2,6 +2,32 @@ defmodule Norn.RuntimeTest do
   use ExUnit.Case, async: true
   @moduletag :tmp_dir
 
+  defmodule SlowStream do
+    def chat(_, _, _), do: raise("streaming expected")
+
+    def chat_stream(_, _, _, emit) do
+      for _ <- 1..6 do
+        Process.sleep(60)
+        emit.("x")
+      end
+
+      {:ok, "done"}
+    end
+  end
+
+  test "idle limits follow progress, and explicit deadlines remain absolute" do
+    {:ok, id} = Norn.session(model: SlowStream, stream: true, idle_timeout: 200)
+    assert {:ok, "done"} = Norn.prompt(id, "long turn")
+    :ok = Norn.close(id)
+    {:ok, id} = Norn.session(model: SlowStream, stream: true, idle_timeout: 200, timeout: 220)
+    assert {:error, :timeout} = Norn.prompt(id, "bounded turn")
+    :ok = Norn.close(id)
+    {:ok, id} = Norn.session(model: TestModel, idle_timeout: 80)
+    assert {:error, :idle_timeout} = Norn.prompt(id, "wait")
+    assert {:ok, "next"} = Norn.prompt(id, "next")
+    :ok = Norn.close(id)
+  end
+
   defmodule Probe do
     def chat(messages, _, _) do
       case List.last(messages) do
@@ -25,6 +51,31 @@ defmodule Norn.RuntimeTest do
     {:ok, env} = Norn.environment(root)
     on_exit(fn -> Norn.close_environment(env) end)
     %{store: store, root: root, env: env}
+  end
+
+  test "fresh continuations migrate only the old default turn limit", c do
+    for {old, header, expected} <- [
+          {true, 360_000, nil},
+          {true, 50_000, 50_000},
+          {false, 360_000, 360_000}
+        ] do
+      {:ok, id} = Norn.session(model: TestModel, store: c.store, timeout: header)
+      :ok = Norn.close(id)
+
+      if old do
+        file = Path.join(c.store, id <> ".jsonl")
+        [first | rest] = File.read!(file) |> String.split("\n")
+        record = JSON.decode!(first) |> update_in(["limits"], &Map.delete(&1, "idle_timeout"))
+        File.write!(file, Enum.join([JSON.encode!(record) | rest], "\n"))
+      end
+
+      {:ok, copy} = Norn.continuation(id, store: c.store, model: TestModel)
+      assert %{limits: %{timeout: ^expected, idle_timeout: 360_000}} = Norn.info(copy)
+      :ok = Norn.close(copy)
+      {:ok, ^id} = Norn.recover(id, store: c.store, model: TestModel)
+      assert Norn.info(id).limits.timeout == header
+      :ok = Norn.close(id)
+    end
   end
 
   test "failed turns preserve evidence, including across a fresh session process", c do

@@ -10,7 +10,8 @@ defmodule Norn.Tools.Shell do
     [
       %{
         name: "run_command",
-        description: "Run a shell command in the container workspace. Limit 15s, first 64 KiB.",
+        description:
+          "Run a shell command in the container workspace. Prefer simple inspections and new files separately from scripts requiring approval. Limit 15s, first 64 KiB.",
         fields: %{"command" => "Command for /bin/sh"}
       }
     ]

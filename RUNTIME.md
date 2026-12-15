@@ -340,15 +340,19 @@ The default TUI offers the current directory after model selection. Select Direc
 | New text files, documents and declared skill templates | Proceed for ordinary relative paths with exclusive creation |
 | Exact text replacements and patches | Proceed for small changes with a captured original and undo support. Review deletions, large changes, untracked edits and full replacements of existing work |
 | Hidden files, keys, project instructions and selected startup files | Review writes, even on creation |
-| Literal `pwd`, `ls`, `ls DIR` and `cat FILE` | Answer with workspace operations. File and directory probes require the corresponding read grant |
-| Literal host `command -v PROGRAM` | Look up up to 32 executable names on PATH without launching them |
+| `pwd`, `ls -la`, `cat`, `head`, `tail`, `wc -l`, `sed -n '1,20p'` | Answer with bounded workspace operations under the corresponding read grants |
+| `rg --files`, `find . -type f`, simple `grep -n WORD FILE` or `rg -n WORD FILE` | Require the corresponding glob or search grant |
+| `mkdir -p`, `touch`, `cp`, literal `echo`, `printf` or a quoted `cat` heredoc to a new file | Use the workspace create grant. Existing file destinations go to review |
+| Literal host `command -v PROGRAM` or `which PROGRAM` | Look up up to 32 executable names on PATH without launching them |
 | Other shell requests, named host executables, background job starts and stops, workspace copies and persistent memory changes | Review before proceeding |
 
 The built-in file readers also review likely credentials in Read mode, with `--workspace` alone and in SDK sessions. These checks use file and directory names. They cannot find secrets inside ordinary files. A headless team can read ordinary files and stops with `:approval_required` on a protected read. Rebuild the Podman worker when upgrading to include the search filter.
 
 An automatic text replacement must have a saved original and nonblank old and new text. The combined old and new text is limited to 8 KiB per request. If the matches cover more than half the trimmed original, Norn asks first, unless the file still matches its creation record from this session. The same conflict check and undo history apply to automatic changes.
 
-Inspection probes use a limited syntax with plain relative paths. Their results follow Norn’s workspace limits. Quotes, substitutions, pipelines, redirects, multi-line scripts and unknown commands go to review. A failed probe returns an error. It never falls back to a shell. The checks are deterministic and make no additional model call. They cannot determine what arbitrary code will do. Use trusted workspaces and keep secrets outside them.
+For example, `mkdir -p notes && echo 'first draft' > notes/todo.md` can proceed automatically. If the request also runs `rm`, Norn asks about the entire command before creating the directory. A request can combine up to 32 simple commands with newlines, `;`, `&&` and `||`. File paths can be quoted, absolute within the workspace, or use `$PWD/` and host `$HOME/` prefixes. A selected skill can also expose declared files through its installation links. Other outside paths, substitutions, pipelines and unknown commands go to review.
+
+Auto translates these requests into Norn operations without launching a shell. Results follow workspace limits and use simplified output such as type, mode, bytes and name for `ls -l`. An error never triggers an automatic fallback to Bash. Completed steps can remain after a later error. Tracked file creations appear in `/changes`. Undo leaves directories in place. Use trusted workspaces and keep secrets outside them.
 
 Choose **Y** for Yes once, **N** for No, or **A** for Always allow, then press **Enter**. The default is No. The line clients also accept `yes`, `no` and `always`. Use PgUp and PgDn to inspect long requests in the TUI. Esc cancels the active turn. A pasted answer cannot approve a TUI request.
 
@@ -434,7 +438,9 @@ The built-in profiles are `developer`, `writer` and `analyst`. Custom profile va
 
 `--context-bytes` defaults to 196608. It measures the encoded JSON of Norn's portable messages, including attached text. Image data, provider-specific replay blocks and tool schemas are separate. Provider token counts can differ. Norn keeps instructions, the active request, corrections and tool call IDs together. Large tool results share the remaining space and carry a clipping notice. When needed Norn omits older turns as units and includes brief dialogue excerpts if they fit. The original history stays intact. If the required text alone is too large, remove attachments or use a shorter prompt.
 
-`--max-tokens` and `--max-cost` check reported cumulative tokens and USD cost before each subsequent model call. A single call can cross the limit. If a required measurement is missing, Norn blocks the next call. Each session has its own counters. Codex manages its internal loop and reports usage at turn boundaries. `--max-steps` limits Norn-managed loops, defaulting to 12. `--timeout` caps a turn in milliseconds, defaulting to 360000. Provider timeouts may be shorter. Interrupting local work cannot guarantee an upstream service stopped billing.
+`--max-tokens` and `--max-cost` check reported cumulative tokens and USD cost before each subsequent model call. A single call can cross the limit. If a required measurement is missing, Norn blocks the next call. Each session has its own counters. Codex manages its internal loop and reports usage at turn boundaries. `--max-steps` limits Norn-managed loops, defaulting to 12.
+
+`--idle-timeout MS` defaults to 360000 milliseconds without progress. Streaming text, agent progress and tool events renew this limit. It pauses during approval and restarts when you answer. Use `--timeout MS` for an optional hard limit that includes review time. The SDK options are `:idle_timeout` and `:timeout`. A fresh continuation treats the old 360000 ms default as an idle limit. In-place recovery preserves old hard limits. Provider setup and individual tools have separate limits. Interrupting local work cannot guarantee an upstream service stopped billing.
 
 ## Delegate and coordinate
 

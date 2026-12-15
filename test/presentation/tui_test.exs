@@ -298,7 +298,7 @@ defmodule Norn.TUITest do
     s = keys(s, "/auto on\r")
     assert Norn.info(s.id).auto
 
-    {:ok, _} = Norn.invoke(s.id, "bash", %{"command" => "printf 'one'\nprintf 'two'"})
+    {:ok, _} = Norn.invoke(s.id, "bash", %{"command" => "set -e\nprintf 'one'\nprintf 'two'"})
     s = until_event(s, & &1.approval)
     assert render(s) =~ "  printf 'one'\n    printf 'two'"
     assert render(s) =~ "This exact command for this session"

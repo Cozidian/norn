@@ -259,7 +259,11 @@ try:
     expect("Auto · review risky actions")
     cli("tool", sid, "bash", json.dumps({"command": "pwd"}))
     expect("exit status 0")
-    cli("tool", sid, "bash", json.dumps({"command": "printf 'one'\nprintf 'two'"}))
+    cli("tool", sid, "bash", json.dumps({"command": "mkdir -p drafts && echo review > drafts/note.md && cat drafts/note.md"}))
+    expect("exit status 0")
+    with open(os.path.join(sys.argv[1], "drafts/note.md"), encoding="utf-8") as note:
+        assert note.read() == "review\n"
+    cli("tool", sid, "bash", json.dumps({"command": "set -e\nprintf 'one'\nprintf 'two'"}))
     expect("HOST Bash")
     expect("printf 'one'")
     expect("printf 'two'")
@@ -269,7 +273,7 @@ try:
     send("\r")
     expect("onetwo")
     assert json.loads(cli("session", "info", sid))["remembered"] == {"bash": 1}
-    cli("tool", sid, "bash", json.dumps({"command": "printf 'different'"}))
+    cli("tool", sid, "bash", json.dumps({"command": "set -e\nprintf 'different'"}))
     expect("Approval required")
     send("n\r")
     expect("bash · deny")
@@ -283,7 +287,7 @@ try:
     assert json.loads(cli("session", "info", sid))["history"] == []
 
     # The line client can answer the same pending request in one terminal.
-    cli("tool", sid, "bash", json.dumps({"command": "printf line-client"}))
+    cli("tool", sid, "bash", json.dumps({"command": "sh -c 'printf line-client'"}))
     pending = b""
     proc = subprocess.Popen(["./norn", "session", "attach", sid],
                             stdin=slave, stdout=slave, stderr=slave)

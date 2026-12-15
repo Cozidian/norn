@@ -71,6 +71,7 @@ defmodule Norn.Access do
       system: Enum.find_value(history, fn m -> if m.role == :system, do: m.content end),
       max_steps: config.max_steps,
       timeout: config.limits.timeout,
+      idle_timeout: config.limits.idle_timeout,
       context_bytes: config.limits.context,
       max_tokens: config.limits.tokens,
       max_cost: config.limits.cost

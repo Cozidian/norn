@@ -286,7 +286,7 @@ defmodule Norn.ServiceTest do
       })
     end
 
-    {:ok, first} = call.("printf checked")
+    {:ok, first} = call.("sh -c 'printf checked'")
     assert_receive {:norn, ^id, ^first, {:approval, key, "bash", _}}, 2000
     assert :ok = Norn.Client.command(endpoint, id, "always", %{"request" => key})
     assert_receive {:norn, ^id, ^first, :settings_changed}, 2000
@@ -295,7 +295,7 @@ defmodule Norn.ServiceTest do
     assert :ok = Norn.Client.unsubscribe(observer)
 
     assert {:ok, %{remembered: %{"bash" => 1}}, next} = Norn.Client.subscribe(endpoint, id)
-    {:ok, second} = call.("printf checked")
+    {:ok, second} = call.("sh -c 'printf checked'")
     assert_receive {:norn, ^id, ^second, {:finished, {:ok, _}}}, 2000
     refute_received {:norn, ^id, ^second, {:approval, _, _, _}}
     assert :ok = Norn.Client.command(endpoint, id, "approvals", %{"mode" => "reset"})
@@ -304,7 +304,7 @@ defmodule Norn.ServiceTest do
     assert {:error, "invalid_request"} =
              Norn.Client.command(endpoint, id, "approvals", %{"mode" => "all"})
 
-    {:ok, third} = call.("printf checked")
+    {:ok, third} = call.("sh -c 'printf checked'")
     assert_receive {:norn, ^id, ^third, {:approval, fresh, "bash", _}}, 1000
 
     assert {:error, "stale_request"} =

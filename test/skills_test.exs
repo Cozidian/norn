@@ -152,6 +152,21 @@ defmodule Norn.SkillsTest do
              TestModel.ask(id, "replace_text", %{path: "index.html", old: "Ready", new: "Play"})
 
     assert File.read!(Path.join(c.root, "index.html")) == "<main>Play</main>"
+    template = Path.join(skill, "template.html")
+    linked = Path.join(c.tmp_dir, "alias")
+    File.ln_s!(skill, linked)
+
+    assert {:ok, "<main>Ready</main>\nexit status 0"} =
+             TestModel.ask(id, "bash", %{command: "cat '#{linked}/template.html'"})
+
+    assert {:ok, manual} = TestModel.ask(id, "bash", %{command: "cat '#{linked}/SKILL.md'"})
+    assert manual =~ "game-maker"
+
+    assert {:ok, "<main>Ready</main>\nexit status 0"} =
+             TestModel.ask(id, "bash", %{command: "cat '#{template}'"})
+
+    assert {:ok, _} = TestModel.ask(id, "bash", %{command: "cp '#{template}' draft.html"})
+    assert File.read!(Path.join(c.root, "draft.html")) == "<main>Ready</main>"
     refute_received {:norn, ^id, _, {:approval, _, _, _}}
 
     task =

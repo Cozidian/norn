@@ -28,10 +28,9 @@ defmodule Norn.Approval do
     end
   end
 
-  defp routine?(_, _, _, {:probe, {:file, "read_file", path}}),
-    do: not Workspace.credential_path?(path)
-
-  defp routine?(_, _, _, {:probe, _}), do: true
+  # Only the bound workspace operations run on this path. The original
+  # command is never passed to an interpreter after automatic approval.
+  defp routine?(_, name, _, {:probe, _}) when name in ["bash", "run_command"], do: true
 
   defp routine?(%{config: config}, "create_file", %{"path" => path}, _) do
     match?({Tools.Write, _}, config.catalog["create_file"]) and ordinary?(path)
@@ -76,7 +75,8 @@ defmodule Norn.Approval do
   # belongs to the workspace and also applies after a human says yes.
   @protected ~w(agents.md claude.md gemini.md skill.md makefile dockerfile containerfile
                 package.json mix.exs mise.toml)
-  defp ordinary?(path) do
+  @doc false
+  def ordinary?(path) do
     parts = Path.split(path)
 
     path != "" and Path.type(path) == :relative and not Workspace.credential_path?(path) and

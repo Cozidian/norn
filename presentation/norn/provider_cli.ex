@@ -198,7 +198,11 @@ defmodule Norn.ProviderCLI do
         do: "Provider manages steps",
         else: "#{limits.steps} steps"
 
-    deadline = if limits.timeout, do: "#{limits.timeout} ms per turn", else: "no turn deadline"
+    hard = if limits.timeout, do: "#{limits.timeout} ms per turn", else: "no turn deadline"
+
+    deadline =
+      if limits[:idle_timeout], do: "#{limits.idle_timeout} ms idle · #{hard}", else: hard
+
     tokens = budget(usage, :total_tokens, limits.tokens)
     cost = budget(usage, :cost_usd, limits.cost)
 
@@ -380,6 +384,13 @@ defmodule Norn.ProviderCLI do
 
   def error(:timeout), do: "Timed out. Check completed actions before retrying."
 
+  def error(:codex_timeout),
+    do: "Codex took too long to respond during setup. Check your sign-in and connection."
+
+  def error(:idle_timeout),
+    do:
+      "No progress before the idle timeout. Check /changes and ask to continue from the current files."
+
   for {field, label} <- [tokens: "token", cost: "cost"] do
     def error({:budget_exhausted, unquote(field)}),
       do: unquote("Session #{label} budget reached. Check /context.")
@@ -419,7 +430,7 @@ defmodule Norn.ProviderCLI do
   # Known wire errors share the same advice as the embedded runtime.
   for code <- ~w(parent_read_only busy stale_run idle unknown_item queue_full queue_too_large
                  steering_in_flight steer_text_only superseded_by_steering stale_request
-                 workspace_required invalid_attachments context_limit step_limit timeout codex_login_required
+                 workspace_required invalid_attachments context_limit step_limit timeout idle_timeout codex_timeout codex_login_required
                  job_limit jobs_running job_finished unknown_job unknown_edit job_unavailable tool_only message_too_large
                  invalid_session_name ephemeral_history denied preview_unavailable no_change
                  text_not_found ambiguous_match unknown_skill unknown_tool empty_transcript invalid_turn

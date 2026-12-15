@@ -127,8 +127,8 @@ defmodule Norn.Agents.CodexRPC do
   def write(%{port: port}, data), do: Port.command(port, [JSON.encode!(data), "\n"])
 
   def read(%{port: port, deadline: deadline}, steering? \\ false) do
-    remaining = deadline - now()
-    if remaining <= 0, do: fail(:codex_timeout)
+    remaining = if deadline == :session, do: :infinity, else: deadline - now()
+    if is_integer(remaining) and remaining <= 0, do: fail(:codex_timeout)
 
     receive do
       :norn_steer when steering? ->

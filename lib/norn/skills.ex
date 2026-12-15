@@ -300,6 +300,19 @@ defmodule Norn.Skills do
         do: path
   end
 
+  # A user can install several aliases for the same package. Match the
+  # pinned target and a declared relative path, then read from that target.
+  def declared_path(skill, path) do
+    if Path.type(path) == :absolute and ".." not in Path.split(path) do
+      Enum.find(skill.refs ++ skill.assets, fn relative ->
+        suffix = "/" <> relative
+
+        String.ends_with?(path, suffix) and
+          target(String.replace_suffix(path, suffix, ""), :user, 8) == {:ok, skill.root}
+      end)
+    end
+  end
+
   def resource(skill, path) do
     with true <- path in skill.refs or path in Map.get(skill, :assets, []),
          {:ok, root} <- target(skill.root, :project, 1),

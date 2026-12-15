@@ -67,6 +67,30 @@ defmodule Norn.CodexTest do
     assert %{selection: %{kind: :agent}, usage: %{totals: %{total_tokens: 30}}} = Norn.info(id)
   end
 
+  test "a review can outlive the Codex connection setup deadline", %{tmp_dir: dir} do
+    File.write!(Path.join(dir, "a.md"), "Norn")
+    {:ok, env} = Norn.environment(dir)
+    on_exit(fn -> Norn.close_environment(env) end)
+    options = Keyword.put(opts(dir), :timeout, 2_000)
+
+    {:ok, id} =
+      Norn.session(
+        model: {Codex, options},
+        environment: env,
+        tools: [Norn.Tools.Read],
+        idle_timeout: 2_000,
+        policy: %{"read_file" => :ask}
+      )
+
+    on_exit(fn -> Norn.close(id) end)
+    Norn.attach(id)
+    {:ok, run} = Norn.submit(id, "read a.md")
+    assert_receive {:norn, ^id, ^run, {:approval, key, "read_file", _}}, 2500
+    refute_receive {:norn, ^id, ^run, {:finished, _}}, 2100
+    assert :ok = Norn.decide(id, key, :allow)
+    assert_receive {:norn, ^id, ^run, {:finished, {:ok, "Norn"}}}, 2000
+  end
+
   test "refuses API billing fallback and mismatched sandbox", %{tmp_dir: dir} do
     for {mode, error} <- [{"api", :codex_login_required}, {"unsafe", :codex_sandbox_mismatch}] do
       {:ok, id} = Norn.session(model: {Codex, opts(dir, mode)})

@@ -18,7 +18,8 @@ defmodule Norn do
   Start a supervised conversation. Provide a model module or {module, options}.
   Options include :environment, :tools, :system, :policy, :name, :stream,
   :store (a private directory), :context_bytes, :max_tokens, :max_cost,
-  :timeout (milliseconds), :image (data URL) and :max_steps (default 12).
+  :idle_timeout (ms without progress, default 360000), :timeout (optional
+  hard turn limit in ms), :image (data URL) and :max_steps (default 12).
   Auto reviews the risk of each granted tool call by default. Set
   :auto to false to request confirmation for every tool.
   Pass :owner to close a session when that process exits. By default,
@@ -40,6 +41,7 @@ defmodule Norn do
     :max_tokens,
     :max_cost,
     :timeout,
+    :idle_timeout,
     :image,
     :stream,
     :managed_environment,
@@ -86,6 +88,12 @@ defmodule Norn do
       h = state.header
       limits = h["limits"] || %{}
 
+      # Old journals recorded the six-minute default as a wall clock
+      # deadline. A fresh continuation follows the new default. In-place
+      # recovery keeps the original contract, as do explicit new limits.
+      old_default? =
+        copy? and limits["timeout"] == 360_000 and not Map.has_key?(limits, "idle_timeout")
+
       defaults = [
         stream: h["stream"],
         provider: h["provider"],
@@ -95,7 +103,8 @@ defmodule Norn do
         max_tokens: limits["tokens"],
         max_cost: limits["cost"],
         context_bytes: limits["context"],
-        timeout: limits["timeout"],
+        timeout: if(old_default?, do: nil, else: limits["timeout"]),
+        idle_timeout: Map.get(limits, "idle_timeout", 360_000),
         max_steps: limits["steps"] || 12
       ]
 
@@ -212,7 +221,8 @@ defmodule Norn do
       context: Keyword.get(opts, :context_bytes, 196_608),
       tokens: opts[:max_tokens],
       cost: opts[:max_cost],
-      timeout: Keyword.get(opts, :timeout, 360_000),
+      timeout: opts[:timeout],
+      idle_timeout: Keyword.get(opts, :idle_timeout, 360_000),
       steps: steps
     }
 
@@ -306,8 +316,11 @@ defmodule Norn do
         :millisecond
       )
 
-    Enum.all?([l.tokens, l.context, l.timeout], &(is_nil(&1) or (is_integer(&1) and &1 > 0))) and
-      (is_nil(l.timeout) or l.timeout < max_ms) and
+    Enum.all?([l.tokens, l.context], &(is_nil(&1) or (is_integer(&1) and &1 > 0))) and
+      Enum.all?(
+        [l.timeout, l.idle_timeout],
+        &(is_nil(&1) or (is_integer(&1) and &1 > 0 and &1 < max_ms))
+      ) and
       (is_nil(l.cost) or (is_number(l.cost) and l.cost > 0))
   end
 

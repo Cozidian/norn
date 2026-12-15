@@ -53,6 +53,34 @@ defmodule Norn.Workspace do
 
   def execute(root, "read_file", %{"path" => path}), do: read(root, path)
 
+  def execute(root, "mkdir", %{"path" => path, "parents" => parents}) do
+    with {:ok, dir} <- resolve(root, path),
+         :ok <- if(parents, do: File.mkdir_p(dir), else: File.mkdir(dir)) do
+      {:ok, ""}
+    end
+  end
+
+  def execute(root, "ls", %{"path" => path, "flags" => flags}) do
+    with {:ok, file} <- resolve(root, path), {:ok, stat} <- File.lstat(file) do
+      if stat.type == :directory and not String.contains?(flags, "d") do
+        with {:ok, names} <- File.ls(file) do
+          all = String.contains?(flags, ["a", "A"])
+
+          output =
+            names
+            |> Enum.filter(&(String.valid?(&1) and (all or not String.starts_with?(&1, "."))))
+            |> Enum.sort()
+            |> Enum.take(500)
+            |> Enum.map_join(&listing(file, &1, flags))
+
+          {:ok, output}
+        end
+      else
+        {:ok, listing(root, path, flags)}
+      end
+    end
+  end
+
   def execute(root, "create_file", %{"path" => path, "content" => content})
       when is_binary(content) do
     with {:ok, file} <- resolve(root, path),
@@ -132,6 +160,16 @@ defmodule Norn.Workspace do
   end
 
   def execute(_, _, _), do: {:error, :invalid_operation}
+
+  defp listing(dir, name, flags) do
+    with true <- String.contains?(flags, "l"),
+         {:ok, stat} <- File.lstat(Path.join(dir, name)) do
+      mode = Integer.to_string(Bitwise.band(stat.mode, 0o777), 8)
+      "#{stat.type} #{mode} #{stat.size} #{name}\n"
+    else
+      _ -> name <> "\n"
+    end
+  end
 
   # Advance a set of pattern positions. A recursive wildcard can skip a
   # component or consume it, without following links or expanding a host glob.

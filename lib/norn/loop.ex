@@ -195,12 +195,13 @@ defmodule Norn.Loop do
     result =
       with :ok <- Norn.Tool.validate(config.catalog, name, args),
            plan =
-             Norn.Tools.Probe.plan(config, name, args) || Norn.Edits.prepare(config, name, args),
+             Norn.Tools.ShellPlan.plan(config, name, args) ||
+               Norn.Edits.prepare(config, name, args),
            :allow <- emit.({:authorize, name, args, plan}) do
         emit.({:tool_started, name, args})
 
         case plan do
-          {:probe, operation} -> Norn.Tools.Probe.execute(config.environment, operation)
+          {:probe, operations} -> Norn.Tools.Probe.execute(config, operations)
           _ -> Norn.Edits.execute(plan, config, name, args)
         end
         |> tool_result()

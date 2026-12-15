@@ -310,7 +310,7 @@ defmodule Norn.Client do
 
     %{
       context: Norn.Context.decode(data["context"]),
-      limits: fields(data["limits"], ~w(context steps timeout cost tokens)a),
+      limits: fields(data["limits"], ~w(context steps timeout idle_timeout cost tokens)a),
       selection: fields(data["selection"], [:provider, :model, :kind]),
       usage: %{
         reports: usage["reports"],

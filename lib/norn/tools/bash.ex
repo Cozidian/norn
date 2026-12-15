@@ -7,7 +7,7 @@ defmodule Norn.Tools.Bash do
       %{
         name: "bash",
         description:
-          "Propose Bash on the host in the workspace. Prefer workspace tools for reads. Send pwd, ls, cat FILE or command -v PROGRAM separately for shell-free inspection. Other commands require review. Timeout 15s, output 64 KiB.",
+          "Bash in the host workspace. Prefer workspace and skill tools. Auto supports literal workspace inspections, mkdir, touch, cp, and echo, printf or quoted heredocs to new files. Keep host scripts and external paths separate for review. Timeout 15s, output 64 KiB.",
         fields: %{"command" => "Exact Bash command for review"}
       }
     ]

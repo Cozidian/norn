@@ -117,7 +117,7 @@ defmodule Norn.ApprovalTest do
     assert {:error, :denied} = review(id, "bash", %{"command" => "cat .env"}, :deny)
   end
 
-  test "only literal inspections run without shell approval", c do
+  test "literal inspections and safe sequences run without shell approval", c do
     id = session(c.opts)
     File.write!(Path.join(c.root, "note"), "draft")
     assert {:ok, pwd} = automatic(id, "bash", %{"command" => "pwd"})
@@ -131,9 +131,13 @@ defmodule Norn.ApprovalTest do
     File.ln_s!("note", Path.join(c.root, "alias"))
     assert {:error, :symlink} = automatic(id, "bash", %{"command" => "cat alias"})
 
+    for command <- ["pwd\nls", "pwd; ls", "pwd && ls -la"] do
+      assert {:ok, text} = automatic(id, "bash", %{"command" => command})
+      assert text =~ c.root
+      assert text =~ "note"
+    end
+
     for command <- [
-          "pwd\nls",
-          "pwd; ls",
           "ls > out",
           "cat ../note",
           "cat /etc/hosts",
@@ -149,13 +153,136 @@ defmodule Norn.ApprovalTest do
     refute File.exists?(Path.join(c.root, "out"))
   end
 
+  test "Auto creates new files without a shell, keeps undo and honors command ordering", c do
+    id = session(c.opts)
+    auto = fn command -> automatic(id, "bash", %{"command" => command}) end
+    assert {:ok, _} = auto.("mkdir -p notes && touch 'notes/first draft.txt'")
+    assert {:ok, _} = auto.("echo 'one two' > notes/words.txt && cp notes/words.txt copy")
+    assert {:ok, _} = auto.("printf '%s\\n' alpha beta > lines")
+
+    assert {:ok, "alpha\nbeta\n2 lines\n\nexit status 0"} =
+             auto.("head -1 lines; tail -n 1 lines; wc -l lines")
+
+    assert {:ok, "beta\n\nexit status 0"} = auto.("sed -n '2,3p' lines")
+    assert {:ok, _} = auto.("cat > index.html <<'HTML'\n<main>$(touch marker)</main>\nHTML")
+    assert {:ok, _} = auto.("cat <<'EOF' > helper\nfirst\nsecond\nEOF")
+    assert {:ok, _} = auto.("true || touch wrong")
+    assert {:error, :enoent} = auto.("cat missing && touch wrong")
+    assert {:ok, _} = auto.("touch " <> Path.join(c.root, "absolute"))
+    assert {:ok, "one two\n\nexit status 0"} = auto.("cat \"$PWD/notes/words.txt\"")
+    assert {:ok, "one two\n\nexit status 0"} = auto.("cat $PWD/copy")
+    assert File.read!(Path.join(c.root, "index.html")) == "<main>$(touch marker)</main>\n"
+    assert File.read!(Path.join(c.root, "helper")) == "first\nsecond\n"
+    assert File.read!(Path.join(c.root, "copy")) == "one two\n"
+    assert File.read!(Path.join(c.root, "notes/first draft.txt")) == ""
+    refute File.exists?(Path.join(c.root, "marker"))
+    refute File.exists?(Path.join(c.root, "wrong"))
+    assert {:ok, edits} = Norn.edits(id)
+    assert length(edits) == 7
+    for edit <- edits, do: assert(:ok = Norn.undo(id, edit.id))
+    assert File.ls!(c.root) == ["notes"]
+    assert File.ls!(Path.join(c.root, "notes")) == []
+  end
+
+  test "multi-file commands and searches respect workspace grants", c do
+    id = session(c.opts)
+
+    assert {:ok, _} =
+             automatic(id, "bash", %{"command" => "touch a b; printf \"%s\\n\" hello test > file"})
+
+    assert {:ok, "2:test\n\nexit status 0"} =
+             automatic(id, "bash", %{"command" => "rg -n test file"})
+
+    assert {:ok, "hello\ntest\n\nexit status 0"} =
+             automatic(id, "bash", %{"command" => "cat a b file"})
+
+    assert {:ok, files} = automatic(id, "bash", %{"command" => "find . -type f"})
+    assert files =~ "./file"
+    assert {:ok, files} = automatic(id, "bash", %{"command" => "rg --files"})
+    assert files =~ "file"
+    protected = session(Keyword.put(c.opts, :policy, %{"search" => :ask}))
+
+    assert {:error, :denied} =
+             review(protected, "bash", %{"command" => "grep -n test file"}, :deny)
+  end
+
+  test "an automatic redirect never replaces a file created after planning", c do
+    {:ok, catalog} = Norn.Tool.catalog([Norn.Tools.Bash, Norn.Tools.Read, Norn.Tools.Write])
+
+    config = %{
+      environment: c.opts[:environment],
+      mode: "agent",
+      policy: %{},
+      auto: true,
+      catalog: catalog,
+      edit_owner: {self(), make_ref(), "test"}
+    }
+
+    args = %{"command" => "echo automatic > new.txt"}
+    assert {:probe, ops} = Norn.Tools.ShellPlan.plan(config, "bash", args)
+    file = Path.join(c.root, "new.txt")
+    File.write!(file, "concurrent work")
+    assert {:error, :eexist} = Norn.Tools.Probe.execute(config, ops)
+    assert File.read!(file) == "concurrent work"
+    refute_received {:edited, _, _}
+  end
+
+  test "review the entire request before touching files when any step needs approval", c do
+    id = session(c.opts)
+    File.write!(Path.join(c.root, "original"), "keep")
+    File.ln_s!(c.tmp_dir, Path.join(c.root, "link"))
+
+    for cmd <- [
+          "touch first && rm original",
+          "touch first .env",
+          "cat original .env",
+          "touch first; rm -f /etc/norn-test-marker",
+          "touch first\nchmod +x original",
+          "touch first && curl example.invalid",
+          "mkdir -p x; touch ../outside",
+          "echo ok > \"$PWD/../outside\"",
+          "echo ok > \"$HOME/.config/norn-test\"",
+          "echo \"$PRIVATE\" > file",
+          "echo ok > original",
+          "echo ok >> original",
+          "echo ok > .env",
+          "touch link/escaped",
+          "echo ok > .git/config",
+          "touch makefile",
+          "touch /tmp/norn-outside",
+          "echo $(touch first) > file",
+          "echo hi > file | sh",
+          "cat <<'EOF' > file\ntext\nEOF\ntouch first",
+          "echo ok > file; cat .env",
+          "touch first || bash -c 'exit 0'",
+          "cp ../src first",
+          "echo ok > file 2>&1"
+        ] do
+      assert {:error, :denied} = review(id, "bash", %{"command" => cmd}, :deny)
+    end
+
+    assert Enum.sort(File.ls!(c.root)) == ["link", "original"]
+    assert File.read!(Path.join(c.root, "original")) == "keep"
+    refute File.exists?(Path.join(c.tmp_dir, "escaped"))
+
+    for policy <- [%{"create_file" => :ask}, %{"create_file" => :deny}] do
+      guarded = session(Keyword.put(c.opts, :policy, policy))
+      assert {:error, :denied} = review(guarded, "bash", %{"command" => "touch first"}, :deny)
+    end
+
+    refute File.exists?(Path.join(c.root, "first"))
+  end
+
   test "Always remembers the exact command only in the original live session", c do
     id = session(c.opts)
-    args = %{"command" => "printf hello"}
+    args = %{"command" => "sh -c 'printf hello'"}
     assert {:ok, "hello\nexit status 0"} = review(id, "bash", args, :always)
     assert Norn.info(id).remembered == %{"bash" => 1}
     assert {:ok, "hello\nexit status 0"} = TestModel.ask(id, "bash", args)
-    assert {:error, :denied} = review(id, "bash", %{"command" => "printf different"}, :deny)
+
+    assert {:error, :denied} =
+             review(id, "bash", %{"command" => "sh -c 'printf different'"}, :deny)
+
     assert {:error, :denied} = review(id, "start_job", args, :deny)
 
     {:ok, branch} = Norn.branch(id)

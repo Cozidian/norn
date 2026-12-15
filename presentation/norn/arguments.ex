@@ -34,6 +34,7 @@ defmodule Norn.Arguments do
           max_cost: :float,
           max_steps: :integer,
           timeout: :integer,
+          idle_timeout: :integer,
           image: :string,
           stream: :boolean,
           plain: :boolean,

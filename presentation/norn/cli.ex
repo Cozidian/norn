@@ -36,7 +36,8 @@ defmodule Norn.CLI do
            --instructions --delegate --policy JSON --documents
            --auto (default, review risky actions) | --no-auto or --approve (ask every time)
            --max-tokens N --max-cost USD --max-steps N --context-bytes N
-           --timeout MS --ephemeral --resume CHECKPOINT
+           --idle-timeout MS (without progress) --timeout MS (hard limit)
+           --ephemeral --resume CHECKPOINT
   """
   def main(args) do
     Application.ensure_all_started(:norn)
