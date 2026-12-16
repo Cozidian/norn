@@ -59,12 +59,17 @@ defmodule Norn.TUI.Conversation do
     {log, history}
   end
 
-  def page_up(%{menu: nil, older: before} = s)
-      when is_integer(before) and s.scroll + 6 >= length(s.log) do
-    earlier(%{s | scroll: s.scroll + 6})
-  end
+  def scroll(s, size, delta) do
+    target = max(0, s.scroll + delta)
+    offset = Norn.TUI.View.transcript_offset(s, size, target)
 
-  def page_up(s), do: %{s | scroll: s.scroll + 6}
+    if delta > 0 and offset < target and is_integer(s.older) do
+      loaded = earlier(s)
+      %{loaded | scroll: Norn.TUI.View.transcript_offset(loaded, size, target)}
+    else
+      %{s | scroll: offset}
+    end
+  end
 
   def earlier(%{older: nil} = s), do: %{s | notice: "At the start of this conversation."}
 
@@ -88,6 +93,54 @@ defmodule Norn.TUI.Conversation do
 
   def observe(s, event), do: %{s | activity: Activity.observe(s.activity, event)}
 
+  @reads ~w(list_files glob search read_lines read_file read_skill_resource read_document)
+  @shell ~w(bash run_command run_host_command)
+  @edits ~w(create_file replace_text apply_patch copy_skill_asset create_document)
+
+  def started(s, name, args) do
+    detail =
+      case {name, args} do
+        {"glob", %{"pattern" => pattern}} -> "glob  " <> inspect(pattern)
+        {"search", %{"text" => query}} -> "search  " <> inspect(query)
+        _ -> Norn.Feedback.started(name, args)
+      end
+
+    kind = if s.action == nil, do: {:tool, name}, else: :event
+    %{s | log: [{kind, detail} | s.log]}
+  end
+
+  # Only coalesce a finished call with its own adjacent start. A failure,
+  # intervening message, approval or direct user command stays in context.
+  def read(%{log: [{{:tool, name}, text} | rest]} = s, name) when name in @reads,
+    do: group(%{s | log: rest}, 1, 0, [{:event, text}])
+
+  def read(s, _), do: s
+
+  def changed(s, name, result) do
+    label = "✓ " <> Norn.Feedback.clip(result)
+
+    case s.log do
+      [{{:tool, ^name}, detail} | rest] when name in @edits ->
+        %{s | log: [{{:change, label}, detail} | rest]}
+
+      _ ->
+        %{s | log: [{:event, label} | s.log]}
+    end
+  end
+
+  defp group(s, reads, commands, entries) do
+    {item, tail} =
+      case s.log do
+        [{{:group, r, c}, previous} | rest] ->
+          {{{:group, reads + r, commands + c}, entries ++ previous}, rest}
+
+        _ ->
+          {{{:group, reads, commands}, entries}, s.log}
+      end
+
+    %{s | log: [item | tail]}
+  end
+
   def output(s, {:error, reason}) do
     text = if is_binary(reason), do: reason, else: ProviderCLI.error(reason)
     %{s | log: [{:error, Norn.Feedback.clip(text)} | s.log]}
@@ -103,41 +156,78 @@ defmodule Norn.TUI.Conversation do
     text = String.trim_trailing(body, "\n")
     lines = length(:binary.matches(text, "\n")) + 1
 
-    cond do
-      text == "" and status == "" ->
-        s
-
-      lines <= 4 and byte_size(text) <= 320 ->
-        %{s | log: [{:event, with_status(text, status)} | s.log]}
-
-      true ->
+    {entry, s} =
+      if lines <= 4 and byte_size(text) <= 320 do
+        {{{:result, status}, text}, s}
+      else
         # Retain only the last twelve large results in this view.
         ref = make_ref()
         count = if lines == 1, do: "#{byte_size(text)} bytes", else: "#{lines} lines"
-
         entry = {{:output, ref}, with_status("Output · " <> count, status)}
-        %{s | outputs: [{ref, text} | Enum.take(s.outputs, 11)], log: [entry | s.log]}
+        {entry, %{s | outputs: [{ref, text} | Enum.take(s.outputs, 11)]}}
+      end
+
+    case s.log do
+      [{{:tool, name}, command} | rest] when name in @shell and status == "exit status 0" ->
+        group(%{s | log: rest}, 0, 1, [entry, {:event, command}])
+
+      _ when status == "" and text == "" ->
+        s
+
+      _ ->
+        %{s | log: [entry | s.log]}
     end
   end
 
-  defp with_status("", status), do: status
-  defp with_status(text, ""), do: text
-  defp with_status(text, status), do: text <> " · " <> status
+  def with_status("", status), do: status
+  def with_status(text, ""), do: text
+  def with_status(text, status), do: text <> " · " <> status
+
+  # Newest first, like the transcript. Only visit details when requested.
+  def display({{:group, _, _}, entries}, %{expanded_output: true} = s),
+    do: Stream.flat_map(entries, &display(&1, s))
+
+  def display({{:group, 1, 0}, entries}, _), do: entries
+
+  def display({{:group, reads, commands}, _}, _) do
+    counts = [count(reads, "lookup"), count(commands, "command")] |> Enum.reject(&is_nil/1)
+    [{:summary, "› " <> Enum.join(counts, " · ")}]
+  end
+
+  def display({{:change, label}, detail}, s) do
+    if s.expanded_output,
+      do: [{:event, label}, {:diff, detail}],
+      else: [{:event, label}]
+  end
+
+  def display({{:tool, name}, text}, s) when name in @edits do
+    if s.expanded_output,
+      do: [{:diff, text}],
+      else: [{:event, hd(String.split(text, "\n", parts: 2))}]
+  end
+
+  def display({{:tool, _}, text}, _), do: [{:event, text}]
+
+  def display({{:result, status}, text}, _), do: [{:result, {text, status}}]
 
   def display({{:output, ref}, summary}, s) do
     case List.keyfind(s.outputs, ref, 0) do
       nil ->
-        {:event, summary}
+        [{:event, summary <> " · preview expired"}]
 
       {_, text} when s.expanded_output ->
-        {:event, text <> "\n" <> summary <> " · Ctrl+O collapse"}
+        [{:result, {text, summary <> " · Ctrl+O collapse"}}]
 
       _ ->
-        {:event, summary <> " · Ctrl+O expand"}
+        [{:event, summary <> " · Ctrl+O expand"}]
     end
   end
 
-  def display(entry, _), do: entry
+  def display(entry, _), do: [entry]
+
+  defp count(0, _), do: nil
+  defp count(1, noun), do: "1 " <> noun
+  defp count(n, noun), do: "#{n} #{noun}s"
 
   def status(s) do
     a = s.activity

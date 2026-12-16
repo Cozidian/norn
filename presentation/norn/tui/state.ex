@@ -404,22 +404,33 @@ defmodule Norn.TUI.State do
     end
   end
 
+  # The terminal handles repainting. Passing this to the editor would
+  # reset the scroll offset and any in-progress history recall.
+  def key(s, :redraw), do: s
+
   def key(s, :quit) do
     if s.subscription, do: Client.unsubscribe(s.subscription)
     if s.job, do: Task.shutdown(s.job, :brutal_kill)
     :quit
   end
 
-  def key(%{approval: {_, _, _}, menu: nil} = s, key) when key in [:page_up, :page_down],
+  def key(s, key) when key in [:page_up, :page_down, :wheel_up, :wheel_down],
     do: key(s, {key, {80, 24}})
 
-  def key(%{approval: {_, _, _}, menu: nil} = s, {key, size}) when key in [:page_up, :page_down],
-    do: %{s | scroll: Norn.TUI.View.review_offset(s, size, key)}
+  def key(s, {key, size}) when key in [:page_up, :page_down, :wheel_up, :wheel_down] do
+    step = if key in [:wheel_up, :wheel_down], do: 3, else: 6
+    delta = if key in [:page_up, :wheel_up], do: step, else: -step
 
-  def key(s, :page_up), do: Conversation.page_up(s)
-  def key(s, :page_down), do: %{s | scroll: max(0, s.scroll - 6)}
+    cond do
+      match?(%{kind: {:edit, _}}, s.menu) -> %{s | scroll: max(0, s.scroll - delta)}
+      match?(%{kind: {:job, _}}, s.menu) -> %{s | scroll: max(0, s.scroll + delta)}
+      s.menu -> s
+      s.approval -> %{s | scroll: Norn.TUI.View.review_offset(s, size, key)}
+      true -> Conversation.scroll(s, size, delta)
+    end
+  end
 
-  def key(%{approval: nil, menu: nil, outputs: [_ | _]} = s, :output),
+  def key(%{approval: nil, menu: nil} = s, :output),
     do: %{s | expanded_output: not s.expanded_output, scroll: 0}
 
   def key(s, :output), do: s
@@ -788,6 +799,7 @@ defmodule Norn.TUI.State do
   end
 
   defp command(s, "clear"), do: %{s | context: []}
+  defp command(s, "details"), do: key(s, :output)
   defp command(s, "quit"), do: key(s, :quit)
 
   defp command(s, "help") do
@@ -795,8 +807,8 @@ defmodule Norn.TUI.State do
     /  commands    Ctrl-P  models    Ctrl-K  commands while editing
     $  skills      @  files         Repeat $$ or @@ for a literal symbol
     ↑↓  recall     Alt-Enter  newline    Ctrl-U  clear input
-    PgUp/PgDn  scroll    Esc  close picker or stop run    Ctrl-D  exit
-    Ctrl-O  expand or collapse recent command output
+    Wheel or PgUp/PgDn  scroll    Esc  close picker or stop run    Ctrl-D  exit
+    Ctrl-O or /details  show tool calls, recent output and full code blocks
     While running, Enter queues a follow-up and Tab steers with plain text.
     /queue  edit, pause or resume pending messages    /cancel  stop this turn
     Ctrl-S  live sessions    /rename NAME    /resume  saved conversations
@@ -1195,7 +1207,9 @@ defmodule Norn.TUI.State do
 
   defp progress(s, {:approval, key, name, args}) do
     if s.job, do: Task.shutdown(s.job, :brutal_kill)
-    {question, folder} = Norn.Feedback.ticket(name, args, key, {s.endpoint, s.id})
+
+    {question, folder} =
+      Norn.Feedback.ticket(name, args, key, {s.endpoint, s.id}, &Approval.fields/1)
 
     %{
       s
@@ -1253,7 +1267,7 @@ defmodule Norn.TUI.State do
         do: %{s | commands: s.commands + 1},
         else: s
 
-    log(s, :event, Norn.Feedback.started(name, args))
+    Conversation.started(s, name, args)
   end
 
   defp progress(s, {:tool_finished, "create_environment", {:ok, _}}) do
@@ -1278,7 +1292,9 @@ defmodule Norn.TUI.State do
               "memory_write",
               "memory_forget"
             ],
-       do: log(s, :event, "✓ " <> Norn.Feedback.clip(result))
+       do: Conversation.changed(s, name, result)
+
+  defp progress(s, {:tool_finished, name, {:ok, _}}), do: Conversation.read(s, name)
 
   defp progress(s, {:tool_finished, name, {:error, reason}}),
     do: log(s, :error, "#{name} · #{ProviderCLI.error(reason)}")
@@ -1315,8 +1331,7 @@ defmodule Norn.TUI.State do
 
     case result do
       {:ok, text} ->
-        s = log(s, :assistant, text)
-        if s.commands > 0, do: log(s, :event, "Commands started by Norn · #{s.commands}"), else: s
+        log(s, :assistant, text)
 
       {:error, reason} when reason in [:cancelled, "cancelled"] ->
         log(s, :event, "Cancelled · ↑ recalls your prompt")

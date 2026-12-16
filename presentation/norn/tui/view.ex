@@ -1,6 +1,6 @@
 defmodule Norn.TUI.View do
   @moduledoc false
-  alias Norn.TUI.{Approval, Conversation, Input, Jobs, Text}
+  alias Norn.TUI.{Approval, Conversation, Input, Jobs, RichText, Text}
   import Norn.TUI.Text, only: [single: 1, split: 3, clip: 2, width: 1, wrap: 2]
 
   @styles %{
@@ -9,6 +9,9 @@ defmodule Norn.TUI.View do
     dim: "90",
     user: "1;35",
     assistant: "36",
+    code: "36",
+    literal: "35",
+    keyword: "1;34",
     event: "0",
     error: "1;31",
     inserted: "32",
@@ -23,14 +26,25 @@ defmodule Norn.TUI.View do
     body = body(s, w, height)
     lines = Enum.take(top ++ body ++ bottom, -rows)
 
-    rendered =
-      for {style, text} <- lines do
-        text = "  " <> clip(single(text), w)
-        if color?, do: "\e[#{Map.fetch!(@styles, style)}m" <> text <> "\e[0m", else: text
-      end
+    rendered = for row <- lines, do: "  " <> render(row, w, color?)
 
     {rendered, {max(1, rows - length(bottom) + 2 + offset), min(cols, cursor + 5)}}
   end
+
+  defp render({:spans, spans}, w, color?) do
+    {fragments, _} =
+      Enum.map_reduce(spans, w, fn {style, value}, left ->
+        text = clip(single(value), left)
+        {paint(style, text, color?), left - width(text)}
+      end)
+
+    IO.iodata_to_binary(fragments)
+  end
+
+  defp render({style, text}, w, color?), do: paint(style, clip(single(text), w), color?)
+  defp paint(:normal, text, _), do: text
+  defp paint(style, text, true), do: "\e[#{Map.fetch!(@styles, style)}m" <> text <> "\e[0m"
+  defp paint(_, text, false), do: text
 
   defp layout(s, {cols, rows}, tick) do
     w = max(1, cols - 4)
@@ -51,9 +65,19 @@ defmodule Norn.TUI.View do
     count = length(review_lines(s, w))
     room = max(1, height - 1)
     last = if count <= height, do: 0, else: count - room
-    delta = if key == :page_up, do: -room, else: room
+    step = if key in [:wheel_up, :wheel_down], do: min(3, room), else: room
+    delta = if key in [:page_up, :wheel_up], do: -step, else: step
 
     min(last, max(0, min(s.scroll, last) + delta))
+  end
+
+  # Count wrapped rows rather than messages. Stop once the requested window
+  # is full, and clamp at the first visible row so reversing is immediate.
+  def transcript_offset(s, size, target) do
+    {_, _, w, height, _, _} = layout(s, size, 0)
+    room = max(0, height - length(context_rows(s, w, height)))
+    count = length(transcript_rows(s, w, room + target))
+    max(0, count - room)
   end
 
   defp chrome(s, w, tick) do
@@ -63,7 +87,7 @@ defmodule Norn.TUI.View do
         else: "choose a model"
 
     tokens = s.usage && s.usage.totals[:total_tokens]
-    stats = if tokens, do: "#{tokens} tokens", else: s.id || "new session"
+    stats = if tokens, do: "#{tokens} tokens", else: ""
 
     stats =
       case s.model_context do
@@ -73,11 +97,6 @@ defmodule Norn.TUI.View do
         _ ->
           stats
       end
-
-    workspace =
-      if s.root,
-        do: "  ·  " <> String.replace_prefix(s.root, System.user_home!() <> "/", "~/"),
-        else: "  ·  @ to open here"
 
     brand =
       cond do
@@ -109,11 +128,12 @@ defmodule Norn.TUI.View do
     exceptions = Enum.sum(Map.values(s.remembered))
     saved = if exceptions > 0, do: "  ·  #{exceptions} saved · /auto", else: ""
 
+    access = review <> s.access <> if(s.config[:memory], do: "  ·  Memory on", else: "")
+    access = if width(access <> saved) <= w, do: access <> saved, else: access
+
     top = [
       {:brand, split(heading, stats, w)},
-      {:normal,
-       review <>
-         s.access <> saved <> if(s.config[:memory], do: "  ·  Memory on", else: "") <> workspace},
+      {:normal, workspace(access, s.root, w)},
       {:dim, rule(w)}
     ]
 
@@ -145,11 +165,11 @@ defmodule Norn.TUI.View do
         s.entry ->
           "Enter run command   Esc return to draft"
 
-        s.run && w < 54 ->
-          "Enter queue  Tab steer  Esc cancel"
+        s.run && w < 34 ->
+          "↵ queue  Tab steer  Esc stop"
 
         s.run ->
-          "Enter queue   Tab steer   Esc cancel   /queue review   PgUp/PgDn scroll"
+          "Enter queue  Tab steer  Esc cancel"
 
         s.queue.paused ->
           "/queue to review or resume    Enter adds a follow-up"
@@ -157,11 +177,19 @@ defmodule Norn.TUI.View do
         s.scroll > 0 ->
           "PgUp/PgDn scroll   ·   Esc latest"
 
-        w < 54 ->
-          "/ menu  $ skill  @ file  ^D quit"
+        w < 50 ->
+          "/ menu  $ skill  @ file"
 
         true ->
-          "/ commands   $ skill   @ file   ^P model   ^S sessions   ^D quit"
+          "/ commands   $ skill   @ file"
+      end
+
+    hint =
+      cond do
+        s.menu || s.approval || s.entry -> hint
+        s.expanded_output -> detail_hint(hint, "compact", w)
+        Enum.any?(Enum.take(s.log, 32), &folded?/1) -> detail_hint(hint, "details", w)
+        true -> hint
       end
 
     status =
@@ -230,6 +258,27 @@ defmodule Norn.TUI.View do
       end
 
     {top, Enum.reject([attention, queue, status, {:normal, hint}], &is_nil/1)}
+  end
+
+  defp folded?({{:group, 1, 0}, _}), do: false
+  defp folded?({{:group, _, _}, _}), do: true
+  defp folded?({{:change, _}, _}), do: true
+  defp folded?(_), do: false
+
+  defp detail_hint(hint, label, w) do
+    if width(hint) + 9 + byte_size(label) <= w,
+      do: split(hint, "Ctrl+O " <> label, w),
+      else: split(hint, "^O", w)
+  end
+
+  defp workspace(access, root, w) do
+    path =
+      if root,
+        do: String.replace_prefix(root, System.user_home!() <> "/", "~/"),
+        else: "@ to open here"
+
+    short = if root, do: "…/" <> Path.basename(root), else: "@ open"
+    Enum.find([access <> "  ·  " <> path, access <> "  ·  " <> short], access, &(width(&1) <= w))
   end
 
   defp body(%{menu: %{kind: {:edit, _}, detail: edit}} = s, w, height) do
@@ -406,28 +455,7 @@ defmodule Norn.TUI.View do
   end
 
   defp body(s, w, height) do
-    pinned = Enum.map(s.skills.pinned, &("$" <> &1 <> " · pinned"))
-
-    selected =
-      Enum.map(s.context, fn {k, name} -> if(k == :files, do: "@", else: "$") <> name end)
-
-    context =
-      case pinned ++ selected ++ preview(s) do
-        [] ->
-          []
-
-        names ->
-          lines = wrap("◆ " <> Enum.join(names, "   "), w)
-          limit = max(1, min(4, div(height, 3)))
-
-          lines =
-            if length(lines) > limit,
-              do: ["◆ #{length(names)} selections · showing last" | Enum.take(lines, 1 - limit)],
-              else: lines
-
-          Enum.map(lines, &{:brand, &1})
-      end
-
+    context = context_rows(s, w, height)
     room = max(0, height - length(context))
 
     rows =
@@ -436,6 +464,29 @@ defmodule Norn.TUI.View do
         else: transcript(s, w, room)
 
     Enum.take(rows ++ context, height)
+  end
+
+  defp context_rows(s, w, height) do
+    pinned = Enum.map(s.skills.pinned, &("$" <> &1 <> " · pinned"))
+
+    selected =
+      Enum.map(s.context, fn {k, name} -> if(k == :files, do: "@", else: "$") <> name end)
+
+    case pinned ++ selected ++ preview(s) do
+      [] ->
+        []
+
+      names ->
+        lines = wrap("◆ " <> Enum.join(names, "   "), w)
+        limit = max(1, min(4, div(height, 3)))
+
+        lines =
+          if length(lines) > limit,
+            do: ["◆ #{length(names)} selections · showing last" | Enum.take(lines, 1 - limit)],
+            else: lines
+
+        Enum.map(lines, &{:brand, &1})
+    end
   end
 
   # Use the runtime's selector, including its exclusions and precedence.
@@ -467,15 +518,20 @@ defmodule Norn.TUI.View do
     pad(List.duplicate({:normal, ""}, div(max(0, height - length(lines)), 3)) ++ lines, height)
   end
 
-  defp review_lines(%{approval: {_, _, question}} = s, w) do
+  defp review_lines(%{approval: {name, _, question}} = s, w) do
     [title | rest] = String.split(s.preview || question, "\n", parts: 2)
-    heading = for line <- wrap(title, w), do: {:warn, line}
+    heading = for line <- Text.prose(title, w), do: {:warn, line}
 
     lines =
       for text <- rest,
           line <- String.split(text, "\n"),
-          part <- wrap(line, w),
-          do: {change_style(line), part}
+          part <- wrap(line, w) do
+        cond do
+          name in ["apply_patch", "replace_text", "create_file"] -> {change_style(line), part}
+          name in ["bash", "start_job", "run_command", "start_container_job"] -> {:normal, part}
+          true -> RichText.field(part)
+        end
+      end
 
     heading ++ lines
   end
@@ -487,6 +543,14 @@ defmodule Norn.TUI.View do
   defp change_style(_), do: :normal
 
   defp transcript(s, w, room) do
+    s
+    |> transcript_rows(w, room + s.scroll)
+    |> Enum.take(-room)
+    |> Enum.reverse()
+    |> pad(room)
+  end
+
+  defp transcript_rows(s, w, limit) do
     entries =
       cond do
         s.activity.partial == "" ->
@@ -499,52 +563,55 @@ defmodule Norn.TUI.View do
           [{:assistant, s.activity.partial} | s.log]
       end
 
-    lines =
-      entries
-      |> Stream.map(&Norn.TUI.Conversation.display(&1, s))
-      |> Stream.flat_map(fn {role, text} ->
-        {label, prefix} =
-          case role do
-            :user -> {"You", ""}
-            :assistant -> {"Norn", ""}
-            :event -> {nil, "· "}
-            :warn -> {"Review action", ""}
-            :error -> {"Failed", ""}
-          end
+    entries
+    |> Stream.flat_map(&Conversation.display(&1, s))
+    |> Stream.flat_map(fn entry ->
+      entry |> entry_rows(w, limit, s.expanded_output) |> Enum.reverse()
+    end)
+    |> Enum.take(limit)
+  end
 
-        header = if label, do: [{:normal, ""}, {role, label}], else: []
-        style = if label == nil or role in [:warn, :error], do: role, else: :normal
+  defp entry_rows({:assistant, text}, w, room, expanded) do
+    [{:normal, ""}, {:assistant, "Norn"} | RichText.message(text, w, expanded, room)]
+  end
 
-        visible = Text.tail(text, room + s.scroll)
-        visible = if byte_size(visible) == byte_size(text), do: prefix <> visible, else: visible
+  defp entry_rows({:result, {text, status}}, w, room, expanded) do
+    case RichText.output(Input.clean(text), w, expanded, room) do
+      nil ->
+        entry_rows({:event, Conversation.with_status(text, status)}, w, room, expanded)
 
-        rows =
-          for line <- wrap(Input.clean(visible), w) do
-            cond do
-              role == :warn and change_style(line) in [:inserted, :removed] ->
-                {change_style(line), line}
+      rows ->
+        rows ++ if(status == "", do: [], else: [{:dim, status}])
+    end
+  end
 
-              role == :assistant and String.starts_with?(line, ["# ", "## ", "### "]) ->
-                {:title, line}
+  defp entry_rows({:summary, text}, w, _, _), do: [{:assistant, clip(text, w)}]
 
-              role == :assistant and String.starts_with?(line, ["~~~", "```"]) ->
-                {:assistant, line}
+  defp entry_rows({:diff, text}, w, _, _) do
+    for line <- String.split(Input.clean(text), "\n"),
+        part <- wrap(line, w),
+        do: {change_style(line), part}
+  end
 
-              role == :event and String.starts_with?(line, "· ✓") ->
-                {:inserted, line}
+  defp entry_rows({role, text}, w, room, _) do
+    {header, style, prefix} =
+      case role do
+        :user ->
+          {[{:normal, ""}, {:user, "You"}], :normal, ""}
 
-              true ->
-                {style, line}
-            end
-          end
+        :event ->
+          if String.starts_with?(text, "✓ "), do: {[], :inserted, ""}, else: {[], :event, "· "}
 
-        Enum.reverse(header ++ rows)
-      end)
-      |> Enum.take(room + s.scroll)
-      |> Enum.take(-room)
-      |> Enum.reverse()
+        :warn ->
+          {[{:normal, ""}, {:warn, "Review action"}], :warn, ""}
 
-    pad(lines, room)
+        :error ->
+          {[{:normal, ""}, {:error, "Failed"}], :error, ""}
+      end
+
+    visible = Text.tail(text, room)
+    visible = if byte_size(visible) == byte_size(text), do: prefix <> visible, else: visible
+    header ++ Enum.map(wrap(Input.clean(visible), w), &{style, &1})
   end
 
   defp editor(s, w, limit) do

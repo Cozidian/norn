@@ -40,11 +40,13 @@ defmodule Norn.TUI do
           System.cmd("stty", ["-F", input, "-isig", "-ixon", "-iexten"], stderr_to_stdout: true)
         end
 
-        IO.write("\e[?1049h\e[?2004h\e[2J")
+        # Request SGR mouse reports while the alternate screen is active.
+        # Otherwise many terminals turn wheel motion into prompt-history keys.
+        IO.write("\e[?1049h\e[?2004h\e[?1006h\e[?1000h\e[2J")
         fun.()
       after
         :shell.start_interactive({:noshell, :cooked})
-        IO.write("\e[0m\e[?25h\e[?2004l\e[?1049l")
+        IO.write("\e[0m\e[?25h\e[?1000l\e[?1006l\e[?2004l\e[?1049l")
       end
     end
   end
@@ -86,7 +88,7 @@ defmodule Norn.TUI do
         {keys, pending} = Input.decode(buffer <> bytes)
 
         timer =
-          if String.starts_with?(pending, "\e") and not String.starts_with?(pending, "\e[200~"),
+          if pending == "\e",
             do: :erlang.start_timer(60, self(), :escape)
 
         dispatch(keys, s, display, pending, timer)
@@ -107,7 +109,7 @@ defmodule Norn.TUI do
     result =
       Enum.reduce_while(keys, s, fn key, state ->
         key =
-          if state.approval && !state.menu && key in [:page_up, :page_down],
+          if key in [:page_up, :page_down, :wheel_up, :wheel_down],
             do: {key, display.size},
             else: key
 

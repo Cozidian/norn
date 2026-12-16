@@ -80,15 +80,19 @@ defmodule Norn.TUI.Input do
     end
   end
 
+  # Terminals without SGR support can still send classic mouse reports.
+  # Consume all three bytes, including clicks, so none reach the composer.
+  defp decode(<<"\e[M", button, _x, _y, tail::binary>>, keys),
+    do: decode(tail, mouse(button - 32, keys))
+
+  defp decode("\e[M" <> _ = bytes, keys), do: {Enum.reverse(keys), bytes}
+
   defp decode("\e" <> _ = bytes, keys) do
     case Regex.run(~r/^\e(?:\[[0-?]*[ -\/]*[@-~]|O.|[^O\[])/s, bytes) do
       [code] ->
         tail = binary_part(bytes, byte_size(code), byte_size(bytes) - byte_size(code))
 
-        case Map.fetch(@keys, code) do
-          {:ok, key} -> decode(tail, [key | keys])
-          :error -> decode(tail, keys)
-        end
+        decode(tail, sequence(code, keys))
 
       nil ->
         {Enum.reverse(keys), bytes}
@@ -113,6 +117,25 @@ defmodule Norn.TUI.Input do
   end
 
   defp decode(<<_, rest::binary>>, keys), do: decode(rest, keys)
+
+  defp sequence("\e[<" <> report, keys) do
+    case Regex.run(~r/\A(\d{1,3});\d+;\d+M\z/, report) do
+      [_, button] -> mouse(String.to_integer(button), keys)
+      _ -> keys
+    end
+  end
+
+  defp sequence(code, keys) do
+    case Map.fetch(@keys, code) do
+      {:ok, key} -> [key | keys]
+      :error -> keys
+    end
+  end
+
+  # The lower two bits indicate direction, bits 2–4 are modifiers.
+  defp mouse(button, keys) when button in 64..95 and rem(button, 4) == 0, do: [:wheel_up | keys]
+  defp mouse(button, keys) when button in 64..95 and rem(button, 4) == 1, do: [:wheel_down | keys]
+  defp mouse(_, keys), do: keys
 
   defdelegate clean(text), to: Norn.Feedback
 

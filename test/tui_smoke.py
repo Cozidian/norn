@@ -35,6 +35,8 @@ def send(keys):
 
 
 try:
+    expect("\x1b[?1006h")
+    expect("\x1b[?1000h")
     expect("gpt-astra-3 is not listed")
     expect("model-b")
     send("\x1b[B\r")
@@ -62,6 +64,19 @@ try:
     send("/context\r")
     expect("last model input")
     expect("Session tokens")
+    send("/help\r")
+    expect("/fork DIR")
+    send("draft in progress")
+    expect("draft in progress")
+    send("\x1b[<64;12;8M" * 2)
+    expect("Esc latest")
+    send("\x0c")
+    expect("draft in progress")
+    expect("Esc latest")
+    send("\x1b[<65;12;8M" * 2)
+    expect("/fork DIR")
+    send("\x15")
+    expect("Message Norn")
     send("\x10")
     expect("Choose a model")
     send("\x1b")
@@ -84,6 +99,8 @@ try:
     send("/memory\r")
     expect("Persistent memory is disabled")
     send("\x04")
+    expect("\x1b[?1000l")
+    expect("\x1b[?1006l")
     expect("\x1b[?1049l")
     assert proc.wait(timeout=5) == 0
     assert original == termios.tcgetattr(slave), "Terminal modes not restored"
@@ -274,6 +291,23 @@ try:
     expect("Ctrl+O collapse")
     send("\x0f")
     expect("Ctrl+O expand")
+    # A real narrow terminal should keep a JSON result readable and preserve
+    # the draft while the user inspects the transcript.
+    termios.tcsetwinsize(slave, (20, 44))
+    with open(os.path.join(sys.argv[1], "settings.json"), "w", encoding="utf-8") as settings:
+        settings.write('{"engine":"docker","network":false}\n')
+    cli("tool", sid, "bash", json.dumps({"command": "cat settings.json"}))
+    expect("╭─ json")
+    expect('│   "network": false')
+    send("keep my draft")
+    expect("keep my draft")
+    send("\x0f")
+    expect("Ctrl+O compact")
+    termios.tcsetwinsize(slave, (24, 140))
+    expect("keep my draft")
+    send("\x0f\x15")
+    expect("Message Norn")
+    termios.tcsetwinsize(slave, (24, 80))
     cli("tool", sid, "bash", json.dumps({"command": "ls -ld no-such-draft"}))
     expect("no-such-draft · not found · exit status 2")
     cli("tool", sid, "bash", json.dumps({"command": "set -e\nprintf 'one'\nprintf 'two'"}))

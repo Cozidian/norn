@@ -32,6 +32,30 @@ defmodule Norn.TUI.Text do
 
   def wrap(text, w), do: String.split(text, "\n") |> Enum.flat_map(&chunks(&1, w))
 
+  # Only prose may move a word to the next line. Editors, code, diffs and
+  # approval requests must keep every cell of the original text.
+  def prose(line, w), do: flow(line, min(w, 96), [])
+
+  defp flow(line, w, rows) do
+    case cut(line, w) do
+      {_, ""} ->
+        Enum.reverse([line | rows])
+
+      {"", _} ->
+        Enum.reverse(rows, wrap(line, w))
+
+      {part, rest} ->
+        case List.last(:binary.matches(part, " ")) do
+          {at, _} when at > 0 ->
+            next = binary_part(line, at + 1, byte_size(line) - at - 1)
+            flow(next, w, [binary_part(part, 0, at) | rows])
+
+          _ ->
+            flow(rest, w, [part | rows])
+        end
+    end
+  end
+
   defp chunks(text, w) when byte_size(text) <= w, do: [text]
 
   defp chunks(text, w) do

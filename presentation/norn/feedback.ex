@@ -29,18 +29,29 @@ defmodule Norn.Feedback do
        extra <> "\nChoose [N] ", folder}
   end
 
-  def review(name, args), do: clean(describe(name, args))
+  def review(name, args), do: review(name, args, &fields/1)
+
+  defp fields(args),
+    do: inspect(args, limit: :infinity, printable_limit: :infinity, charlists: :as_lists)
+
+  defp review(name, args, format) do
+    case describe(name, args) do
+      {:fields, title} -> clean(title <> "\n" <> format.(args))
+      text -> clean(text)
+    end
+  end
 
   # Keep the original approval event shape for SDK clients. Match the live
   # ticket before showing the more restrictive execution profile.
   def review(name, args, key, target), do: elem(ticket(name, args, key, target), 0)
 
-  def ticket(name, args, key, {endpoint, id})
+  def ticket(name, args, key, target, format \\ &fields/1)
+
+  def ticket(name, args, key, {endpoint, id}, format)
       when name in ~w(bash preview_page view_image export_file) do
     case Norn.Client.command(endpoint, id, "info", %{"history" => "none"}) do
       {:ok, %{approval: %{id: ^key, name: ^name, grant: grant}}} when is_map(grant) ->
-        {folder(grant) <>
-           "\n" <> clean(inspect(args, printable_limit: :infinity, limit: :infinity)), true}
+        {folder(grant) <> "\n" <> clean(format.(args)), true}
 
       {:ok, %{approval: %{id: ^key, scope: scope, reason: reason}}}
       when name == "bash" and
@@ -58,11 +69,11 @@ defmodule Norn.Feedback do
          ), false}
 
       _ ->
-        {review(name, args), false}
+        {review(name, args, format), false}
     end
   end
 
-  def ticket(name, args, _, _), do: {review(name, args), false}
+  def ticket(name, args, _, _, format), do: {review(name, args, format), false}
 
   def folder(grant) do
     scope = Map.new(grant, fn {k, v} -> {to_string(k), v} end)
@@ -123,24 +134,17 @@ defmodule Norn.Feedback do
 
   defp label(code), do: code |> to_string() |> String.replace("_", " ")
 
-  defp describe(@name, args) do
-    "HOST command · runs as you in your home directory\n" <>
-      inspect(args, limit: :infinity, printable_limit: :infinity, charlists: :as_lists)
-  end
+  defp describe(@name, _), do: {:fields, "HOST command · runs as you in your home directory"}
 
   defp describe("bash", %{"command" => command}) do
     "HOST Bash · runs as you and can access files outside the workspace\n" <> script(command)
   end
 
-  defp describe(name, args) when name in ["preview_page", "view_image"],
-    do:
-      "Offline preview · sends a rendered image to the model\n" <>
-        inspect(args, printable_limit: :infinity)
+  defp describe(name, _) when name in ["preview_page", "view_image"],
+    do: {:fields, "Offline preview · sends a rendered image to the model"}
 
-  defp describe("export_file", args),
-    do:
-      "Export text outside the workspace · persists on disk\n" <>
-        inspect(args, printable_limit: :infinity)
+  defp describe("export_file", _),
+    do: {:fields, "Export text outside the workspace · persists on disk"}
 
   defp describe("start_job", %{"command" => command} = args) do
     "HOST Bash · background job with access outside the workspace\n" <>
@@ -163,25 +167,28 @@ defmodule Norn.Feedback do
     "Copy workspace files, including uncommitted work, to a private temporary directory for #{inspect(args["name"])}"
   end
 
-  defp describe(name, args) when name in ["memory_write", "memory_forget"],
-    do: "Persistent #{name}  #{inspect(args, printable_limit: :infinity)}"
+  defp describe("memory_write", _), do: {:fields, "Save a persistent memory"}
+  defp describe("memory_forget", _), do: {:fields, "Remove a persistent memory"}
 
   defp describe(name, args) when name in ["replace_text", "apply_patch", "create_file"],
     do: "Review workspace change\n" <> change(name, args)
 
-  defp describe(name, args),
-    do: "#{name}  #{inspect(args, printable_limit: :infinity, limit: :infinity)}"
+  defp describe(name, _), do: {:fields, name}
 
   # Keep newlines and shell quoting readable. Expose control characters
   # instead of letting them move the cursor or conceal part of a command.
   defp script(command) do
     command
-    |> String.replace(~r/[\p{Cc}\p{Cf}]/u, fn
+    |> expose_controls()
+    |> String.split("\n")
+    |> Enum.map_join("\n", &("  " <> &1))
+  end
+
+  defp expose_controls(text) do
+    String.replace(text, ~r/[\p{Cc}\p{Cf}]/u, fn
       "\n" -> "\n"
       <<cp::utf8>> -> "\\u{" <> Integer.to_string(cp, 16) <> "}"
     end)
-    |> String.split("\n")
-    |> Enum.map_join("\n", &("  " <> &1))
   end
 
   def decision(name, key, input, folder \\ false)
@@ -229,7 +236,7 @@ defmodule Norn.Feedback do
           {key, marker} <- [{"old", "-"}, {"new", "+"}, {"content", "+"}],
           text = edit[key],
           is_binary(text),
-          line <- String.split(text, "\n"),
+          line <- String.split(expose_controls(text), "\n"),
           do: marker <> " " <> line
 
     name <> "  " <> inspect(path) <> "\n" <> Enum.join(changes, "\n")

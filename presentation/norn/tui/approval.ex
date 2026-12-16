@@ -3,6 +3,19 @@ defmodule Norn.TUI.Approval do
   alias Norn.Feedback
   alias Norn.TUI.Text
 
+  # Exact arguments are always readable by paging, regardless of the
+  # transcript's detail setting. Escape invisible characters in keys too.
+  def fields(args) do
+    raw =
+      args
+      |> JSON.encode!()
+      |> String.replace(~r/[\p{Cc}\p{Cf}]/u, fn char ->
+        char |> :json.encode_binary_escape_all() |> IO.iodata_to_binary() |> String.trim("\"")
+      end)
+
+    Norn.TUI.JSON.pretty(raw) || raw
+  end
+
   @choices [{"y", "Yes"}, {"n", "No"}, {"a", "Always allow"}]
   defp choices(%{folder_grant: true}), do: @choices ++ [{"s", "Allow folder"}]
   defp choices(_), do: @choices

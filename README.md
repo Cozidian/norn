@@ -155,6 +155,10 @@ At a review, read the request, choose with the arrows or a shortcut, then press 
 
 Host commands still need their own approval. `/auto reset` clears remembered choices. Press PgUp or PgDn to read a long request. Esc cancels the turn.
 
+Norn groups consecutive lookups and successful commands while it works. Edits, failures and nonzero exit codes stay visible. Press **Ctrl-O** or use `/details` to inspect the calls and expand long results, then toggle again to return to the conversation. You can also search the `/` menu by description. Try typing `code blocks`.
+
+Replies support headings, lists, emphasis, inline code and fenced code blocks. Norn indents JSON objects and arrays, and highlights code and diffs using your terminal palette. Long blocks show a preview. Approval requests always show the full request with paging and keep the decision controls visible.
+
 **Host Bash runs as your OS user and can reach outside the workspace.** Use [Isolated mode](#container-engines-on-linux) for container execution. Supplying `--workspace` alone grants read access. Auto only applies to tools the session has.
 
 To try an installed game skill, choose Directory and enter a path such as `~/Games/vibes/backgammon`. Confirm Agent, type `$game` and pick the skill. Ask it to copy its declared template into `index.html` and edit that copy. Open `/changes` to review recent text edits and undo a change.
@@ -166,7 +170,7 @@ To try an installed game skill, choose Directory and enter a path such as `~/Gam
 | `/queue` | Review, edit, remove, pause or resume pending messages |
 | `/run mix test` | Review a background command in Agent or Isolated mode, without a model call |
 | `/jobs` | Follow a job's output, see its exit code or stop it |
-| Ctrl-O | Expand or collapse the last 12 long command results in this view. Use PgUp and PgDn to scroll. |
+| Ctrl-O or `/details` | Toggle tool details, full code blocks and the last 12 long command results in this view. Use PgUp and PgDn to scroll. |
 | Tab during a text replacement | Toggle the exact request and a diff with neighboring lines |
 | `/changes` | Review a text edit. Press `u` to open the undo confirmation |
 | Ctrl-S or `/sessions` | Find a live conversation, including ones awaiting approval |
@@ -194,7 +198,7 @@ To try an installed game skill, choose Directory and enter a path such as `~/Gam
 | ↑ and ↓ | Recall prompts, move between draft lines or navigate a picker |
 | Ctrl-← and Ctrl-→ | Move one word at a time |
 | Alt-Enter | Insert a newline |
-| PgUp and PgDn | Scroll the conversation, loading earlier dialogue as needed |
+| Mouse wheel or PgUp and PgDn | Scroll the conversation without recalling prompts. Hold Shift while dragging to select text in terminals that support it. |
 | `/help` | Show keyboard shortcuts |
 | `/branch` | Copy the conversation in its current environment |
 | `/new` | Start an independent conversation in the current environment |
