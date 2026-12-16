@@ -10,6 +10,8 @@ defmodule Norn.Arguments do
           mode: :string,
           memory: :boolean,
           podman: :boolean,
+          docker: :boolean,
+          container_engine: :string,
           shell: :boolean,
           write: :boolean,
           session: :string,
@@ -50,7 +52,7 @@ defmodule Norn.Arguments do
         ]
       )
 
-    if bad != [] do
+    if bad != [] or Enum.count([:docker, :podman, :container_engine], &opts[&1]) > 1 do
       {:error, :invalid_options}
     else
       flags =

@@ -9,14 +9,14 @@ defmodule Norn.CLI do
   norn doctor [--service | --session ID] [--json]
   norn resume [HISTORY_ID] | session rename ID NAME
   norn ask [PROMPT] [--provider NAME --model ID] [--stream] [--image FILE]
-  norn chat [--plain] [--profile NAME] [--workspace DIR] [--write] [--podman --shell]
+  norn chat [--plain] [--profile NAME] [--workspace DIR] [--write] [--podman | --docker] [--shell]
   norn start | serve | status | stop
   norn session new [--name NAME] [--share ID] [--workspace DIR]
   norn sessions | session attach ID | session info ID [--recent] | session close ID
   norn transcript ID [BEFORE] | context ID
   norn events ID
   norn session open ID [--workspace DIR] [--write]
-  norn session branch ID [--turn N] | session fork ID DIR [--podman]
+  norn session branch ID [--turn N] | session fork ID DIR [--podman | --docker]
   norn handoff ID PROVIDER MODEL [--turn N]
   norn session diff ID | session merge ID FILE ...
   norn ask --session ID [--skill NAME] [--file PATH] [PROMPT] | submit --session ID [PROMPT]
@@ -34,6 +34,7 @@ defmodule Norn.CLI do
   norn memory [list | put SCOPE KEY TEXT | forget SCOPE KEY] [--workspace DIR]
   norn skills [list | match PROMPT] [--project-skills] [--workspace DIR]
   Options: --mode chat|read|agent|isolated --memory
+           --container-engine docker|podman   Engine preference for Isolated mode
            --skill NAME_OR_FILE --no-skills --project-skills --host-command PROGRAM
            --instructions --delegate --policy JSON --documents
            --auto (default, review risky actions) | --no-auto or --approve (ask every time)
@@ -251,8 +252,15 @@ defmodule Norn.CLI do
     end
   end
 
-  def run(["session", "fork", id, dir | args]) when args in [[], ["--podman"]],
-    do: remote(%{op: "fork", id: id, into: Path.expand(dir), podman: args != []})
+  def run(["session", "fork", id, dir | args]) when args in [[], ["--podman"], ["--docker"]],
+    do:
+      remote(%{
+        op: "fork",
+        id: id,
+        into: Path.expand(dir),
+        podman: args == ["--podman"],
+        docker: args == ["--docker"]
+      })
 
   def run(["logs", id | args]) when args in [[], ["--follow"]],
     do: logs(Journal.store(), id, args != [], 0)

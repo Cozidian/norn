@@ -135,7 +135,7 @@ defmodule Norn.TUI.State do
         "Agent · " <> writes <> bash <> review
 
       info.mode == "isolated" ->
-        "Isolated · Podman"
+        "Isolated · " <> String.capitalize(to_string(info.environment.backend))
 
       !info.environment ->
         "No workspace"
@@ -336,6 +336,7 @@ defmodule Norn.TUI.State do
           mode: info.mode,
           memory: info.memory,
           persistent: info.persistent,
+          container_engine: to_string(info[:container_engine] || :podman),
           auto: info[:auto]
         ],
         skills: skills,
@@ -701,6 +702,18 @@ defmodule Norn.TUI.State do
   defp choose(s, :clear_queue, "Clear"), do: queue_action(s, "clear_queue")
 
   defp choose(s, {:permissions, _}, "directory"), do: command(s, "workspace")
+
+  defp choose(s, {:permissions, dir}, "isolated · " <> engine) do
+    changed(
+      s,
+      request(s, "permissions", %{
+        "workspace" => dir,
+        "mode" => "isolated",
+        "container_engine" => String.downcase(engine)
+      })
+    )
+  end
+
   defp choose(s, {:permissions, dir}, mode), do: grant(s, dir, mode)
   defp choose(s, :approvals, choice), do: approvals(s, String.downcase(choice))
   defp choose(s, :memory, "View"), do: notes(s, false)
@@ -1020,8 +1033,9 @@ defmodule Norn.TUI.State do
   defp note_command(s, cmd), do: begin_command(s, cmd)
 
   defp permissions(s, dir) do
-    container = s.root == dir and s.backend == "podman"
-    show(s, Menu.permissions(dir, container, dir == s.root and !container))
+    container = s.root == dir and s.backend in ["podman", "docker"]
+    engine = if container, do: s.backend, else: s.config[:container_engine] || "podman"
+    show(s, Menu.permissions(dir, container, dir == s.root and !container, engine))
   end
 
   defp grant(s, dir, mode),

@@ -12,6 +12,7 @@ defmodule Norn.Doctor do
     {"python3", "Background jobs and office documents"},
     {"pdftotext", "PDF text extraction"},
     {"podman", "Isolated workspaces"},
+    {"docker", "Isolated workspaces"},
     {"secret-tool", "Secret Service key storage"},
     {"gcloud", "Google OAuth"}
   ]
@@ -59,6 +60,9 @@ defmodule Norn.Doctor do
       "Norn #{d["norn"]} · Elixir #{d["elixir"]} · OTP #{d["otp"]}",
       "Offline checks · logins, model access and container images unchecked",
       "Config · #{configuration(d["config"])}",
+      if(d["container_engine"],
+        do: "Default isolation · #{String.capitalize(d["container_engine"])}"
+      ),
       "Storage · " <> Enum.join(storage, " · "),
       if(Enum.any?(Map.values(d["storage"]), &(&1 in ["invalid", "shared"])),
         do: "Check NORN_HOME. Use private directories accessible only to your user."
@@ -81,11 +85,12 @@ defmodule Norn.Doctor do
 
   defp session(s, programs) do
     g = s["grants"]
-    shell = if s["workspace"] == "podman", do: "run_command", else: "bash"
+    shell = if s["workspace"] in ["podman", "docker"], do: "run_command", else: "bash"
     jobs = if shell == "run_command", do: "start_container_job", else: "start_job"
 
     [
       "Session · #{s["mode"]} · #{s["workspace"] || "no workspace"} · #{if s["persistent"], do: "journaled", else: "ephemeral"}",
+      if(s["container"], do: "Worker · #{s["container"]}"),
       "Approvals · #{if s["auto"], do: "Auto", else: "Ask"} · #{s["remembered"] || 0} remembered",
       "Skills · #{s["skills"]} indexed · automatic selection #{on(s["automatic_skills"])} · memory #{on(s["memory"])}",
       "Text · read #{grant(g, "read_file")} · create #{grant(g, "create_file")} · patch #{grant(g, "apply_patch")} · replace #{grant(g, "replace_text")}",

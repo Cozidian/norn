@@ -1,4 +1,4 @@
-ExUnit.start(exclude: [:podman, :bubblewrap])
+ExUnit.start(exclude: [:podman, :docker, :bubblewrap])
 
 defmodule TestModel do
   @behaviour Norn.Model

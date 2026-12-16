@@ -335,11 +335,11 @@ defmodule Norn.Client do
 
     fields(
       data,
-      ~w(id name origin mode memory auto remembered folder_grants persistent permissions tools skills error command_count reviewing)a
+      ~w(id name origin mode container_engine memory auto remembered folder_grants persistent permissions tools skills error command_count reviewing)a
     )
     |> Map.merge(decode("context", data))
     |> Map.merge(%{
-      environment: fields(data["environment"], [:root, :backend]),
+      environment: fields(data["environment"], [:root, :backend, :container]),
       history: messages(data["history"]),
       history_window: fields(data["history_window"], [:before, :total, :turns, :clipped]),
       active: active(data["active"]),

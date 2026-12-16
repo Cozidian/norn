@@ -33,6 +33,47 @@ defmodule Norn.CLITest do
     assert Norn.ProviderCLI.error(:service_requires_journal) =~ "norn tui --ephemeral"
   end
 
+  test "isolation has a configurable preference and never changes local grants", %{root: root} do
+    previous = System.get_env("NORN_HOME")
+    System.put_env("NORN_HOME", root)
+
+    on_exit(fn ->
+      if previous, do: System.put_env("NORN_HOME", previous), else: System.delete_env("NORN_HOME")
+    end)
+
+    assert {:ok, :podman} = Norn.Options.default_engine()
+    :ok = Journal.prepare(root)
+    file = Path.join(root, "config.json")
+    File.write!(file, ~s({"defaults":{"container_engine":"docker"}}))
+    assert {:ok, :docker} = Norn.Options.default_engine()
+    assert {:ok, %{"container_engine" => "docker"}} = Norn.Diagnostics.report()
+    assert {:ok, flags} = Norn.Options.config(%{"skills" => false, "workspace" => root})
+    assert {:ok, opts, env} = Norn.Options.build(flags, nil)
+    on_exit(fn -> Norn.close_environment(env) end)
+    assert opts[:container_engine] == :docker
+    assert %{backend: :local} = Norn.Environment.info(env)
+    refute Norn.Tools.Shell in opts[:tools]
+
+    for args <- [~w(--podman), ~w(--container-engine podman)] do
+      assert {:ok, input, []} = Norn.Arguments.parse(args)
+      assert {:ok, effective} = Norn.Options.config(input)
+      assert {:ok, :podman} = Norn.Options.engine(effective)
+    end
+
+    assert {:ok, %{"docker" => true}, []} = Norn.Arguments.parse(["--docker"])
+    assert {:error, _} = Norn.Arguments.parse(~w(--docker --podman))
+    assert {:error, _} = Norn.Arguments.parse(~w(--docker --container-engine podman))
+
+    assert {:error, :host_requires_local_session} =
+             Norn.Options.build(%{"docker" => true, "host_command" => ["true"]}, nil)
+
+    assert {:error, :invalid_container_engine} =
+             Norn.session(model: TestModel, container_engine: :unknown)
+
+    File.write!(file, ~s({"defaults":{"container_engine":"other"}}))
+    assert {:error, :invalid_container_engine} = Norn.Options.config(%{})
+  end
+
   test "pruning requires an explicit age and rejects malformed deletion flags" do
     for args <- [
           [],

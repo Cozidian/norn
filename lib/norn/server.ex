@@ -280,17 +280,19 @@ defmodule Norn.Server do
   defp ensure_live(id, store) do
     case Norn.Directory.store(id) do
       {:error, :not_found} ->
-        case Norn.recover(id, store: store) do
-          {:ok, _} ->
-            :ok
+        with {:ok, engine} <- Norn.Options.default_engine() do
+          case Norn.recover(id, store: store, container_engine: engine) do
+            {:ok, _} ->
+              :ok
 
-          {:error, {:already_started, _}} ->
-            if Norn.Directory.store(id) == {:ok, Path.expand(store)},
-              do: :ok,
-              else: {:error, :not_found}
+            {:error, {:already_started, _}} ->
+              if Norn.Directory.store(id) == {:ok, Path.expand(store)},
+                do: :ok,
+                else: {:error, :not_found}
 
-          error ->
-            error
+            error ->
+              error
+          end
         end
 
       {:ok, path} ->

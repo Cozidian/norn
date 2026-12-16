@@ -4,14 +4,14 @@ defmodule Norn.Environment do
   and serializes tool operations. Closing it ends every attached session.
   """
   use GenServer, restart: :temporary
-  alias Norn.Environment.Podman
+  alias Norn.Environment.Container
 
   def start_link({root, backend}) do
     name = {:via, Registry, {Norn.Registry, {:environment, root}}}
     GenServer.start_link(__MODULE__, {root, backend}, name: name, timeout: 32_000)
   end
 
-  def open(path, backend) when is_binary(path) and backend in [:local, :podman] do
+  def open(path, backend) when is_binary(path) and backend in [:local, :podman, :docker] do
     root = Path.expand(path)
 
     with :ok <- directory(root) do
@@ -71,14 +71,14 @@ defmodule Norn.Environment do
 
   @impl true
   def init({root, backend}) do
-    result = if backend == :podman, do: Podman.open(root), else: {:ok, nil}
+    result = if backend == :local, do: {:ok, nil, nil}, else: Container.open(backend, root)
 
     case result do
-      {:ok, port} ->
-        {:ok, _} =
-          Registry.register(Norn.Registry, {:workspace, self()}, %{root: root, backend: backend})
-
-        {:ok, %{root: root, backend: backend, port: port, auto_close: nil, leases: MapSet.new()}}
+      {:ok, port, name} ->
+        info = %{root: root, backend: backend}
+        info = if name, do: Map.put(info, :container, name), else: info
+        {:ok, _} = Registry.register(Norn.Registry, {:workspace, self()}, info)
+        {:ok, Map.merge(info, %{port: port, auto_close: nil, leases: MapSet.new()})}
 
       {:error, reason} ->
         {:stop, reason}
@@ -99,7 +99,8 @@ defmodule Norn.Environment do
     {:reply, :ok, %{s | leases: MapSet.put(s.leases, Process.monitor(pid))}}
   end
 
-  def handle_call(:info, _from, state), do: {:reply, Map.take(state, [:root, :backend]), state}
+  def handle_call(:info, _from, state),
+    do: {:reply, Map.take(state, [:root, :backend, :container]), state}
 
   def handle_call({:track, _, _}, _, %{fork: _} = s), do: {:reply, {:error, :already_tracked}, s}
 
@@ -211,8 +212,8 @@ defmodule Norn.Environment do
   defp execute_on(%{backend: :local, root: root}, operation, args),
     do: Norn.Workspace.execute(root, operation, args)
 
-  defp execute_on(%{backend: :podman, port: port}, operation, args),
-    do: Podman.execute(port, operation, args)
+  defp execute_on(%{port: port}, operation, args) when is_port(port),
+    do: Container.execute(port, operation, args)
 
   defp reply(result, state) do
     case result do
@@ -235,7 +236,7 @@ defmodule Norn.Environment do
   def handle_info(_, s), do: {:noreply, s}
 
   @impl true
-  def terminate(_reason, %{port: port}) when is_port(port), do: Podman.close(port)
+  def terminate(_reason, %{port: port}) when is_port(port), do: Container.close(port)
   def terminate(_, _), do: :ok
 
   # Reject aliases, both for the one-owner rule and to prevent a recursive

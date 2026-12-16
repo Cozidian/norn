@@ -54,8 +54,9 @@ defmodule Norn.JobSet do
          do: {:ok, [bash, "--noprofile", "--norc", "-c", command], "-"}
   end
 
-  defp command("start_container_job", :podman, root, command, id, timeout),
-    do: Norn.Environment.Podman.job(root, command, id, timeout)
+  defp command("start_container_job", backend, root, command, id, timeout)
+       when backend in [:podman, :docker],
+       do: Norn.Environment.Container.job(backend, root, command, id, timeout)
 
   defp command(_, _, _, _, _, _), do: {:error, :backend_mismatch}
 

@@ -981,6 +981,7 @@ defmodule Norn.Session do
       name: s.config.name,
       origin: s.config.origin,
       mode: s.config.mode,
+      container_engine: s.config.container_engine,
       memory: s.config.memory,
       auto: s.config.auto,
       reviewer: Norn.Reviewer.describe(s.config.review),

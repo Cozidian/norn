@@ -36,8 +36,9 @@ defmodule Norn.Runtime do
   end
 
   def command(id, "permissions", %{"mode" => mode} = q) when is_binary(mode) do
-    with {:ok, opts} <- Norn.settings(id) do
-      change(id, opts, mode, q["workspace"])
+    with {:ok, opts} <- Norn.settings(id),
+         {:ok, engine} <- requested_engine(q) do
+      change(id, opts, mode, q["workspace"], engine)
     end
   end
 
@@ -91,7 +92,11 @@ defmodule Norn.Runtime do
   end
 
   def command(id, "fork", %{"into" => path} = q) when is_binary(path) do
-    Norn.fork(id, if(q["podman"], do: [into: path, backend: :podman], else: [into: path]))
+    if q["podman"] || q["docker"] || Map.has_key?(q, "container_engine") do
+      with {:ok, engine} <- Norn.Options.engine(q), do: Norn.fork(id, into: path, backend: engine)
+    else
+      Norn.fork(id, into: path)
+    end
   end
 
   def command(id, "sessions", _), do: Norn.Directory.list(id)
@@ -103,11 +108,17 @@ defmodule Norn.Runtime do
 
   def command(id, "resume", %{"target" => target} = q) when is_binary(target) do
     with {:ok, store} <- history_store(id),
-         true <- Norn.Journal.exists?(store, target) do
+         true <- Norn.Journal.exists?(store, target),
+         {:ok, engine} <- history_engine(id) do
       cond do
-        is_nil(id) or q["copy"] == true -> Norn.continuation(target, store: store)
-        Norn.Directory.store(target) == {:ok, store} -> {:ok, target}
-        true -> Norn.recover(target, store: store)
+        is_nil(id) or q["copy"] == true ->
+          Norn.continuation(target, store: store, container_engine: engine)
+
+        Norn.Directory.store(target) == {:ok, store} ->
+          {:ok, target}
+
+        true ->
+          Norn.recover(target, store: store, container_engine: engine)
       end
     else
       false -> {:error, :not_found}
@@ -192,6 +203,15 @@ defmodule Norn.Runtime do
   defp history_store(nil), do: {:ok, Norn.Journal.history()}
   defp history_store(id), do: Norn.Directory.store(id)
 
+  defp history_engine(nil), do: Norn.Options.default_engine()
+
+  defp history_engine(id) do
+    with {:ok, opts} <- Norn.settings(id), do: {:ok, opts[:container_engine]}
+  end
+
+  defp requested_engine(%{"container_engine" => engine}), do: Environment.Container.engine(engine)
+  defp requested_engine(_), do: {:ok, nil}
+
   @doc false
   def describe(s) do
     env = if s.environment, do: Environment.info(s.environment)
@@ -207,13 +227,13 @@ defmodule Norn.Runtime do
   defp note("forget", env, %{"scope" => scope, "key" => key}), do: Memory.forget(scope, env, key)
   defp note(_, _, _), do: {:error, :invalid_request}
 
-  defp change(_, _, mode, _) when mode not in ~w(chat read agent isolated),
+  defp change(_, _, mode, _, _) when mode not in ~w(chat read agent isolated),
     do: {:error, :invalid_mode}
 
-  defp change(_, _, _, dir) when not (is_nil(dir) or is_binary(dir)),
+  defp change(_, _, _, dir, _) when not (is_nil(dir) or is_binary(dir)),
     do: {:error, :invalid_request}
 
-  defp change(id, opts, mode, dir) do
+  defp change(id, opts, mode, dir, engine) do
     env = opts[:environment]
     current = env && Environment.info(env)
     path = if dir, do: Path.expand(dir), else: current && current.root
@@ -226,21 +246,24 @@ defmodule Norn.Runtime do
         {:error, :workspace_required}
 
       current && path == current.root && mode == "isolated" && current.backend == :local ->
-        isolate(id)
+        isolate(id, engine || opts[:container_engine])
+
+      current && path == current.root && mode == "isolated" && engine && current.backend != engine ->
+        {:error, :backend_mismatch}
 
       current && path == current.root ->
         set_mode(id, opts, mode)
 
       true ->
-        open_workspace(id, opts, path, mode)
+        open_workspace(id, opts, path, mode, engine || opts[:container_engine])
     end
   end
 
-  defp isolate(id) do
+  defp isolate(id, engine) do
     with {:ok, child} <-
            Norn.fork(id,
              into: Tools.Family.destination("isolated"),
-             backend: :podman,
+             backend: engine,
              context: :empty
            ) do
       with {:ok, opts} <- Norn.settings(child),
@@ -254,8 +277,8 @@ defmodule Norn.Runtime do
     end
   end
 
-  defp open_workspace(id, opts, path, mode) do
-    backend = if mode == "isolated", do: :podman, else: :local
+  defp open_workspace(id, opts, path, mode, engine) do
+    backend = if mode == "isolated", do: engine, else: :local
 
     with {:ok, env, created} <- workspace(path, backend) do
       result =

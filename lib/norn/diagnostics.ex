@@ -4,20 +4,22 @@ defmodule Norn.Diagnostics do
   fields. No provider callbacks, credential stores, shell commands or
   workspace operations are needed. A session ID must already be live.
   """
-  @programs ~w(codex bash python3 pdftotext podman secret-tool gcloud bwrap prlimit node chromium)
+  @programs ~w(codex bash python3 pdftotext podman docker secret-tool gcloud bwrap prlimit node chromium)
   @tools ~w(read_file create_file replace_text apply_patch bash run_command start_job
             start_container_job read_document create_document memory_search preview_page view_image export_file)
 
   def report(id \\ nil) do
     with {:ok, session} <- capabilities(id) do
       root = Norn.Journal.root()
+      {status, engine} = config(Path.join(root, "config.json"))
 
       {:ok,
        %{
          "norn" => to_string(Application.spec(:norn, :vsn)),
          "elixir" => System.version(),
          "otp" => System.otp_release(),
-         "config" => config(Path.join(root, "config.json")),
+         "config" => status,
+         "container_engine" => engine,
          "storage" => %{
            "runtime" => directory(root),
            "history" => directory(Path.join(root, "history")),
@@ -32,20 +34,26 @@ defmodule Norn.Diagnostics do
   defp config(file) do
     case File.lstat(file) do
       {:error, :enoent} ->
-        "defaults"
+        {"defaults", "podman"}
 
       {:ok, %{type: :regular, size: size}} when size <= 1_048_576 ->
         case Norn.Options.config(%{}) do
-          {:ok, _} -> "loaded"
-          {:error, :unknown_profile} -> "unknown_profile"
-          _ -> "invalid"
+          {:ok, opts} ->
+            {:ok, engine} = Norn.Options.engine(opts)
+            {"loaded", to_string(engine)}
+
+          {:error, :unknown_profile} ->
+            {"unknown_profile", nil}
+
+          _ ->
+            {"invalid", nil}
         end
 
       {:ok, _} ->
-        "unchecked"
+        {"unchecked", nil}
 
       _ ->
-        "unreadable"
+        {"unreadable", nil}
     end
   end
 
@@ -66,7 +74,8 @@ defmodule Norn.Diagnostics do
 
   defp capabilities(id) do
     with %{} = s <- Norn.info(id, history: :none) do
-      workspace = if s.environment, do: to_string(Norn.Environment.info(s.environment).backend)
+      environment = if s.environment, do: Norn.Environment.info(s.environment)
+      workspace = if environment, do: to_string(environment.backend)
 
       grants =
         for {name, choice} <- Map.take(s.permissions, @tools),
@@ -76,6 +85,7 @@ defmodule Norn.Diagnostics do
       {:ok,
        %{
          "workspace" => workspace,
+         "container" => environment && environment[:container],
          "mode" => s.mode || "custom",
          "auto" => s.auto,
          "remembered" => Enum.sum(Map.values(s.remembered)),

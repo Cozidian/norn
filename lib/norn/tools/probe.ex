@@ -7,7 +7,9 @@ defmodule Norn.Tools.Probe do
 
     case run(operations, config, info, :ok, "") do
       {:ok, output} ->
-        suffix = if info.backend == :podman, do: "\nexit status 0\n", else: "\nexit status 0"
+        suffix =
+          if info.backend in [:podman, :docker], do: "\nexit status 0\n", else: "\nexit status 0"
+
         {:ok, output <> suffix}
 
       {:absent, code, output} ->
@@ -56,7 +58,9 @@ defmodule Norn.Tools.Probe do
     end
   end
 
-  defp perform(:pwd, _, %{backend: :podman}), do: {:ok, "/workspace\n"}
+  defp perform(:pwd, _, %{backend: backend}) when backend in [:podman, :docker],
+    do: {:ok, "/workspace\n"}
+
   defp perform(:pwd, _, %{root: root}), do: {:ok, root <> "\n"}
   defp perform({:text, text}, _, _), do: {:ok, text}
 

@@ -53,6 +53,7 @@ defmodule Norn do
     :image,
     :stream,
     :managed_environment,
+    :container_engine,
     :mode,
     :memory,
     :skills
@@ -240,6 +241,8 @@ defmodule Norn do
     auto = Keyword.get(opts, :auto, true)
 
     with :ok <- validate_limits(limits, policy),
+         {:ok, engine} <-
+           Environment.Container.engine(Keyword.get(opts, :container_engine, :podman)),
          :ok <- validate_auto(auto),
          :ok <- validate_text(opts[:system], opts[:name]),
          :ok <- check_owner(opts[:owner]),
@@ -271,6 +274,7 @@ defmodule Norn do
         memory: opts[:memory],
         stream: opts[:stream],
         managed_environment: opts[:managed_environment],
+        container_engine: engine,
         image: opts[:image]
       }
 

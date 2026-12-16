@@ -160,6 +160,18 @@ defmodule Norn.TUITest do
     State.key(s, :quit)
   end
 
+  test "workspace picker puts the preferred isolation engine first and pins shared containers",
+       c do
+    config = Keyword.put(c.config, :container_engine, :docker)
+    s = State.init(config, nil) |> loaded() |> keys("\r/permissions\risolated")
+    assert [{"isolated · Docker", _}, {"isolated · Podman", _}] = s.menu.rows
+    assert [{"isolated · Podman", _}] = Menu.filter(s.menu, "podman").rows
+    open = %{s | menu: nil, root: File.cwd!(), backend: "docker"}
+    picker = keys(open, "/permissions\r")
+    assert [{"isolated · Docker", _}] = Menu.filter(picker.menu, "isolated").rows
+    assert Menu.filter(picker.menu, "agent").rows == []
+  end
+
   test "an unknown model cannot start a session, including via /new", c do
     s = State.init([model: "oops"] ++ c.config, nil) |> loaded()
     assert is_nil(s.id)

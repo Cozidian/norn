@@ -35,7 +35,11 @@ Run `MIX_ENV=core mix run examples/events.exs` for a [headless example](examples
 
 `./norn` opens the interactive terminal. Choose a provider, then filter its model list by typing. Use ↑ and ↓ to move and Enter to select. Confirm the directory and permission mode or press Esc for conversation only. Press `$` for skills, `@` for files or `/` for commands. Choosing a model sends no prompt.
 
-## Moving to 0.13
+## Moving to 0.14
+
+Choose **isolated · Docker** or **isolated · Podman** from `/permissions`. The configured engine appears first. Run `/doctor` to see the worker name in your container dashboard. See [worker setup](#container-engines-on-linux) to build the image and choose a default.
+
+### Features introduced in 0.13
 
 The terminal shows **History off** during ephemeral chats. Local history stays enabled by default. Run `./norn history prune --days 30` to preview eligible journals and add `--apply` to remove them. Only cleanly closed standalone sessions have a close record. Older journals without that record are preserved. See [history cleanup](RUNTIME.md#clean-up-local-history) for the full scope.
 
@@ -136,7 +140,7 @@ Run `./norn`, `./norn tui` or `./norn chat` in a terminal. Use `./norn chat --pl
 | Chat | Conversation without workspace tools |
 | Read | List, glob, search, read and check files |
 | Agent | Read, edit and propose host Bash commands under the selected approval rules |
-| Isolated | Edit and run commands in a Podman worker with a writable workspace |
+| Isolated | Edit and run commands in a Docker or Podman worker with a writable workspace |
 
 **Auto is the default.** In Agent and Isolated, ordinary reads, new project files and small reversible edits can go ahead. Norn asks about sensitive paths, destructive edits, shell scripts, background jobs and persistent changes. Use `/auto` to switch to **Ask** for every tool, or start with `--approve`. See [what Auto checks](RUNTIME.md#tool-approvals).
 
@@ -151,7 +155,7 @@ At a review, read the request, choose with the arrows or a shortcut, then press 
 
 Host commands still need their own approval. `/auto reset` clears remembered choices. Press PgUp or PgDn to read a long request. Esc cancels the turn.
 
-**Host Bash runs as your OS user and can reach outside the workspace.** Use [Podman](#rootless-podman-on-linux) for container execution. Supplying `--workspace` alone grants read access. Auto only applies to tools the session has.
+**Host Bash runs as your OS user and can reach outside the workspace.** Use [Isolated mode](#container-engines-on-linux) for container execution. Supplying `--workspace` alone grants read access. Auto only applies to tools the session has.
 
 To try an installed game skill, choose Directory and enter a path such as `~/Games/vibes/backgammon`. Confirm Agent, type `$game` and pick the skill. Ask it to copy its declared template into `index.html` and edit that copy. Open `/changes` to review recent text edits and undo a change.
 
@@ -244,16 +248,35 @@ Norn.close_environment(Norn.info(alternative).environment)
 
 Fork an idle session into a new directory outside the source. The parent directory must exist. A fork carries the model, tools and completed history. Pass `context: :empty` to keep only the system message. The workspace copy includes uncommitted changes, dotfiles, ignored files and potentially secrets. It skips `.git`, symlinks and special files. Running processes and database state stay behind. Preview changes with `Norn.diff(alternative)` and apply selected files with `Norn.merge(alternative, ["guide.md"])` while both environments are live.
 
-### Rootless Podman on Linux
+### Container engines on Linux
 
-Build the worker image from this checkout. Repeat the build when the worker or file tools change.
+Podman is the default. Rootless Podman runs as your user without a daemon. Docker uses your local Docker daemon, so workers appear in tools such as LazyDocker. The two engines have separate image stores. Build the worker for each engine you use and rebuild after changes to the worker or file tools. Norn never pulls a worker or switches engines on failure.
+
+For Docker, use a local Linux daemon with a Unix socket and a workspace writable by your numeric user and group IDs. Remote SSH and TCP contexts are rejected.
+
+```sh
+docker build -f Containerfile -t localhost/norn-worker:dev .
+./norn tui --mode isolated --workspace . --container-engine docker
+docker ps --filter name=norn-
+```
+
+#### Rootless Podman on Linux
 
 ```sh
 podman build -t localhost/norn-worker:dev .
-mix norn --provider openrouter --model VENDOR/MODEL_ID --workspace /path/to/disposable-copy --podman --write --shell
+./norn tui --mode isolated --workspace . --container-engine podman
+podman ps --filter name=norn-
 ```
 
-In Elixir, use `backend: :podman` when opening an environment or forking. Add `Norn.Tools.Shell` explicitly to the session's tools to grant command execution. The local workspace backend rejects container shell calls. Separately granted host programs require approval for each distinct argument list.
+#### Choosing the default
+
+To prefer Docker, merge this setting into [your private config](RUNTIME.md#profiles-and-budgets). Use `"podman"` to switch back. The setting only selects an engine for isolation. It leaves normal chats and local workspaces unchanged.
+
+```json
+{"defaults":{"container_engine":"docker"}}
+```
+
+For custom tool sets, `--docker` or `--podman` opens a container workspace. Add `--write` for file edits and `--shell` for commands. In Elixir, use `backend: :docker` or `backend: :podman` when opening an environment or forking. Add `Norn.Tools.Shell` explicitly to grant command execution. The local workspace backend rejects container shell calls.
 
 The host owns sessions and model calls. A persistent Elixir worker in each container handles workspace operations. The worker runs without external networking and mounts **the selected directory read-write**. Shell access grants arbitrary commands in that container, including changes to mounted files even without `--write`. Use a disposable fork for experiments. Keep credentials and sensitive files outside it.
 
@@ -279,7 +302,7 @@ end
 
 Extensions are trusted Elixir code running on the host. Tools may also use typed JSON schemas. Use the [environment API](lib/norn/environment.ex) to route file operations to the selected backend.
 
-## Scope of 0.13
+## Scope of 0.14
 
 - Each session accepts one active prompt and up to 16 pending messages within 128 KiB. Each environment serializes its operations. External editors and other runtimes can still change files.
 - Norn's model loop allows 12 model calls by default and up to 16 tools per response. The number of model calls is configurable with `max_steps:`. Codex manages its own loop. Inspect the actual results before relying on an answer.
@@ -305,12 +328,12 @@ mix compile --warnings-as-errors
 mix test --warnings-as-errors
 mix escript.build
 bash test/cli_smoke.sh
-# With the worker image built and rootless Podman available
-mix test --include podman
+# With worker images built for the selected engines
+mix test --include podman --include docker
 ```
 
 The default tests require Python 3. They exercise Ollama over loopback, simulate the cloud APIs and run a local Codex protocol fixture. They require no model downloads, API credentials or paid calls.
 
-Use `bash scripts/package.sh v0.13.0` to build and verify the release assets locally under `dist/v0.13.0/`. A version tag must match the executable. The [release job](.github/workflows/ci.yml) publishes the tested executable, checksum and both licenses only after the main and rootless Podman jobs succeed on a pushed version tag. Branch builds and pull requests never publish.
+Use `bash scripts/package.sh v0.14.0` to build and verify the release assets locally under `dist/v0.14.0/`. A version tag must match the executable. The [release job](.github/workflows/ci.yml) publishes the tested executable, checksum and both licenses only after the main, Docker and rootless Podman jobs succeed on a pushed version tag. Branch builds and pull requests never publish.
 
 Design influences include [Pi](https://github.com/earendil-works/pi), the [Microsoft Copilot SDK](https://github.com/microsoft/copilot-sdk) and the earlier [Loom](https://github.com/Cozidian/loom) experiments. The terminal draws inspiration from Codex, Claude Code and Grok Build.

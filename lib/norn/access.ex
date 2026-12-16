@@ -48,7 +48,10 @@ defmodule Norn.Access do
 
   def job?(config, "start_container_job") do
     match?({Tools.Shell, _}, config.catalog["run_command"]) and
-      match?({{Tools.Jobs, :podman}, _}, config.catalog["start_container_job"]) and
+      match?(
+        {{Tools.Jobs, kind}, _} when kind in [:container, :podman],
+        config.catalog["start_container_job"]
+      ) and
       action(config, "start_container_job") == :ask
   end
 
@@ -59,6 +62,7 @@ defmodule Norn.Access do
       model: config.model,
       owner: config.owner,
       environment: config.environment,
+      container_engine: config.container_engine,
       tools: config.catalog |> Map.values() |> Enum.map(&elem(&1, 0)) |> Enum.uniq(),
       mode: config.mode,
       memory: config.memory,
@@ -198,10 +202,10 @@ defmodule Norn.Access do
       mode in ["read", "agent", "isolated"] and is_nil(env) ->
         {:error, :workspace_required}
 
-      mode == "isolated" and backend != :podman ->
+      mode == "isolated" and backend not in [:podman, :docker] ->
         {:error, :podman_required}
 
-      mode == "agent" and backend == :podman ->
+      mode == "agent" and backend in [:podman, :docker] ->
         {:error, :use_isolated_mode}
 
       true ->
@@ -236,7 +240,7 @@ defmodule Norn.Access do
                 Tools.Code,
                 Tools.Write,
                 Tools.Shell,
-                {Tools.Jobs, :podman},
+                {Tools.Jobs, :container},
                 Tools.Family
               ]
           end
@@ -254,13 +258,15 @@ defmodule Norn.Access do
         match?({Norn.MCP, _}, tool) or tool in [Tools.Jobs, Tools.Artifacts]
       end)
 
-    if backend == :podman do
+    if backend in [:podman, :docker] do
       Map.reject(catalog, fn {_, {tool, _}} ->
         tool in [Tools.Documents, Tools.CreateDocument]
       end)
     else
       Map.delete(catalog, "run_command")
-      |> Map.reject(fn {_, {tool, _}} -> tool == {Tools.Jobs, :podman} end)
+      |> Map.reject(fn {_, {tool, _}} ->
+        tool in [{Tools.Jobs, :container}, {Tools.Jobs, :podman}]
+      end)
     end
   end
 end

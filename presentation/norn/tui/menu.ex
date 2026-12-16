@@ -52,20 +52,31 @@ defmodule Norn.TUI.Menu do
 
   def commands, do: new(:commands, "Commands", @commands)
 
-  def permissions(dir, container?, copying?) do
+  def permissions(dir, container?, copying?, engine) do
     path = if File.dir?(dir), do: dir, else: "Create " <> dir
 
-    modes = [
-      {"agent", "Workspace edits and host Bash · /auto for reviews"},
-      {"read", "Read, search and inspect files"},
-      {"isolated",
-       if(copying?,
-         do: "Fork into a temporary Podman copy",
-         else: "Podman · can change files in this directory"
-       )},
-      {"chat", "Conversation only · disable workspace tools"},
-      {"directory", "Choose another directory…"}
-    ]
+    engines = if container?, do: [engine], else: [engine | ["docker", "podman"] -- [engine]]
+
+    isolated =
+      for name <- engines do
+        detail =
+          if copying?,
+            do: "Fork into a temporary copy",
+            else: "Can change files in this directory"
+
+        {"isolated · " <> String.capitalize(name), detail}
+      end
+
+    modes =
+      [
+        {"agent", "Workspace edits and host Bash · /auto for reviews"},
+        {"read", "Read, search and inspect files"}
+      ] ++
+        isolated ++
+        [
+          {"chat", "Conversation only · disable workspace tools"},
+          {"directory", "Choose another directory…"}
+        ]
 
     modes = if container?, do: List.keydelete(modes, "agent", 0), else: modes
     new({:permissions, dir}, "Workspace permissions", modes) |> Map.put(:path, path)

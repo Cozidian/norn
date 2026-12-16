@@ -1,6 +1,6 @@
 # Runtime verification
 
-The checks below define the scope of Norn 0.13. Green means the listed behavior has been exercised. External provider availability is tracked separately.
+The checks below define the scope of Norn 0.14. Green means the listed behavior has been exercised. External provider availability is tracked separately.
 
 | Area | Verified behavior | Evidence |
 |---|---|---|
@@ -15,13 +15,13 @@ The checks below define the scope of Norn 0.13. Green means the listed behavior 
 | 🟢 Headless runtime | Compile and exercise the runtime without presentation modules. Check compiled dependencies and terminal I/O in CI. | [Architecture tests](test/architecture_test.exs), [CI](.github/workflows/ci.yml) |
 | 🟢 Diagnostics | Inspect effective grants, configuration and local programs without invoking providers or opening saved sessions. | [Runtime checks](test/diagnostics_test.exs), [socket tests](test/integration/service_test.exs), [terminal checks](test/tui_smoke.py) |
 | 🟢 Client consistency | Reconnect to a pending approval in a new TUI process. Check shared turn selections, tool events and merge permissions after a downgrade. | [Service tests](test/integration/service_test.exs), [terminal smoke test](test/tui_smoke.py) |
-| 🟢 Workspace modes | Live grant changes, approval-gated Bash and edits, globbing, Podman execution and child visibility. | [Access tests](test/access_test.exs), [Podman tests](test/integration/podman_test.exs), [terminal tests](test/presentation/tui_test.exs) |
+| 🟢 Workspace modes | Live grant changes, approval-gated Bash and edits, globbing, Docker and Podman execution and child visibility. | [Access tests](test/access_test.exs), [Container tests](test/integration/container_test.exs), [terminal tests](test/presentation/tui_test.exs) |
 | 🟢 Memory | Private per-project and global notes, consent, cross-process recall and deletion. | [Access tests](test/access_test.exs), [CLI smoke test](test/cli_smoke.sh) |
 | 🟢 Skill handoffs | Linked skill instructions, declared templates, isolated paths and exclusive asset copying. | [Skill tests](test/skills_test.exs) |
 | 🟢 OTP supervision | A crashed model leaves the session usable. A killed session can recover from its journal. | [Session tests](test/norn_test.exs), [recovery tests](test/runtime_test.exs) |
 | 🟢 Provider adapters | OpenAI, Anthropic, Gemini, OpenRouter, Ollama and Codex handle model messages and tools through their adapters. | [Cloud fixtures](test/cloud_test.exs), [Ollama loopback](test/integration/ollama_test.exs), [Codex fixture](test/integration/codex_test.exs) |
 | 🟢 Shared sessions | Independent clients can observe, interrupt and grant actions on the same session. | [Socket tests](test/integration/service_test.exs) |
-| 🟢 Isolated environments | A Podman fork can execute independently. A live fork can merge selected text edits with conflict checks. | [Container test](test/integration/podman_test.exs), [merge tests](test/capabilities_test.exs) |
+| 🟢 Isolated environments | Docker and Podman forks run independently with named workers and shared file ownership. A live fork can merge selected text edits with conflict checks. | [Container test](test/integration/container_test.exs), [merge tests](test/capabilities_test.exs) |
 | 🟢 Persistence | A write survives a failed turn with its evidence intact. Branches can copy a chosen number of turns. | [Runtime tests](test/runtime_test.exs) |
 | 🟢 Context | Bounded working history keeps whole recent turns. Token and cost limits persist across recovery. | [Runtime tests](test/runtime_test.exs) |
 | 🟢 Streaming | Early deltas can arrive before the response ends. Partially received tools are withheld. Runs can be cancelled. | [Stream tests](test/streaming_test.exs), [service tests](test/integration/service_test.exs) |
@@ -37,7 +37,7 @@ The checks below define the scope of Norn 0.13. Green means the listed behavior 
 | 🟢 CLI | Multiline stdin becomes a single prompt. Failed runs return nonzero. | [CLI verification](test/cli_smoke.sh), [configuration and history](RUNTIME.md) |
 | 🟢 Interactive terminal | Model validation, skill preview, file selection, approvals, prompt recall and terminal restoration. | [Keyboard and rendering tests](test/presentation/tui_test.exs), [terminal smoke test](test/tui_smoke.py), [turn permissions](test/skills_test.exs) |
 | 🟢 Steering and queues | Correct active work, pause, edit, recover and resume pending turns with fresh access checks. | [Queue tests](test/inbox_test.exs), [Codex fixture](test/integration/codex_test.exs) |
-| 🟢 Background commands | Enforce deadlines and cancellation, bound output and clean up jobs when a session exits. | [Job tests](test/job_test.exs), [Podman tests](test/integration/podman_test.exs) |
+| 🟢 Background commands | Enforce deadlines and cancellation, bound output and clean up jobs when a session exits. | [Job tests](test/job_test.exs), [Container tests](test/integration/container_test.exs) |
 | 🟢 Changes | Preview approved text operations and refuse undo if another writer changed the file. | [Edit tests](test/edits_test.exs) |
 | 🟢 Navigation and handoff | Paginate large histories, track peers and copy only completed dialogue to a new model. | [Directory](test/directory_test.exs), [transcripts](test/transcript_test.exs), [handoff](test/handoff_test.exs) |
 | 🟢 Context and persistence | Fit large tool outputs into the byte budget and recover incrementally from private journals. | [Context](test/context_test.exs), [journal](test/journal_test.exs) |
@@ -45,7 +45,7 @@ The checks below define the scope of Norn 0.13. Green means the listed behavior 
 
 ## Manual verification
 
-All 0.13 provider checks use offline fixtures or loopback servers. Live logins, account entitlements and model performance remain unverified for this version.
+All 0.14 provider checks use offline fixtures or loopback servers. Live logins, account entitlements and model performance remain unverified for this version.
 
 Earlier 0.8 verification results follow.
 
@@ -58,6 +58,6 @@ Earlier manual checks are recorded here for context.
 - A live Codex request through an existing ChatGPT CLI profile returned the requested synthetic text. The other providers were tested with fixtures and local HTTP. **Live inference on those five providers remains unverified.**
 - LibreOffice opened Norn-generated Word and spreadsheet files, exported both as PDFs, and preserved the sample text and values. Norn extracted the expected text from the Word document's PDF with Poppler.
 
-The separate Podman CI job builds the worker from the checkout and runs the isolated integration suite rootless. The main job uses offline fixtures and independent CLI processes. Bubblewrap and browser checks run separately on Linux with `mix test --include bubblewrap`.
+Separate CI jobs build the worker from the checkout and run the same isolated integration tests with Docker and rootless Podman. The main job uses offline fixtures and independent CLI processes. Bubblewrap and browser checks run separately on Linux with `mix test --include bubblewrap`.
 
 See the [runtime guide](RUNTIME.md) for trust boundaries, limits, platform requirements and usage.

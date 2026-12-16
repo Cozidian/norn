@@ -6,7 +6,7 @@ defmodule Norn.TUI.Jobs do
   def running?(job), do: job.status in ["running", "stopping"]
 
   def run(s, command) do
-    name = if s.backend == "podman", do: "start_container_job", else: "start_job"
+    name = if s.backend in ["podman", "docker"], do: "start_container_job", else: "start_job"
     args = %{"name" => name, "arguments" => %{"command" => command}}
 
     cond do

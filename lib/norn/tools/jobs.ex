@@ -1,7 +1,7 @@
 defmodule Norn.Tools.Jobs do
   @moduledoc "Session-scoped background work. Each launch checks the exact command and timeout."
 
-  def tools(:podman) do
+  def tools(kind) when kind in [:container, :podman] do
     [start | other] = tools()
 
     [
@@ -9,7 +9,7 @@ defmodule Norn.Tools.Jobs do
         start
         | name: "start_container_job",
           description:
-            "Propose a background /bin/sh command in a separate network-disabled Podman container with this workspace mounted read-write. Requires approval. Default five minutes, maximum thirty. Review with job_output.",
+            "Propose a background /bin/sh command in a separate network-disabled container with this workspace mounted read-write. Requires approval. Default five minutes, maximum thirty. Review with job_output.",
           schema:
             put_in(
               start.schema,
@@ -67,7 +67,8 @@ defmodule Norn.Tools.Jobs do
   def bind(config, session, run) do
     catalog =
       Map.new(config.catalog, fn
-        {name, {mod, spec}} when mod in [__MODULE__, {__MODULE__, :podman}] ->
+        {name, {mod, spec}}
+        when mod in [__MODULE__, {__MODULE__, :container}, {__MODULE__, :podman}] ->
           {name, {{__MODULE__, {session, run}}, spec}}
 
         entry ->

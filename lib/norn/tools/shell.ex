@@ -1,6 +1,6 @@
 defmodule Norn.Tools.Shell do
   @moduledoc """
-  Explicitly grant shell access inside a Podman environment. A command has
+  Explicitly grant shell access inside a container environment. A command has
   access to the whole mounted workspace, including uncommitted changes.
   """
   @behaviour Norn.Tool
@@ -22,8 +22,11 @@ defmodule Norn.Tools.Shell do
 
   def call(name, args, env) do
     case Norn.Environment.info(env) do
-      %{backend: :podman} -> Norn.Environment.execute(env, name, args)
-      _ -> {:error, :podman_required}
+      %{backend: backend} when backend in [:podman, :docker] ->
+        Norn.Environment.execute(env, name, args)
+
+      _ ->
+        {:error, :podman_required}
     end
   end
 end

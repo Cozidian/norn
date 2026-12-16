@@ -31,7 +31,8 @@ defmodule Norn.Options do
         if selected, do: get_in(config, ["profiles", selected]) || @profiles[selected], else: %{}
 
       if is_map(profile) do
-        {:ok, (config["defaults"] || %{}) |> Map.merge(profile) |> Map.merge(flags)}
+        opts = (config["defaults"] || %{}) |> Map.merge(profile) |> Map.merge(flags)
+        with {:ok, _} <- engine(opts), do: {:ok, opts}
       else
         {:error, :unknown_profile}
       end
@@ -64,10 +65,25 @@ defmodule Norn.Options do
     end
   end
 
-  def build(flags, store) do
-    flags = if flags["mode"] == "isolated", do: Map.put(flags, "podman", true), else: flags
+  # A preference selects an engine only when isolation is requested.
+  # --podman and --docker also request a container for a custom tool set.
+  def engine(%{"podman" => true, "docker" => true}), do: {:error, :conflicting_engines}
+  def engine(%{"podman" => true}), do: {:ok, :podman}
+  def engine(%{"docker" => true}), do: {:ok, :docker}
 
-    with :ok <- check(flags),
+  def engine(flags),
+    do: Norn.Environment.Container.engine(Map.get(flags, "container_engine", "podman"))
+
+  def default_engine do
+    with {:ok, flags} <- config(%{}), do: engine(flags)
+  end
+
+  def build(flags, store) do
+    isolated = flags["mode"] == "isolated" || flags["podman"] || flags["docker"]
+
+    with {:ok, engine} <- engine(flags),
+         flags = Map.put(flags, :container, if(isolated, do: engine)),
+         :ok <- check(flags),
          {:ok, skills} <- Norn.Skills.configure(flags),
          {:ok, system} <- instructions(flags, skills),
          {:ok, host} <- Tools.Host.configure(flags["host_command"]),
@@ -97,6 +113,7 @@ defmodule Norn.Options do
           tools: tools ++ mcp ++ children ++ host,
           skills: skills,
           environment: env,
+          container_engine: engine,
           policy: policy,
           auto: Map.get(flags, "auto", true) and flags["approve"] != true,
           reviewer: Map.get(flags, "reviewer", :auto),
@@ -148,19 +165,19 @@ defmodule Norn.Options do
       f["mode"] == "isolated" && (f["mcp"] || f["delegate"]) ->
         {:error, :incompatible_mode}
 
-      f["host_command"] && (f["podman"] || f["share"]) ->
+      f["host_command"] && (f[:container] || f["share"]) ->
         {:error, :host_requires_local_session}
 
       f["workspace"] && f["share"] ->
         {:error, :choose_workspace_or_share}
 
-      f["shell"] && !f["podman"] ->
+      f["shell"] && !f[:container] ->
         {:error, :podman_required}
 
-      f["documents"] && f["podman"] ->
+      f["documents"] && f[:container] ->
         {:error, :local_documents_only}
 
-      (f["podman"] || f["write"] || f["instructions"]) && !(f["workspace"] || f["share"]) ->
+      (f[:container] || f["write"] || f["instructions"]) && !(f["workspace"] || f["share"]) ->
         {:error, :workspace_required}
 
       f["instructions"] && !f["workspace"] ->
@@ -174,17 +191,17 @@ defmodule Norn.Options do
   defp environment(%{"share" => id} = flags) do
     with %{environment: env} when is_pid(env) <- Norn.info(id, history: :none),
          %{backend: backend} <- Norn.Environment.info(env) do
-      if (flags["podman"] && backend != :podman) || (flags["documents"] && backend == :podman),
-        do: {:error, :backend_mismatch},
-        else: {:ok, env, nil}
+      if (flags[:container] && backend != flags[:container]) ||
+           (flags["documents"] && backend != :local),
+         do: {:error, :backend_mismatch},
+         else: {:ok, env, nil}
     else
       _ -> {:error, :no_environment}
     end
   end
 
   defp environment(%{"workspace" => path} = flags) do
-    with {:ok, env} <-
-           Norn.environment(path, backend: if(flags["podman"], do: :podman, else: :local)),
+    with {:ok, env} <- Norn.environment(path, backend: flags[:container] || :local),
          do: {:ok, env, env}
   end
 

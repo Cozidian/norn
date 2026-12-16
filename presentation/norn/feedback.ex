@@ -149,11 +149,11 @@ defmodule Norn.Feedback do
   end
 
   defp describe("run_command", %{"command" => command}) do
-    "Podman shell · can modify or delete workspace files\n" <> script(command)
+    "Container shell · can modify or delete workspace files\n" <> script(command)
   end
 
   defp describe("start_container_job", %{"command" => command} = args) do
-    "Podman background job · writable workspace, no network\n" <>
+    "Container background job · writable workspace, no network\n" <>
       "Runs for up to #{args["timeout_ms"] || 300_000} ms.\n" <> script(command)
   end
 

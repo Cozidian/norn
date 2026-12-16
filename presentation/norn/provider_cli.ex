@@ -12,7 +12,7 @@ defmodule Norn.ProviderCLI do
   mix norn logout PROVIDER [--oauth]
   mix norn quota openrouter|codex
   mix norn --provider PROVIDER --model ID [--workspace DIR] [--write]
-           [--podman] [--shell] [--resume FILE]
+           [--podman | --docker] [--shell] [--resume FILE]
   """
 
   def run(["providers"]) do
@@ -342,6 +342,24 @@ defmodule Norn.ProviderCLI do
   def error(:podman_start_failed),
     do: "Could not start Podman. Build the local worker image as described in RUNTIME.md."
 
+  def error(:docker_start_failed),
+    do:
+      "Could not start Docker. Check docker info and build localhost/norn-worker:dev with docker build -f Containerfile -t localhost/norn-worker:dev ."
+
+  def error(:docker_not_installed), do: "Docker is missing. Install Docker or select Podman."
+
+  def error(:local_docker_required),
+    do: "Choose a local Docker context with a Linux Unix socket or select Podman."
+
+  def error(:podman_not_installed), do: "Podman is missing. Install Podman or select Docker."
+  def error(:invalid_container_engine), do: "Choose docker or podman as the container engine."
+  def error(:conflicting_engines), do: "Select only one container engine."
+
+  def error(:podman_required),
+    do: "Choose a Docker or Podman workspace to use the container shell."
+
+  def error(:backend_mismatch), do: "The shared workspace uses a different engine."
+
   def error(:workspace_required), do: "Start with --workspace DIR to grant workspace access."
   def error(:invalid_attachments), do: "Attach at most 12 text files per turn."
   def error({:attachment, path, :denied}), do: "Could not attach #{inspect(path)} (read denied)."
@@ -436,6 +454,8 @@ defmodule Norn.ProviderCLI do
                  steering_in_flight steer_text_only superseded_by_steering stale_request
                  workspace_required invalid_attachments context_limit step_limit timeout idle_timeout codex_timeout codex_login_required
                  job_limit jobs_running job_finished unknown_job unknown_edit job_unavailable tool_only message_too_large
+                 invalid_container_engine conflicting_engines docker_not_installed podman_not_installed local_docker_required
+                 docker_start_failed podman_start_failed podman_required backend_mismatch
                  invalid_session_name ephemeral_history service_requires_journal denied preview_unavailable no_change
                  text_not_found ambiguous_match unknown_skill unknown_tool empty_transcript invalid_turn
                  invalid_catalog unsupported_operation pagination_limit codex_not_installed

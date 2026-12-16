@@ -73,7 +73,7 @@ defmodule Norn.Edits do
 
   # Invoked under the workspace owner's serialization. Recheck the exact
   # bytes reviewed before waiting for approval. The original operation still
-  # executes through the configured backend, including the Podman worker.
+  # executes through the configured backend, including container workers.
   def commit(name, args, before, {owner, token, run}, execute) do
     path = args["path"]
 

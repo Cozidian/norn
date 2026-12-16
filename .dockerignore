@@ -1,3 +1,4 @@
+# Shared by Docker and Podman. Send only the worker sources to the builder.
 *
 !lib/
 lib/*

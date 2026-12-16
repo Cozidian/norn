@@ -1,4 +1,4 @@
-# Using Norn 0.13
+# Using Norn 0.14
 
 Build the local executable with `mix escript.build`. Use `./norn` in the checkout or put the executable on your PATH. You need Erlang/OTP 29 on the host. All commands also work through `mix norn` with Elixir 1.20.
 
@@ -14,7 +14,7 @@ Run `/doctor` in the terminal to check the current session. If a skill loads but
 
 The report checks program names on the runtime's PATH, storage directory modes and whether the default configuration loads. A missing optional program matters only for the features that use it. The service can have a different PATH from the terminal. Compare `doctor` with `doctor --service` after updating the executable. Add `--json` at the end for scripts.
 
-These checks never start provider programs, request credentials, query a model, scan project files or reopen a closed session. The report excludes paths, key values, prompts and tool arguments. It cannot verify account access, program versions or the Podman worker image.
+These checks never start provider programs, request credentials, query a model, scan project files or reopen a closed session. The report excludes paths, key values, prompts and tool arguments. It cannot verify account access, program versions or the selected worker image.
 
 ## Run a single request
 
@@ -273,7 +273,7 @@ Open `/jobs` to filter by command, status or ID. Select a job to follow its outp
 | Mode | Where a job runs |
 |---|---|
 | Agent | Host Bash in your workspace, with your OS permissions and access outside the workspace |
-| Isolated | A separate Podman container with the same writable directory and no external network, running /bin/sh |
+| Isolated | A separate Docker or Podman container with the same writable directory and no external network, running /bin/sh |
 
 Background commands need Python 3 on a POSIX host. The [port adapter](priv/job.py) manages the OS process group. A [supervised Elixir worker](lib/norn/job.ex) owns the deadline, bounded output, cancellation and lifecycle of each job. The job can modify files concurrently with other actions. Use a separate workspace fork when needed. A program that leaves its process group may outlive a host job. Cancellation cannot undo writes.
 
@@ -311,9 +311,15 @@ The Elixir API exposes `Norn.proposal/2`, `Norn.edits/1`, `Norn.edit/2` and `Nor
 
 Each live session keeps up to 16 edits and 4 MiB of before and after text in memory. This covers `create_file`, `replace_text` and `apply_patch` with the built-in tools and an unconditional `read_file` grant. With restricted reads, Norn skips the snapshot and the extra approval-time comparison. A branch, checkpoint or recovered session gets no undo history. The journal records edit metadata. Normal tool arguments and outputs can still contain file text.
 
-Shell commands, generated documents, imports from forks and external editors are outside this history. Like a fork import, a user-requested undo works directly on the workspace directory, including the original writable Podman mount. Operations through one environment are serialized. Avoid concurrent external writers during a restore. Norn cannot lock out independent OS processes.
+Shell commands, generated documents, imports from forks and external editors are outside this history. Like a fork import, a user-requested undo works directly on the workspace directory, including the original writable container mount. Operations through one environment are serialized. Avoid concurrent external writers during a restore. Norn cannot lock out independent OS processes.
 
 ## Share or isolate files
+
+Run `./norn doctor` to check the default engine and installed programs. Build the [worker](README.md#container-engines-on-linux) in the engine you plan to use. Podman is the default. To use Docker, set `"container_engine": "docker"` in the `defaults` object in `config.json`. A profile or `--container-engine podman` can override that preference. In the TUI, type `docker` or `podman` in the permissions picker to select an engine for that workspace.
+
+Opening an isolated environment starts one `norn-worker-…` container immediately. Check `/doctor` for its exact name. It stays alive while the environment is open, even between turns. The model runs on the host. Each background command runs in a separate `norn-job-…` container. Run `docker ps --filter name=norn-` or `podman ps --filter name=norn-` as the same user to see the matching workers.
+
+Sharing keeps the original worker. A fork inherits the engine unless you supply `--docker` or `--podman` on `session fork`. Changing the default leaves existing sessions alone. Workers run without external networking, with a read-only root filesystem, dropped capabilities and a writable workspace. Use a local engine on the same machine as the runtime. Docker uses the caller's numeric UID and GID. User namespace remapping can change access to the bind mount.
 
 ```sh
 editor=$(./norn session new --provider codex --model "$MODEL_ID" --workspace "$PWD" --write --approve)
@@ -323,7 +329,7 @@ child=$(./norn session fork "$editor" /path/to/new-directory --podman)
 ./norn session merge "$child" lib/example.ex notes.md
 ```
 
-The editor and reader have independent histories and grants. They see each other's file changes. A fork gets its own copy, including dotfiles and ignored files. Choose a trusted directory free of secrets. Podman requires the [worker image](README.md#rootless-podman-on-linux). The worker has no external network and the selected directory is mounted read-write. `--shell` grants a shell inside that container, including file writes even without `--write`. Codex and trusted host extensions run on the host.
+The editor and reader have independent histories and grants. They see each other's file changes. A fork gets its own copy, including dotfiles and ignored files. Choose a trusted directory free of secrets. Each engine requires its own [worker image](README.md#container-engines-on-linux). The worker has no external network and the selected directory is mounted read-write. `--shell` grants a shell inside that container, including file writes even without `--write`. Codex and trusted host extensions run on the host.
 
 Only a live fork with its parent environment available supports `diff` and `merge`. The service keeps hashes of the initial text files in memory. `diff` previews the first 500 lines and limits each preview to 2,048 characters. Inspect full files before merging. Explicitly selected new and modified UTF-8 files up to 256 KiB can be applied if the parent still matches the baseline. A conflict blocks the selection. Binary files, deletions, and automatic conflict resolution are outside this operation. Each replacement is atomic individually. An I/O failure midway through a batch can leave earlier files applied.
 
@@ -341,7 +347,7 @@ The default TUI offers the current directory after model selection. Select Direc
 
 - `--mode chat` disables workspace tools and memory. `--mode read --workspace .` grants read tools. `glob` supports `*`, `?` and recursive `**` in relative paths, with up to 500 results.
 - `--mode agent --workspace .` grants project edits and host Bash. Bash starts in the workspace with your OS privileges and can reach other files and the network. GNU timeout limits it to 15 seconds and Norn captures up to 64 KiB.
-- `--mode isolated --workspace DIR` mounts that directory read-write in the [Podman worker](README.md#rootless-podman-on-linux). Changing a live local workspace to Isolated creates a temporary Podman fork instead. The parent keeps the original. Use `/environments` to return.
+- `--mode isolated --workspace DIR` mounts that directory read-write in the [container worker](README.md#container-engines-on-linux). Changing a live local workspace to Isolated creates a temporary container fork instead. The parent keeps the original. Use `/environments` to return.
 
 ### Tool approvals
 
@@ -368,7 +374,7 @@ The default TUI offers the current directory after model selection. Select Direc
 | Recognized literal removals of system paths | Deny before execution, including when preceded by ordinary operations |
 | Other shell requests, named host executables, background job starts and stops, workspace copies and persistent memory changes | Review before proceeding |
 
-The built-in file readers also review likely credentials in Read mode, with `--workspace` alone and in SDK sessions. These checks use file and directory names. They cannot find secrets inside ordinary files. A headless team can read ordinary files and stops with `:approval_required` on a protected read. Rebuild the Podman worker when upgrading to include the search filter.
+The built-in file readers also review likely credentials in Read mode, with `--workspace` alone and in SDK sessions. These checks use file and directory names. They cannot find secrets inside ordinary files. A headless team can read ordinary files and stops with `:approval_required` on a protected read. Rebuild the container worker when upgrading to include the search filter.
 
 An automatic text replacement must have a saved original and nonblank old and new text. For existing work, the combined old and new text is limited to 8 KiB and the matches can cover at most half the trimmed original. Larger changes are eligible when the live undo records trace the exact current bytes back to a file created in this session, including a declared skill template. A missing record or intervening outside edit breaks that chain. The 256 KiB file limit and normal conflict and undo checks still apply.
 
@@ -526,7 +532,7 @@ By default a skill can give advice without changing your computer. To let it pro
 
 Repeat `--host-command PROGRAM` to grant additional executables. The program resolves to an absolute path at session creation. Norn shows the program and argument list during review. Yes approves once. Always allow remembers the exact executable and arguments in this live session. An `allow` policy alone still requires review. Non-interactive one-shot requests deny approval prompts.
 
-**Host programs run with your OS permissions in your home directory.** They can access files, other programs, desktop services and the network. The workspace boundary does not constrain them. Choose trusted commands, inspect every argument and avoid approving shell interpreters or programs that accept arbitrary scripts. A single program can perform many actions. Sensitive arguments and captured output may enter the transcript. The tool passes arguments directly, without shell interpolation, using GNU `timeout` for a 15-second deadline. Output is limited to 64 KiB. A cancellation or timeout cannot undo a completed action. The tool is unavailable in Podman and `--share` sessions. Workspace forks and journal recovery drop the grant.
+**Host programs run with your OS permissions in your home directory.** They can access files, other programs, desktop services and the network. The workspace boundary does not constrain them. Choose trusted commands, inspect every argument and avoid approving shell interpreters or programs that accept arbitrary scripts. A single program can perform many actions. Sensitive arguments and captured output may enter the transcript. The tool passes arguments directly, without shell interpolation, using GNU `timeout` for a 15-second deadline. Output is limited to 64 KiB. A cancellation or timeout cannot undo a completed action. The tool is unavailable in container and `--share` sessions. Workspace forks and journal recovery drop the grant.
 
 ### Documents and images
 

@@ -42,9 +42,13 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  podman:
+  containers:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [podman, docker]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -54,14 +58,18 @@ jobs:
           otp-version: '29'
           elixir-version: '1.20'
       - name: Build the worker with rootless Podman
+        if: matrix.engine == 'podman'
         run: |
           test "$(podman info --format '{{.Host.Security.Rootless}}')" = true
           podman build -t localhost/norn-worker:dev .
+      - name: Build the worker with Docker
+        if: matrix.engine == 'docker'
+        run: docker build -f Containerfile -t localhost/norn-worker:dev .
       - name: Test isolated workspaces and background jobs
-        run: mix test --warnings-as-errors --only podman test/integration/podman_test.exs
+        run: mix test --warnings-as-errors --only ${{ matrix.engine }} test/integration/container_test.exs
 
   release:
-    needs: [test, podman]
+    needs: [test, containers]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 5
