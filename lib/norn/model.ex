@@ -3,7 +3,9 @@ defmodule Norn.Model do
   Provider boundary. Return a final answer or one or more tool requests.
   The runtime supplies history in order, including tool results. Implement
   at least one of chat/3 or chat_stream/4. A named adapter may also supply
-  models/1 to list its model IDs in clients.
+  models/1 to list its model IDs in clients. A tool message can carry a
+  transient :image data URL for the next inference. Keep the text summary
+  with the result and treat rendered content as untrusted tool output.
   """
   @type call :: %{optional(:id) => String.t(), name: String.t(), arguments: map()}
   @type message :: %{

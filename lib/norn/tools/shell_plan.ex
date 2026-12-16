@@ -20,7 +20,8 @@ defmodule Norn.Tools.ShellPlan do
           {:probe, ops}
 
         context.host ->
-          Tools.OutputDirectory.plan(steps, context) || Tools.Sandbox.plan(steps, config)
+          Tools.Artifacts.copy(steps, config) || Tools.OutputDirectory.plan(steps, context) ||
+            Tools.Sandbox.plan(steps, config)
 
         true ->
           nil

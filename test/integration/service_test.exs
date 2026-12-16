@@ -268,6 +268,50 @@ defmodule Norn.ServiceTest do
     stop(root, task)
   end
 
+  test "another socket client can inspect and grant the folder on the live ticket", %{root: root} do
+    task = start(root)
+    endpoint = {:socket, root}
+    workspace = Path.join(root, "workspace")
+    outputs = Path.join(root, "exports")
+    File.mkdir!(workspace)
+    File.mkdir!(outputs)
+    File.write!(Path.join(workspace, "page.html"), "sample")
+    inspect_opts = %{roots: [], variables: [], directory_roots: [outputs]}
+
+    opts = %{
+      provider: "test",
+      model: "offline",
+      mode: "agent",
+      workspace: workspace,
+      inspection: inspect_opts
+    }
+
+    {:ok, id} = Server.request(%{op: "new", options: opts}, root)
+    {:ok, _, observer} = Norn.Client.subscribe(endpoint, id)
+    dst = Path.join(outputs, "demo/page.html")
+    args = %{"path" => "page.html", "destination" => dst}
+
+    {:ok, run} =
+      Norn.Client.command(endpoint, id, "invoke", %{"name" => "export_file", "arguments" => args})
+
+    assert_receive {:norn, ^id, ^run, {:approval, key, "export_file", _}}, 2000
+    {:ok, info} = Norn.Client.command(endpoint, id, "info", %{"history" => "none"})
+
+    assert info.approval.grant == %{
+             "kind" => "export",
+             "directory" => Path.dirname(dst),
+             "source" => workspace
+           }
+
+    assert :ok = Norn.Client.command(endpoint, id, "grant", %{"request" => key})
+    assert_receive {:norn, ^id, ^run, {:finished, {:ok, _}}}, 2000
+    assert File.read!(dst) == "sample"
+    {:ok, snapshot} = Norn.Client.command(endpoint, id, "info", %{"history" => "none"})
+    assert snapshot.folder_grants == [info.approval.grant]
+    assert :ok = Norn.Client.unsubscribe(observer)
+    stop(root, task)
+  end
+
   test "socket clients share Auto and the same exact exceptions until reset", %{root: root} do
     task = start(root)
     endpoint = {:socket, root}

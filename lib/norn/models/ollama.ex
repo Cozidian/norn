@@ -14,7 +14,7 @@ defmodule Norn.Models.Ollama do
     payload = %{
       model: model,
       stream: is_function(opts[:on_delta]),
-      messages: Enum.map(messages, &message/1),
+      messages: Enum.map(Norn.Models.Cloud.tool_images(messages), &message/1),
       tools: Enum.map(tools, &tool/1)
     }
 

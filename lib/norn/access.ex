@@ -143,6 +143,23 @@ defmodule Norn.Access do
       name == "start_container_job" and action(config, "run_command") == :deny ->
         :deny
 
+      name in ~w(preview_page view_image export_file) and
+          match?({Tools.Artifacts, _}, config.catalog[name]) ->
+        required =
+          case name do
+            "export_file" -> ~w(read_file create_file)
+            "preview_page" -> ~w(read_file list_files)
+            "view_image" -> ~w(read_file)
+          end
+
+        rules = Enum.map(required, &action(config, &1))
+
+        cond do
+          config.mode != "agent" or :deny in rules -> :deny
+          selected == :ask or :ask in rules or not config.auto -> :ask
+          true -> :auto
+        end
+
       name == "copy_skill_asset" ->
         checks = [selected, action(config, "create_file"), action(config, "read_skill_resource")]
 
@@ -202,7 +219,15 @@ defmodule Norn.Access do
               [Tools.Read, Tools.Code] ++ Enum.filter(base, &(&1 == Tools.Documents))
 
             "agent" ->
-              [Tools.Read, Tools.Code, Tools.Write, Tools.Bash, Tools.Jobs, Tools.Family] ++
+              [
+                Tools.Read,
+                Tools.Code,
+                Tools.Write,
+                Tools.Bash,
+                Tools.Jobs,
+                Tools.Family,
+                Tools.Artifacts
+              ] ++
                 Enum.reject(base, &(&1 == Tools.Shell))
 
             "isolated" ->
@@ -225,7 +250,9 @@ defmodule Norn.Access do
   def fork_catalog(catalog, backend) do
     catalog =
       Map.drop(catalog, ["run_host_command", "bash"])
-      |> Map.reject(fn {_, {tool, _}} -> match?({Norn.MCP, _}, tool) or tool == Tools.Jobs end)
+      |> Map.reject(fn {_, {tool, _}} ->
+        match?({Norn.MCP, _}, tool) or tool in [Tools.Jobs, Tools.Artifacts]
+      end)
 
     if backend == :podman do
       Map.reject(catalog, fn {_, {tool, _}} ->

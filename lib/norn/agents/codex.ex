@@ -352,16 +352,22 @@ defmodule Norn.Agents.Codex do
       id: id,
       result: %{
         success: !result[:failed],
-        contentItems: [%{type: "inputText", text: result.content}]
+        contentItems: tool_content(result)
       }
     })
 
     request = %{role: :assistant, content: "", calls: [call]}
-    %{state | actions: [result, request | state.actions]}
+    %{state | actions: [Map.delete(result, :image), request | state.actions]}
   end
 
   defp tool(c, state, id, _) do
     RPC.decline(c, %{"id" => id, "method" => "item/tool/call"})
     state
+  end
+
+  @doc false
+  def tool_content(result) do
+    text = %{type: "inputText", text: result.content}
+    if url = result[:image], do: [text, %{type: "inputImage", imageUrl: url}], else: [text]
   end
 end

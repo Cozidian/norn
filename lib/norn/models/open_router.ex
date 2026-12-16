@@ -18,7 +18,7 @@ defmodule Norn.Models.OpenRouter do
 
     body = %{
       model: Keyword.fetch!(opts, :model),
-      messages: Enum.map(Cloud.linked(messages), &encode/1)
+      messages: Enum.map(Cloud.tool_images(Cloud.linked(messages)), &encode/1)
     }
 
     Cloud.post("openrouter", "/chat/completions", Cloud.tools(body, tools), opts, &parse/1)

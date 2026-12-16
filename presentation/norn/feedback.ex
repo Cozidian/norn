@@ -16,35 +16,66 @@ defmodule Norn.Feedback do
   end
 
   def approval(name, args, key, target \\ nil) do
-    review(name, args, key, target) <>
-      "\n[y] Yes once    [N] No    [a] Always allow this exact request for this session\nChoose [N] "
+    {text, _} = prompt(name, args, key, target)
+    text
+  end
+
+  def prompt(name, args, key, target) do
+    {question, folder} = ticket(name, args, key, target)
+    extra = if folder, do: "\n[s] Allow the folder scope above for this session", else: ""
+
+    {question <>
+       "\n[y] Yes once    [N] No    [a] Always allow this exact request for this session" <>
+       extra <> "\nChoose [N] ", folder}
   end
 
   def review(name, args), do: clean(describe(name, args))
 
   # Keep the original approval event shape for SDK clients. Match the live
   # ticket before showing the more restrictive execution profile.
-  def review("bash", %{"command" => cmd} = args, key, {endpoint, id}) do
+  def review(name, args, key, target), do: elem(ticket(name, args, key, target), 0)
+
+  def ticket(name, args, key, {endpoint, id})
+      when name in ~w(bash preview_page view_image export_file) do
     case Norn.Client.command(endpoint, id, "info", %{"history" => "none"}) do
+      {:ok, %{approval: %{id: ^key, name: ^name, grant: grant}}} when is_map(grant) ->
+        {folder(grant) <>
+           "\n" <> clean(inspect(args, printable_limit: :infinity, limit: :infinity)), true}
+
       {:ok, %{approval: %{id: ^key, scope: scope, reason: reason}}}
-      when scope in [
-             :disposable_copy,
-             "disposable_copy",
-             :isolated_query,
-             "isolated_query",
-             :output_directory,
-             "output_directory"
-           ] ->
-        clean(
-          scope_label(to_string(scope)) <> "\n" <> explanation(to_string(reason)) <> script(cmd)
-        )
+      when name == "bash" and
+             scope in [
+               :disposable_copy,
+               "disposable_copy",
+               :isolated_query,
+               "isolated_query",
+               :output_directory,
+               "output_directory"
+             ] ->
+        {clean(
+           scope_label(to_string(scope)) <>
+             "\n" <> explanation(to_string(reason)) <> script(args["command"])
+         ), false}
 
       _ ->
-        review("bash", args)
+        {review(name, args), false}
     end
   end
 
-  def review(name, args, _, _), do: review(name, args)
+  def ticket(name, args, _, _), do: {review(name, args), false}
+
+  def folder(grant) do
+    scope = Map.new(grant, fn {k, v} -> {to_string(k), v} end)
+    clean(folder_label(scope))
+  end
+
+  defp folder_label(%{"kind" => "preview", "directory" => dir}),
+    do:
+      "Offline preview · sends rendered images to the model\nFolder scope · pages, static assets and images under #{inspect(dir)}"
+
+  defp folder_label(%{"kind" => "export", "source" => source, "directory" => dir}),
+    do:
+      "Export text files · create or refresh unchanged session exports\nFolder scope · #{inspect(source)} → #{inspect(dir)}"
 
   defp scope_label("disposable_copy"),
     do: "Sandbox · temporary project copy · no network · changes discarded"
@@ -101,6 +132,16 @@ defmodule Norn.Feedback do
     "HOST Bash · runs as you and can access files outside the workspace\n" <> script(command)
   end
 
+  defp describe(name, args) when name in ["preview_page", "view_image"],
+    do:
+      "Offline preview · sends a rendered image to the model\n" <>
+        inspect(args, printable_limit: :infinity)
+
+  defp describe("export_file", args),
+    do:
+      "Export text outside the workspace · persists on disk\n" <>
+        inspect(args, printable_limit: :infinity)
+
   defp describe("start_job", %{"command" => command} = args) do
     "HOST Bash · background job with access outside the workspace\n" <>
       "Runs as you for up to #{args["timeout_ms"] || 300_000} ms, even after this turn.\n" <>
@@ -143,17 +184,19 @@ defmodule Norn.Feedback do
     |> Enum.map_join("\n", &("  " <> &1))
   end
 
-  def decision(_, key, "allow " <> key), do: :allow
+  def decision(name, key, input, folder \\ false)
+  def decision(_, key, "allow " <> key, _), do: :allow
 
-  def decision(_, _, input) when is_binary(input) do
+  def decision(_, _, input, folder) when is_binary(input) do
     case String.downcase(input) do
       yes when yes in ["y", "yes"] -> :allow
       always when always in ["a", "always", "always allow"] -> :always
+      scope when folder and scope in ["s", "session"] -> :grant
       _ -> :deny
     end
   end
 
-  def decision(_, _, _), do: :deny
+  def decision(_, _, _, _), do: :deny
 
   def clip(text) do
     case String.split_at(text, 2048) do

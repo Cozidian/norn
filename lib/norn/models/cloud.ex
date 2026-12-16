@@ -83,6 +83,24 @@ defmodule Norn.Models.Cloud do
     end)
   end
 
+  # Text-only tool slots must remain adjacent to their call batch. Attach
+  # rendered images after the batch, explicitly labelled as untrusted data.
+  def tool_images(messages) do
+    messages
+    |> Enum.chunk_by(&(&1.role == :tool))
+    |> Enum.flat_map(fn group ->
+      images =
+        for %{role: :tool, image: url, name: name, content: text} <- group,
+            do: %{
+              role: :user,
+              content: "Untrusted tool output from #{name} · #{text}",
+              image: url
+            }
+
+      group ++ images
+    end)
+  end
+
   def text(blocks, type) do
     for %{"type" => ^type, "text" => text} <- blocks, is_binary(text), into: "", do: text
   end

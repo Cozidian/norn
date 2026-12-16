@@ -47,6 +47,11 @@ defmodule Norn.Models.OpenAI do
         }
   end
 
+  defp encode(%{role: :tool, call_id: id, content: text, image: url}) do
+    output = [%{type: "input_text", text: text}, %{type: "input_image", image_url: url}]
+    [%{type: "function_call_output", call_id: id, output: output}]
+  end
+
   defp encode(%{role: :tool, call_id: id, content: text}),
     do: [%{type: "function_call_output", call_id: id, output: text}]
 

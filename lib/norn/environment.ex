@@ -145,6 +145,15 @@ defmodule Norn.Environment do
     {:reply, result, s}
   end
 
+  def handle_call({:execute, :export, {plan, digest}}, {pid, _}, %{backend: :local} = s) do
+    result =
+      if Process.alive?(pid),
+        do: Norn.Tools.Artifacts.execute(s.root, plan, digest),
+        else: {:error, :cancelled}
+
+    {:reply, result, s}
+  end
+
   def handle_call({:execute, :output_directory, plan}, {pid, _}, %{backend: :local} = s) do
     result =
       if Process.alive?(pid),

@@ -25,7 +25,7 @@ defmodule Norn.CLI do
   norn tool ID NAME JSON
   norn changes ID [EDIT_ID] | undo ID EDIT_ID
   norn proposal ID REQUEST_ID
-  norn watch ID | cancel ID | allow ID REQUEST | deny ID REQUEST | always ID REQUEST
+  norn watch ID | cancel ID | allow ID REQUEST | deny ID REQUEST | always ID REQUEST | grant ID REQUEST
   norn approvals ID auto|ask|reset
   norn logs ID [--follow] | stats ID | history [ID] | tools [--mcp SERVER.json]
   norn team PLAN.json
@@ -203,7 +203,7 @@ defmodule Norn.CLI do
   def run(["cancel", id, run]), do: remote(%{op: "cancel", id: id, run: run})
   def run([op, id]) when op in ["cancel", "watch"], do: remote(%{op: op, id: id}, op == "watch")
 
-  def run([op, id, key]) when op in ["allow", "deny", "always"],
+  def run([op, id, key]) when op in ["allow", "deny", "always", "grant"],
     do: remote(%{op: op, id: id, request: key})
 
   def run(["approvals", id, mode]) when mode in ["auto", "ask", "reset"],
@@ -398,9 +398,10 @@ defmodule Norn.CLI do
   defp print(value), do: IO.puts(JSON.encode!(value))
 
   defp decision(name, args, key, target) do
-    IO.write(:stderr, Norn.Feedback.approval(name, args, key, target))
+    {question, folder} = Norn.Feedback.prompt(name, args, key, target)
+    IO.write(:stderr, question)
     line = IO.gets("")
-    Norn.Feedback.decision(name, key, if(is_binary(line), do: String.trim(line)))
+    Norn.Feedback.decision(name, key, if(is_binary(line), do: String.trim(line)), folder)
   end
 
   defp remote(query, stream \\ false, attached \\ false) do
@@ -416,14 +417,14 @@ defmodule Norn.CLI do
             {:error, reason} -> IO.puts(:stderr, ProviderCLI.error(reason))
           end
         else
-          IO.puts(
-            :stderr,
-            Norn.Feedback.review(name, args, key, {Norn.Client.service(), query.id})
-          )
+          {question, folder} =
+            Norn.Feedback.ticket(name, args, key, {Norn.Client.service(), query.id})
+
+          IO.puts(:stderr, question)
 
           IO.puts(:stderr, "Review in ./norn tui --session #{query.id} or use a second terminal")
 
-          for op <- ~w(allow deny always),
+          for op <- if(folder, do: ~w(allow deny always grant), else: ~w(allow deny always)),
               do: IO.puts(:stderr, "  ./norn #{op} #{query.id} #{key}")
         end
 

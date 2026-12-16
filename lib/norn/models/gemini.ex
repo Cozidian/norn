@@ -44,7 +44,13 @@ defmodule Norn.Models.Gemini do
         %{functionResponse: with_id(response, m.call_id)}
       end
 
-    %{role: "user", parts: parts}
+    images =
+      for %{image: url} <- messages do
+        {mime, bytes} = Norn.Image.split(url)
+        %{inlineData: %{mimeType: mime, data: bytes}}
+      end
+
+    %{role: "user", parts: parts ++ images}
   end
 
   defp encode(%{replay: parts}), do: %{role: "model", parts: parts}

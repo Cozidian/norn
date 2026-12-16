@@ -116,6 +116,12 @@ defmodule Norn.Tools.Sandbox do
     end
   end
 
+  def execute(root, {:preview, dir, spec}) do
+    if root == dir or String.starts_with?(dir, root <> "/"),
+      do: preview(dir, spec),
+      else: {:error, :invalid_preview}
+  end
+
   def execute(root, {:git_status, flags}) do
     with :ok <- available(),
          {:ok, mounts} <- git_mounts(root) do
@@ -196,17 +202,90 @@ defmodule Norn.Tools.Sandbox do
     end
   end
 
-  defp isolated(mounts, argv) do
+  @external_resource Path.expand("../../../priv/preview.js", __DIR__)
+  @renderer File.read!(@external_resource)
+  @static ~w(.html .htm .css .js .mjs .svg .png .jpg .jpeg .webp .gif .woff .woff2 .ttf .ico)
+
+  defp preview(dir, spec) do
+    with :ok <- available(),
+         true <- File.regular?("/usr/bin/node"),
+         bin when is_binary(bin) <-
+           Enum.find(~w(/usr/lib/chromium/chromium /usr/bin/chromium), &File.regular?/1),
+         {:ok, _} <- Workspace.resolve("/", Path.relative_to(dir, "/")),
+         {:ok, mounts} <- assets(dir, spec),
+         argv = ["/usr/bin/node", "-e", @renderer, JSON.encode!(spec), bin],
+         {:ok, data} <- isolated(["--dir", "/workspace" | mounts], argv, :preview),
+         {:ok, <<255, 216, 255, _::binary>>} <- Base.decode64(data) do
+      {:image, "Rendered #{spec.path} · #{spec.width}×#{spec.height}",
+       "data:image/jpeg;base64," <> data}
+    else
+      missing when missing in [nil, false] -> {:error, :node_and_chromium_required}
+      {:error, reason} when is_atom(reason) -> {:error, reason}
+      _ -> {:error, :preview_failed}
+    end
+  end
+
+  defp assets(dir, spec) do
+    paths =
+      if spec.page do
+        Workspace.paths(dir, skip: ~w(node_modules _build deps target), skip_hidden: true)
+        |> Stream.filter(
+          &(Path.extname(String.downcase(&1)) in @static and Norn.Approval.ordinary?(&1))
+        )
+      else
+        [spec.path]
+      end
+
+    paths
+    |> Enum.reduce_while({[], 0, 0}, fn path, {acc, bytes, count} ->
+      with {:ok, src} <- Workspace.resolve(dir, path),
+           {:ok, %{type: :regular, size: size}} <- File.lstat(src),
+           true <- count < 256 and byte_size(src) <= 1024 and bytes + size <= 33_554_432 do
+        {:cont, {["--ro-bind", src, "/workspace/" <> path | acc], bytes + size, count + 1}}
+      else
+        false -> {:halt, {:error, :preview_asset_limit}}
+        _ -> {:halt, {:error, :sandbox_source_changed}}
+      end
+    end)
+    |> case do
+      {files, _, _} ->
+        if ("/workspace/" <> spec.path) in files,
+          do: {:ok, files},
+          else: {:error, :preview_source_missing}
+
+      error ->
+        error
+    end
+  end
+
+  defp isolated(mounts, argv, profile \\ :shell) do
     opts = ~w(--unshare-all --unshare-user --disable-userns --die-with-parent
               --new-session --cap-drop ALL --clearenv --setenv PATH /usr/bin:/bin
               --setenv HOME /tmp --setenv LANG C.UTF-8 --setenv GIT_CONFIG_NOSYSTEM 1
               --ro-bind /usr/bin /usr/bin --ro-bind /usr/lib /usr/lib
               --ro-bind-try /usr/lib64 /usr/lib64 --ro-bind-try /lib64 /lib64
-              --ro-bind /lib /lib --symlink usr/bin /bin --ro-bind /usr/share /usr/share
+              --ro-bind /lib /lib --symlink usr/bin /bin
               --dev /dev --proc /proc --size 67108864 --tmpfs /tmp)
+
+    {shared, limit} =
+      case profile do
+        :shell ->
+          {~w(--ro-bind /usr/share /usr/share), 65_536}
+
+        :preview ->
+          dirs =
+            ~w(/etc/fonts /usr/share/fonts /usr/share/fontconfig /usr/share/icu /usr/share/nodejs /var/cache/fontconfig)
+
+          {Enum.flat_map(dirs, &["--ro-bind-try", &1, &1]), 1_048_576}
+      end
+
     limits = ~w(--cpu=12 --fsize=67108864 --nofile=512 --nproc=512 --core=0 --)
-    args = opts ++ mounts ++ ~w(--remount-ro / --chdir /workspace --) ++ [@limit | limits] ++ argv
+
+    args =
+      opts ++
+        shared ++ mounts ++ ~w(--remount-ro / --chdir /workspace --) ++ [@limit | limits] ++ argv
+
     env = for {key, _} <- System.get_env(), do: {String.to_charlist(key), false}
-    Tools.Host.capture(@timeout, @bwrap, args, "/", env)
+    Tools.Host.capture(@timeout, @bwrap, args, "/", env, limit)
   end
 end

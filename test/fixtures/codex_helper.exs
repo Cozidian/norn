@@ -141,6 +141,23 @@ defmodule Fixture do
     reply(id, %{turn: %{id: "turn"}})
     ids = %{threadId: "thread", turnId: "turn"}
 
+    if mode == "preview" do
+      true = Enum.any?(thread["dynamicTools"], &(&1["name"] == "norn_preview_page"))
+      args = %{path: "demo.html", width: 320, height: 240}
+      p = Map.merge(ids, %{tool: "norn_preview_page", arguments: args, callId: "render"})
+      send_json(%{id: "render", method: "item/tool/call", params: p})
+      %{"id" => "render", "result" => %{"success" => true, "contentItems" => items}} = read()
+
+      [
+        %{"type" => "inputText", "text" => "Rendered demo.html" <> _},
+        %{"type" => "inputImage", "imageUrl" => "data:image/jpeg;base64," <> bytes}
+      ] = items
+
+      <<255, 216, 255, _::binary>> = Base.decode64!(bytes)
+      finish(ids, "Image received")
+      System.halt(0)
+    end
+
     if mode == "hybrid" do
       task = "Prepare the report folder"
       command = "mkdir -p '#{Path.dirname(File.cwd!())}/outputs/report'"

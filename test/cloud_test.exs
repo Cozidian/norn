@@ -68,6 +68,33 @@ defmodule Norn.CloudTest do
   end
 
   for {provider, module} <- @adapters do
+    test "#{provider} carries a rendered tool image alongside its tool result" do
+      provider = unquote(provider)
+      module = unquote(module)
+      opts = [model: "test", transport: transport([List.last(responses(provider))])]
+      bytes = Base.encode64("fixture jpeg")
+
+      messages = [
+        %{role: :user, content: "inspect"},
+        %{
+          role: :assistant,
+          calls: [%{name: "view_image", arguments: %{"path" => "icon.svg"}, id: "img"}]
+        },
+        %{
+          role: :tool,
+          name: "view_image",
+          call_id: "img",
+          content: "Rendered icon",
+          image: "data:image/jpeg;base64," <> bytes
+        }
+      ]
+
+      assert {:ok, _, _} = module.chat(messages, [], opts)
+      assert_received {:request, :post, _, _, body}
+      assert JSON.encode!(body) =~ bytes
+      assert JSON.encode!(body) =~ "Rendered icon"
+    end
+
     test "#{provider} image goes to the model without entering the checkpoint", %{tmp_dir: dir} do
       provider = unquote(provider)
       module = unquote(module)

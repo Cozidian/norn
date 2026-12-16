@@ -178,7 +178,7 @@ defmodule Norn.Runtime do
     do: Norn.enqueue(id, p, skills: Map.get(q, "skills", []), files: Map.get(q, "files", []))
 
   def command(id, choice, %{"request" => key})
-      when choice in ["allow", "deny", "always"] and is_binary(key),
+      when choice in ["allow", "deny", "always", "grant"] and is_binary(key),
       do: Norn.decide(id, key, String.to_existing_atom(choice))
 
   def command(id, "approvals", %{"mode" => mode}) when mode in ["auto", "ask", "reset"],

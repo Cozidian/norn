@@ -1,9 +1,12 @@
 # Runtime verification
 
-The checks below define the scope of Norn 0.11. Green means the listed behavior has been exercised. External provider availability is tracked separately.
+The checks below define the scope of Norn 0.12. Green means the listed behavior has been exercised. External provider availability is tracked separately.
 
 | Area | Verified behavior | Evidence |
 |---|---|---|
+| 🟢 Folder permissions | Live preview and export scopes, exact approvals, reset, client reconnection, unchanged exports and conflict checks | [Artifact tests](test/artifacts_test.exs), [socket tests](test/integration/service_test.exs), [terminal tests](test/presentation/tui_test.exs) |
+| 🟢 Visual checks | Offline Chromium, keyboard input, theme and viewport changes, SVG rendering and transient image results. A synthetic workflow uses four decisions for a dependency import, two folder grants and a launch request. | [Offline replay](test/artifacts_test.exs) with Node, Chromium and `mix test --include bubblewrap`, [provider fixtures](test/cloud_test.exs) |
+| 🟢 Larger edits | Undoable template copies, exact edits of session-created files and interrupted receipt chains | [Skill tests](test/skills_test.exs), [approval tests](test/approval_test.exs) |
 | 🟢 Local inspections | Public variables, scoped listings, installed script links, missing paths, short-circuit behavior and expandable terminal output | [Inspection tests](test/inspection_test.exs), [terminal tests](test/presentation/tui_test.exs) |
 | 🟢 Linux Auto | Desktop inspection without prompts, Git index preservation, isolated tests, discarded writes and blocked external network | [Bubblewrap tests](test/sandbox_test.exs) with `mix test --include bubblewrap` |
 | 🟢 AI review | Same-model review without tools, isolated version and help checks, scoped directory creation, observation and enforcement, budgets, steering, cancellation and timeout | [Reviewer tests](test/reviewer_test.exs), [Codex protocol fixture](test/integration/codex_test.exs) |

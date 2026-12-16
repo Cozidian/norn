@@ -7,6 +7,8 @@ defmodule Norn.Doctor do
     {"bash", "Host shell"},
     {"bwrap", "Linux sandbox for Git, tests and scripts"},
     {"prlimit", "Sandbox resource limits"},
+    {"node", "Offline visual previews"},
+    {"chromium", "Offline visual previews"},
     {"python3", "Background jobs and office documents"},
     {"pdftotext", "PDF text extraction"},
     {"podman", "Isolated workspaces"},

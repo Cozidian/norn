@@ -154,6 +154,9 @@ defmodule Norn.TUI.View do
         s.approval && !s.menu && s.notice ->
           {:error, s.notice}
 
+        s.approval && !s.menu && Approval.decision(s) == :grant ->
+          {:warn, "Folder scope · this session only"}
+
         s.approval && !s.menu && Approval.decision(s) == :always ->
           {:warn,
            if(w >= 33, do: "Exact request · this session only", else: "Exact call · session only")}

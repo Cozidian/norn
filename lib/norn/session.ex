@@ -30,6 +30,7 @@ defmodule Norn.Session do
       reviewing: nil,
       decisions: [],
       remembered: MapSet.new(),
+      exports: %{},
       observers: %{},
       context: recovered && recovered.context,
       usage: (recovered && recovered.usage) || Norn.Usage.new(),
@@ -91,7 +92,7 @@ defmodule Norn.Session do
     case Norn.Access.memory(s.config, enabled) do
       {:ok, config} ->
         notify(s, :settings_changed)
-        {:reply, {:ok, s.id}, %{s | config: config, remembered: MapSet.new()}}
+        {:reply, {:ok, s.id}, %{s | config: config, remembered: MapSet.new(), exports: %{}}}
 
       err ->
         {:reply, err, s}
@@ -126,7 +127,13 @@ defmodule Norn.Session do
         notify(s, :settings_changed)
 
         {:reply, :ok,
-         Directory.update(%{s | config: config, env_ref: monitor, remembered: MapSet.new()})}
+         Directory.update(%{
+           s
+           | config: config,
+             env_ref: monitor,
+             remembered: MapSet.new(),
+             exports: %{}
+         })}
     end
   end
 
@@ -216,8 +223,15 @@ defmodule Norn.Session do
     auto = if mode == :reset, do: s.config.auto, else: mode == :auto
     record(s, "approvals_changed", %{auto: auto})
     notify(s, :settings_changed)
-    s = %{s | config: %{s.config | auto: auto}, remembered: MapSet.new()}
+    s = %{s | config: %{s.config | auto: auto}, remembered: MapSet.new(), exports: %{}}
     {:reply, :ok, interrupt_review(s, :settings_changed)}
+  end
+
+  def handle_call({:decision, key, :grant}, _, %{approval: %{id: key, grant: grant} = a} = s)
+      when is_map(grant) do
+    if Approval.grant(s.config, a.name, a.plan) == grant,
+      do: {:reply, :ok, resolve(s, a, :grant)},
+      else: {:reply, {:error, :grant_unavailable}, s}
   end
 
   def handle_call({:decision, key, choice}, _, %{approval: %{id: key} = a} = s)
@@ -423,6 +437,12 @@ defmodule Norn.Session do
     end
   end
 
+  def handle_call({:event, id, {:export_digest, path}}, _, %{run: %{id: id}} = s),
+    do: {:reply, Map.get(s.exports, path), s}
+
+  def handle_call({:event, id, {:exported, path, digest}}, _, %{run: %{id: id}} = s),
+    do: {:reply, :ok, put_in(s.exports[path], digest)}
+
   def handle_call({:event, id, {:context, report}}, _, %{run: %{id: id}} = s) do
     notify(s, {:context, report})
     {:reply, :ok, %{s | context: report}}
@@ -485,7 +505,8 @@ defmodule Norn.Session do
 
   defp ask(s, request, reason) do
     key = Journal.id()
-    approval = Map.merge(request, %{id: key, reason: reason})
+    grant = Approval.grant(s.config, request.name, request.plan)
+    approval = Map.merge(request, %{id: key, reason: reason, grant: grant})
 
     record(
       s,
@@ -568,14 +589,20 @@ defmodule Norn.Session do
   end
 
   defp resolve(s, a, choice) do
-    action = if choice == :always, do: :allow, else: choice
-    source = if choice == :always, do: :always, else: :once
+    action = if choice == :deny, do: :deny, else: :allow
+    source = if choice in [:always, :grant], do: choice, else: :once
     s = permission(s, a, action, source, %{request: a.id, reason: a.reason})
 
     s =
-      if choice == :always do
+      if choice in [:always, :grant] do
         notify(s, :settings_changed)
-        %{s | remembered: MapSet.put(s.remembered, Approval.key(a.name, a.arguments, a.plan))}
+
+        key =
+          if choice == :grant,
+            do: Approval.grant_key(a.grant),
+            else: Approval.key(a.name, a.arguments, a.plan)
+
+        %{s | remembered: MapSet.put(s.remembered, key)}
       else
         s
       end
@@ -955,6 +982,7 @@ defmodule Norn.Session do
       reviewing: s.reviewing != nil,
       decisions: s.decisions,
       remembered: Enum.frequencies_by(s.remembered, &elem(&1, 0)),
+      folder_grants: for({_, grant} <- s.remembered, is_map(grant), do: grant),
       permissions: Norn.Access.permissions(s.config),
       persistent: not is_nil(s.config.store),
       skill_index: Norn.Skills.index(s.config.skills),
@@ -971,7 +999,8 @@ defmodule Norn.Session do
       last: s.last,
       tools: Map.keys(s.config.catalog),
       skills: Enum.map(Norn.Skills.list(s.config.skills), & &1.name),
-      approval: s.approval && Map.take(s.approval, [:id, :name, :arguments, :scope, :reason]),
+      approval:
+        s.approval && Map.take(s.approval, [:id, :name, :arguments, :scope, :reason, :grant]),
       active: active(s.run, mode)
     }
   end

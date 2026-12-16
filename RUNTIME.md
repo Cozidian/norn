@@ -229,7 +229,7 @@ An active snapshot includes elapsed milliseconds, model steps, tool counts, eigh
 | handoff | Copy dialogue only into a new chat. Pass provider, model and an optional turn number. |
 | diff, merge | Pass child from the parent or use the child as the session ID. Merge requires paths and the live parent's current write grants. |
 | submit, ask | Pass prompt and optional arrays of indexed skill names in skills and workspace-relative paths in files |
-| watch, allow, deny, always, cancel | Follow an active run, resolve a pending request by ID or stop a run |
+| watch, allow, deny, always, grant, cancel | Follow an active run, resolve a pending request by ID or stop a run |
 | approvals | Set `mode` to `auto`, `ask` or `reset`. Settings changes notify all connected clients. |
 
 On the CLI, repeat --skill NAME and --file PATH with ask or submit and --session ID. Selections apply to one turn. The service validates them before starting inference.
@@ -338,7 +338,8 @@ The default TUI offers the current directory after model selection. Select Direc
 | Ordinary workspace reads and searches | Proceed under the existing read grants |
 | Likely credential paths, including `.env`, SSH keys and credential stores | Review direct file reads, including `cat`. Bulk search skips those paths |
 | New text files, documents and declared skill templates | Proceed for ordinary relative paths with exclusive creation |
-| Exact text replacements and patches | Proceed for small changes with a captured original and undo support. Review deletions, large changes, untracked edits and full replacements of existing work |
+| Exact text replacements and patches | Proceed for small reversible edits and larger edits to verified session creations. Review deletions, untracked edits and large replacements of existing work |
+| Agent visual checks and text exports | Ask once per request unless a matching live permission exists. Offer a separate folder choice in Auto |
 | Hidden files, keys, project instructions and selected startup files | Review writes, even on creation |
 | `pwd`, `ls -la`, `cat`, `head`, `tail`, `wc -l`, `sed -n '1,20p'` | Answer with bounded workspace operations under the corresponding read grants |
 | `rg --files`, `find . -type f`, simple `grep -n WORD FILE` or `rg -n WORD FILE` | Require the corresponding glob or search grant |
@@ -355,13 +356,13 @@ The default TUI offers the current directory after model selection. Select Direc
 
 The built-in file readers also review likely credentials in Read mode, with `--workspace` alone and in SDK sessions. These checks use file and directory names. They cannot find secrets inside ordinary files. A headless team can read ordinary files and stops with `:approval_required` on a protected read. Rebuild the Podman worker when upgrading to include the search filter.
 
-An automatic text replacement must have a saved original and nonblank old and new text. The combined old and new text is limited to 8 KiB per request. If the matches cover more than half the trimmed original, Norn asks first, unless the file still matches its creation record from this session. The same conflict check and undo history apply to automatic changes.
+An automatic text replacement must have a saved original and nonblank old and new text. For existing work, the combined old and new text is limited to 8 KiB and the matches can cover at most half the trimmed original. Larger changes are eligible when the live undo records trace the exact current bytes back to a file created in this session, including a declared skill template. A missing record or intervening outside edit breaks that chain. The 256 KiB file limit and normal conflict and undo checks still apply.
 
 For example, `mkdir -p notes && echo 'first draft' > notes/todo.md` can proceed automatically. If the request also removes an ordinary file, Norn asks about the entire command before creating the directory. A request can combine up to 32 simple commands with newlines, `;`, `&&` and `||`. File paths can be quoted, absolute within the workspace, or use `$PWD/` and host `$HOME/` prefixes. A selected skill can also expose declared files through its installation links. Unrecognized syntax and substitutions require human review. The literal removal check covers direct `rm`, `rmdir` and `unlink` operations on root and selected system paths such as `/etc` and `/usr`. Scripts can have arbitrary effects when granted host access.
 
 Auto translates literal file operations into Norn operations without launching a shell. Results follow workspace limits and use simplified output such as type, mode, bytes and name for `ls -l`. An error never triggers an automatic fallback to Bash. Completed steps can remain after a later error. Tracked file creations appear in `/changes`. Undo leaves directories in place. Use trusted workspaces and keep secrets outside them.
 
-Choose **Y** for Yes once, **N** for No, or **A** for Always allow, then press **Enter**. The default is No. The line clients also accept `yes`, `no` and `always`. Use PgUp and PgDn to inspect long requests in the TUI. Esc cancels the active turn. A pasted answer cannot approve a TUI request.
+Choose **Y** for Yes once, **N** for No, **A** for Always allow or **S** for Allow folder when offered, then press **Enter**. The default is No. The line clients also accept `yes`, `no`, `always` and `session`. Use PgUp and PgDn to inspect long requests in the TUI. Esc cancels the active turn. A pasted answer cannot approve a TUI request.
 
 **Always allow** applies to the same tool with identical arguments and execution scope in this live session, including queued turns and other attached clients. A sandbox approval cannot authorize the host version. The exact same command can have different effects if a file or script changes. Use it only for commands you trust to repeat. Inspect counts with `/tools`. Changing approval mode or tool grants clears exceptions. Branches, forks, new sessions and journal recovery start without them. The journal records the decision source for auditing. It never restores authority from an old decision.
 
@@ -381,9 +382,43 @@ In Elixir, set `auto: false` on session creation or call `Norn.approvals(id, :as
 - For MCP, point `--mcp` at a trusted JSON file containing an executable and arguments, such as `["/absolute/path/to/server", "--stdio"]`. Discovery **executes the server on the host**. Calls use a fresh stdio connection, with tool names prefixed by `mcp_`. MCP tools default to `ask`. This client supports tools, pagination and text results with a structured result fallback. It does not keep server state across calls.
 - Native extensions can supply a `schema` using string keys. Norn checks object fields, required and optional properties, arrays, primitive types, enums and numeric ranges. It rejects undeclared fields by default. This is a subset of JSON Schema. Validate application-specific constraints in the tool.
 
+### Local previews and exports
+
+In local Agent mode, use **S** then **Enter** to accept the folder scope printed above a request. Only Auto offers this option. **A** still covers the exact request. **Y** runs it once. Review active folders in `/tools` or clear them with `/auto reset`. These permissions stay in the live session, including for attached clients. They never authorize arbitrary host scripts, screenshot pipelines or desktop launches.
+
+For a socket session, inspect `./norn session info ID` and use `./norn grant ID REQUEST` only when the current ticket offers a suitable `grant`. SDK clients can inspect `Norn.info(id).approval.grant`, call `Norn.decide(id, request, :grant)` and list `Norn.info(id).folder_grants`. An absent grant or stale ticket cannot create an exception.
+
+**Previews.** A preview permission covers local HTML and images in the displayed folder and its descendants. For example, a model can call `preview_page` with these arguments.
+
+```json
+{
+  "path": "site/index.html",
+  "fragment": "seed=1",
+  "width": 390,
+  "height": 844,
+  "theme": "dark",
+  "keys": ["Space", "ArrowLeft", "Enter"],
+  "delay_ms": 600
+}
+```
+
+The default asset root is the page's directory. Set `root` to a containing workspace directory if the page needs shared assets. A wider root needs its own permission. Use a dedicated site directory to limit exposure. Norn mounts up to 256 regular static files totaling 32 MiB, including nested HTML, styles, scripts, fonts and images. Hidden entries, symlinks and likely credential names are skipped. Any included content can affect the image sent to the model. Choose a trusted folder and an image-capable provider.
+
+Use `view_image` with `{"path":"site/icon.svg","width":256,"height":256}` for an icon. It mounts just that image. Supported formats include PNG, JPEG, WebP, GIF and SVG. Both tools accept dimensions from 16 to 1920 pixels per axis. A page can receive up to 32 keys followed by up to 8 seconds of waiting within a 15-second process timeout. Theme sets the browser's light or dark color preference.
+
+Each check uses a fresh Linux Bubblewrap environment without external networking, a host browser profile or persistent output. Install Bubblewrap, `prlimit`, `timeout`, Node at `/usr/bin/node` and Chromium under `/usr/lib/chromium` or `/usr/bin`. Chromium's own sandbox is disabled inside the outer sandbox. If isolation fails the tool returns an error. The browser loads a local file, so features requiring an HTTP server or a running desktop need separate checks.
+
+Chromium uses its SwiftShader software renderer for WebGL where available. A successful screenshot alone does not verify that every script, asset or graphics feature loaded correctly.
+
+The JPEG goes to the model as image input. The built-in model loop includes it on the next inference. Codex receives an image item in the active turn. Direct SDK invocations, events, journals and saved transcripts receive a text summary only. The provider can still retain data under its own terms.
+
+**Exports.** `export_file` copies a workspace text file to a project subdirectory below an existing `directory_roots` entry. For example, `{"path":"site/index.html","destination":"~/Games/vibes/demo/index.html"}` can create the demo directory and file. An export permission covers the displayed pair of directories, with matching filenames and no subdirectory inheritance. A single literal Bash `cp` with eligible paths uses the same native operation in Auto.
+
+Supported extensions are `.html`, `.htm`, `.css`, `.js`, `.mjs`, `.svg`, `.txt`, `.md`, `.csv`, `.json` and `.xml`. Each file must be ordinary UTF-8 text up to 256 KiB. Exports persist outside the workspace and have no undo receipt. First writes use exclusive creation. Updating a prior export requires matching its last recorded content in this live session. A reset, a change of permissions or a new session clears that evidence. An existing or changed destination is left intact.
+
 ### Local inspections and Linux isolation
 
-Agent can handle these requests in Elixir. The settings are independent and apply only to the host Bash tool in Auto. Directory creation is the only operation in this table that can change files outside the workspace.
+Agent can handle these requests in Elixir. The settings are independent. Auto uses them for Bash operations. The export tool also checks `directory_roots`.
 
 | Setting | Allowed operation | Default scope |
 | --- | --- | --- |
@@ -391,7 +426,7 @@ Agent can handle these requests in Elixir. The settings are independent and appl
 | `roots` | Check a specific path with `ls -ld` or `test -e/-f/-d` | `~/Games/vibes`, `~/.local/share/omarchy`, `/usr/share`, `/usr/bin` |
 | `list_roots` | List names and metadata, including hidden names with `ls -la` | `~/Games/vibes`, `/usr/share`, `/usr/bin` |
 | `program_roots` | Read installed scripts with literal commands such as `cat`, `head` and `sed -n '1,20p'` | `/usr/share`, `/usr/bin` |
-| `directory_roots` | Submit a single new directory for review below an existing output root | `~/Games/vibes` |
+| `directory_roots` | Submit a single new directory or a bounded file export for review below an existing output root | `~/Games/vibes` |
 
 An `ls -l` or `ls -ld` listing can report the final symlink itself without following it. Linked parents still stop the lookup.
 

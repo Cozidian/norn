@@ -52,6 +52,30 @@ defmodule Norn.CodexTest do
              Norn.info(id).decisions
   end
 
+  @tag :bubblewrap
+  test "Codex receives real browser pixels over the offline app-server protocol", %{tmp_dir: dir} do
+    workspace = Path.join(dir, "project")
+    File.mkdir!(workspace)
+    File.write!(Path.join(workspace, "demo.html"), "<h1>Preview</h1>")
+    {:ok, env} = Norn.environment(workspace)
+    on_exit(fn -> if Process.alive?(env), do: Norn.close_environment(env) end)
+
+    {:ok, id} =
+      Norn.session(
+        model: {Codex, opts(dir, "preview")},
+        mode: "agent",
+        tools: [Norn.Tools.Read, Norn.Tools.Artifacts],
+        environment: env
+      )
+
+    {:ok, _} = Norn.attach(id)
+    {:ok, run} = Norn.submit(id, "Check the page")
+    assert_receive {:norn, ^id, ^run, {:approval, key, "preview_page", _}}, 8000
+    :ok = Norn.decide(id, key, :grant)
+    assert_receive {:norn, ^id, ^run, {:finished, {:ok, "Image received"}}}, 20_000
+    refute JSON.encode!(Norn.info(id).history) =~ "data:image/"
+  end
+
   test "browser and device sign-in stay with Codex", %{tmp_dir: dir} do
     display = fn text -> send(self(), {:show, text}) end
     assert :ok = Codex.login(false, display, opts(dir))

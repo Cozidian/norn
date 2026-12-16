@@ -12,6 +12,8 @@ defmodule Norn.Approval do
       case plan do
         {:sandbox, :query, spec} -> spec
         {:output_directory, path, _} -> path
+        {:preview, dir, _} -> dir
+        {:export, src, dst} -> {src, dst}
         _ -> nil
       end
 
@@ -25,6 +27,8 @@ defmodule Norn.Approval do
   def scope(_, {:sandbox, :query, _}), do: :isolated_query
   def scope(_, {:sandbox, _, _}), do: :disposable_copy
   def scope(_, {:output_directory, _, _}), do: :output_directory
+  def scope(_, {:preview, _, _}), do: :local_preview
+  def scope(_, {:export, _, _}), do: :file_export
 
   def scope(_, {:probe, ops}) do
     git =
@@ -40,6 +44,25 @@ defmodule Norn.Approval do
   def scope(name, _) when name in ~w(bash start_job run_host_command), do: :host
   def scope(name, _) when name in ~w(run_command start_container_job), do: :container
   def scope(_, _), do: :tool
+
+  # A directory grant is available only for native, already bound operations.
+  # Exact approvals keep their original semantics, including for Bash.
+  def grant(config, name, plan) do
+    if Access.action(config, name) == :auto do
+      case plan do
+        {:preview, dir, _} ->
+          %{kind: "preview", directory: dir}
+
+        {:export, src, dst} ->
+          %{kind: "export", source: Path.dirname(src), directory: Path.dirname(dst)}
+
+        _ ->
+          nil
+      end
+    end
+  end
+
+  def grant_key(grant), do: {grant.kind, grant}
 
   def check(%{config: config, remembered: remembered} = session, name, args, plan) do
     case if(critical?(name, args), do: :critical, else: Access.action(config, name)) do
@@ -60,6 +83,9 @@ defmodule Norn.Approval do
           rule == :auto and match?({:sandbox, :test, _}, plan) ->
             {:allow, :sandbox}
 
+          granted?(remembered, grant(config, name, plan)) ->
+            {:allow, :session}
+
           MapSet.member?(remembered, key(name, args, plan)) ->
             {:allow, :always}
 
@@ -71,6 +97,17 @@ defmodule Norn.Approval do
         end
     end
   end
+
+  defp granted?(_, nil), do: false
+
+  defp granted?(remembered, %{kind: "preview", directory: target}) do
+    Enum.any?(remembered, fn
+      {"preview", %{directory: dir}} -> target == dir or String.starts_with?(target, dir <> "/")
+      _ -> false
+    end)
+  end
+
+  defp granted?(remembered, grant), do: MapSet.member?(remembered, grant_key(grant))
 
   # Implicit review is for model proposals only. Direct tool invocations
   # stay offline unless the caller explicitly selected a reviewer.
@@ -140,9 +177,14 @@ defmodule Norn.Approval do
     edits = args["edits"] || [args]
 
     match?({Tools.Write, _}, session.config.catalog[name]) and ordinary?(path) and
-      small_edit?(edits) and
-      (2 * Enum.sum_by(edits, &byte_size(&1["old"])) <= byte_size(String.trim(before)) or
-         Enum.any?(session.edits, &(&1.created and &1.path == path and &1.updated == before)))
+      length(edits) in 1..64 and
+      Enum.all?(edits, &(String.trim(&1["old"]) != "" and String.trim(&1["new"]) != "")) and
+      (small_edit?(edits, before) or
+         (owned?(session.edits, path, before) and
+            match?(
+              {:ok, updated} when byte_size(updated) <= 262_144,
+              Workspace.revise(before, edits)
+            )))
   end
 
   defp routine?(%{config: config}, name, %{"path" => path}, _),
@@ -152,11 +194,21 @@ defmodule Norn.Approval do
 
   # Only exact replacements with a captured preimage qualify. The workspace
   # still checks those bytes at commit and saves the normal undo receipt.
-  defp small_edit?(edits) do
-    length(edits) in 1..64 and
-      Enum.all?(edits, &(String.trim(&1["old"]) != "" and String.trim(&1["new"]) != "")) and
+  defp small_edit?(edits, before) do
+    2 * Enum.sum_by(edits, &byte_size(&1["old"])) <= byte_size(String.trim(before)) and
       Enum.sum_by(edits, &(byte_size(&1["old"]) + byte_size(&1["new"]))) <= 8192
   end
+
+  # Follow the undo receipts backwards. Foreign writes, missing history and
+  # an evicted creation receipt all end the larger-edit allowance.
+  defp owned?([], _, _), do: false
+  defp owned?([%{path: path, updated: bytes, created: true} | _], path, bytes), do: true
+
+  defp owned?([%{path: path, updated: bytes, before: prev} | rest], path, bytes),
+    do: owned?(rest, path, prev)
+
+  defp owned?([%{path: path} | _], path, _), do: false
+  defp owned?([_ | rest], path, bytes), do: owned?(rest, path, bytes)
 
   # Hidden metadata, credentials, startup files and project instructions
   # warrant review even on an exclusive create. Path confinement itself

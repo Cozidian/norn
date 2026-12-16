@@ -37,6 +37,19 @@ defmodule Norn.Edits do
     end
   end
 
+  # Template copies use the same exclusive create and undo receipts as
+  # typed file writes. Load the declared resource only after approval.
+  def execute(
+        :untracked,
+        %{catalog: %{"copy_skill_asset" => {{Tools.SkillResource, handle}, _}}} = config,
+        "copy_skill_asset",
+        args
+      ) do
+    with {:ok, file} <- Tools.SkillResource.asset(args, handle) do
+      execute(prepare(config, "create_file", file), config, "create_file", file)
+    end
+  end
+
   def execute(:untracked, config, name, args),
     do: Norn.Tool.invoke(config.catalog, config.environment, name, args)
 

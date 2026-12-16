@@ -27,7 +27,13 @@ Run `MIX_ENV=core mix run examples/events.exs` for a [headless example](examples
 
 `./norn` opens the interactive terminal. Choose a provider, then filter its model list by typing. Use ↑ and ↓ to move and Enter to select. Confirm the directory and permission mode or press Esc for conversation only. Press `$` for skills, `@` for files or `/` for commands. Choosing a model sends no prompt.
 
-## Moving to 0.11
+## Moving to 0.12
+
+Agent can now check a page at several sizes and inspect icons without asking you to approve a string of screenshot commands. Ask it to “Use `preview_page` to check the desktop layout and a 390×844 viewport, then inspect the SVG with `view_image`.” The renderer uses Linux Bubblewrap, Node and Chromium. It sends the image directly to the selected model. Choose a model that accepts images.
+
+Press **S** then **Enter** on a preview request to allow more visual checks under the displayed folder for this session. A separate **S** permission on `export_file` covers one source and destination folder pair. Inspect both with `/tools` and clear them with `/auto reset`. See [local previews and exports](RUNTIME.md#local-previews-and-exports) for limits.
+
+Auto also handles larger edits to ordinary text files created in this session, including skill template copies, while their undo history still matches.
 
 Auto handles routine inspections without a second model call. Try asking Norn to check installed programs, workspace files and Git status. Use `/decisions` to see how the session authorized each action. You can still choose Ask in `/auto` or start with `--approve`.
 
@@ -129,8 +135,9 @@ At a review, read the request, choose with the arrows or a shortcut, then press 
 | Y | **Yes** runs this request once |
 | N | **No** skips it. This is the default |
 | A | **Always allow** remembers this exact tool, arguments and execution scope for the live session |
+| S | **Allow folder** remembers the displayed preview or export scope for the live session, when offered |
 
-A different command prompts again. `/auto reset` clears remembered choices. Press PgUp or PgDn to read a long request. Esc cancels the turn.
+Host commands still need their own approval. `/auto reset` clears remembered choices. Press PgUp or PgDn to read a long request. Esc cancels the turn.
 
 **Host Bash runs as your OS user and can reach outside the workspace.** Use [Podman](#rootless-podman-on-linux) for container execution. Supplying `--workspace` alone grants read access. Auto only applies to tools the session has.
 
@@ -260,7 +267,7 @@ end
 
 Extensions are trusted Elixir code running on the host. Tools may also use typed JSON schemas. Use the [environment API](lib/norn/environment.ex) to route file operations to the selected backend.
 
-## Scope of 0.11
+## Scope of 0.12
 
 - Each session accepts one active prompt and up to 16 pending messages within 128 KiB. Each environment serializes its operations. External editors and other runtimes can still change files.
 - Norn's model loop allows 12 model calls by default and up to 16 tools per response. The number of model calls is configurable with `max_steps:`. Codex manages its own loop. Inspect the actual results before relying on an answer.

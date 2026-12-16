@@ -82,7 +82,7 @@ defmodule Norn.Tools.Host do
   end
 
   @doc false
-  def capture(timeout, program, args, dir, env) do
+  def capture(timeout, program, args, dir, env, limit \\ @max_output) do
     port =
       Port.open({:spawn_executable, timeout}, [
         :binary,
@@ -95,7 +95,7 @@ defmodule Norn.Tools.Host do
       ])
 
     try do
-      collect(port, "", System.monotonic_time(:millisecond) + @timeout + 2000)
+      collect(port, "", System.monotonic_time(:millisecond) + @timeout + 2000, limit)
     after
       if Port.info(port), do: Port.close(port)
     end
@@ -103,18 +103,18 @@ defmodule Norn.Tools.Host do
     _ in [ArgumentError, ErlangError] -> {:error, :host_command_failed}
   end
 
-  defp collect(port, buffer, deadline) do
+  defp collect(port, buffer, deadline, limit) do
     remaining = max(0, deadline - System.monotonic_time(:millisecond))
 
     receive do
       {^port, {:data, bytes}} ->
-        take = min(byte_size(bytes), @max_output + 1 - byte_size(buffer))
-        collect(port, buffer <> binary_part(bytes, 0, take), deadline)
+        take = min(byte_size(bytes), limit + 1 - byte_size(buffer))
+        collect(port, buffer <> binary_part(bytes, 0, take), deadline, limit)
 
       {^port, {:exit_status, code}} ->
         output =
-          if byte_size(buffer) > @max_output,
-            do: binary_part(buffer, 0, @max_output) <> "\n[output clipped]",
+          if byte_size(buffer) > limit,
+            do: binary_part(buffer, 0, limit) <> "\n[output clipped]",
             else: buffer
 
         text = if String.valid?(output), do: output, else: "[non-text output]"

@@ -7,7 +7,7 @@ defmodule Norn.Tools.Bash do
       %{
         name: "bash",
         description:
-          "Bash in the host workspace. Prefer workspace and skill tools. Auto handles literal inspections, public variables, installed script reads, git status, mkdir, touch, cp, and echo, printf or quoted heredocs to new files. Request --version or --help alone for an empty sandbox. Request mkdir alone for a new directory under a configured external output root. Supported tests and scripts run in a disposable Linux copy without external network or persistent writes. Other host changes need human review. Timeout 15s, output 64 KiB.",
+          "Bash in the host workspace. Prefer workspace and skill tools. For local visual checks use preview_page or view_image when available, never pipe screenshots through base64. Use export_file for output copies. Auto handles literal inspections, public variables, installed script reads, git status, mkdir, touch, cp, and echo, printf or quoted heredocs to new files. Request --version or --help alone for an empty sandbox. Request mkdir alone for a new directory under a configured external output root. Supported tests and scripts run in a disposable Linux copy without external network or persistent writes. Other host changes need human review. Timeout 15s, output 64 KiB.",
         fields: %{"command" => "Exact Bash command for review"}
       }
     ]

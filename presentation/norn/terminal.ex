@@ -65,8 +65,8 @@ defmodule Norn.Terminal do
                 Norn.cancel(id)
 
               run.approval ->
-                {name, key} = run.approval
-                Norn.decide(id, key, Norn.Feedback.decision(name, key, text))
+                {name, key, folder} = run.approval
+                Norn.decide(id, key, Norn.Feedback.decision(name, key, text, folder))
 
               true ->
                 IO.puts("Running. Type /cancel to interrupt.")
@@ -107,8 +107,9 @@ defmodule Norn.Terminal do
 
   defp progress({:approval, key, name, args}, run) do
     if Norn.Feedback.interactive?() do
-      IO.write(Norn.Feedback.approval(name, args, key, {:local, run.id}))
-      %{run | approval: {name, key}}
+      {question, folder} = Norn.Feedback.prompt(name, args, key, {:local, run.id})
+      IO.write(question)
+      %{run | approval: {name, key, folder}}
     else
       Norn.decide(run.id, key, :deny)
       IO.puts("Skipped #{name} · approval needs an interactive terminal.")

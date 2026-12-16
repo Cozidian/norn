@@ -4,15 +4,22 @@ defmodule Norn.TUI.Approval do
   alias Norn.TUI.Text
 
   @choices [{"y", "Yes"}, {"n", "No"}, {"a", "Always allow"}]
+  defp choices(%{folder_grant: true}), do: @choices ++ [{"s", "Allow folder"}]
+  defp choices(_), do: @choices
+
+  def decision(%{decision: :grant, folder_grant: true}), do: :grant
 
   def decision(%{decision: choice}) when choice in [:allow, :deny, :always], do: choice
 
-  def decision(%{approval: {name, key, _}, decision: input}),
-    do: Feedback.decision(name, key, input)
+  def decision(%{approval: {name, key, _}, decision: input} = s),
+    do: Feedback.decision(name, key, input, Map.get(s, :folder_grant, false))
 
   def select(s, direction) when direction in [:left, :right, :up, :down] do
     step = if direction in [:left, :up], do: -1, else: 1
-    choice = Enum.at([:allow, :deny, :always], Integer.mod(index(s) + step, length(@choices)))
+
+    choice =
+      Enum.at([:allow, :deny, :always, :grant], Integer.mod(index(s) + step, length(choices(s))))
+
     %{s | decision: choice}
   end
 
@@ -32,7 +39,7 @@ defmodule Norn.TUI.Approval do
 
   def select(s, _), do: s
 
-  defp index(s), do: %{allow: 0, deny: 1, always: 2}[decision(s)]
+  defp index(s), do: %{allow: 0, deny: 1, always: 2, grant: 3}[decision(s)]
 
   def hint(s, w) do
     preview =
@@ -72,9 +79,16 @@ defmodule Norn.TUI.Approval do
         true -> ["", "", ""]
       end
 
+    details = details ++ [if(w >= 42, do: "Shown scope · this session", else: "Session")]
+
     if height < 16 do
+      options =
+        if length(choices(s)) == 4 and w < 48,
+          do: [{"y", "Yes"}, {"n", "No"}, {"a", "Exact"}, {"s", "Folder"}],
+          else: choices(s)
+
       line =
-        @choices
+        options
         |> Enum.with_index()
         |> Enum.map_join("  ", fn {{key, label}, i} ->
           if i == selected, do: "› #{key} #{label}", else: "#{key} #{label}"
@@ -83,7 +97,7 @@ defmodule Norn.TUI.Approval do
       {[{:title, line}], 0, 0}
     else
       rows =
-        for {{key, label}, i} <- Enum.with_index(@choices) do
+        for {{key, label}, i} <- Enum.with_index(choices(s)) do
           marker = if selected == i, do: "› ", else: "  "
           line = marker <> key <> "  " <> String.pad_trailing(label, 14) <> Enum.at(details, i)
           {if(selected == i, do: :active, else: :normal), line}

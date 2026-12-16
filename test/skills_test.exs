@@ -152,6 +152,15 @@ defmodule Norn.SkillsTest do
              TestModel.ask(id, "replace_text", %{path: "index.html", old: "Ready", new: "Play"})
 
     assert File.read!(Path.join(c.root, "index.html")) == "<main>Play</main>"
+    large = String.duplicate("sample", 6500)
+    edits = [%{old: "<main>Play</main>", new: large}]
+
+    assert {:ok, "Updated index.html"} =
+             TestModel.ask(id, "apply_patch", %{path: "index.html", edits: edits})
+
+    assert {:ok, [patch, _, %{created: true}]} = Norn.edits(id)
+    assert :ok = Norn.undo(id, patch.id)
+    assert File.read!(Path.join(c.root, "index.html")) == "<main>Play</main>"
     template = Path.join(skill, "template.html")
     linked = Path.join(c.tmp_dir, "alias")
     File.ln_s!(skill, linked)

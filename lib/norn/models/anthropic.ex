@@ -43,7 +43,7 @@ defmodule Norn.Models.Anthropic do
           do: %{
             type: "tool_result",
             tool_use_id: m.call_id,
-            content: m.content,
+            content: if(m[:image], do: encode(%{m | role: :user}).content, else: m.content),
             is_error: Map.get(m, :failed, false)
           }
 

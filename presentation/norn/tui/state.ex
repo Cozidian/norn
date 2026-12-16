@@ -19,6 +19,7 @@ defmodule Norn.TUI.State do
             backend: nil,
             grants: %{},
             remembered: %{},
+            folder_grants: [],
             setup: false,
             commands: 0,
             selection: nil,
@@ -43,6 +44,7 @@ defmodule Norn.TUI.State do
             notice: nil,
             run: nil,
             approval: nil,
+            folder_grant: false,
             preview: nil,
             activity: Norn.Activity.new(),
             started: nil,
@@ -341,6 +343,7 @@ defmodule Norn.TUI.State do
         model_context: info.context,
         grants: info.permissions,
         remembered: info[:remembered] || %{},
+        folder_grants: info[:folder_grants] || [],
         access: access(info),
         root: root,
         backend: info.environment && to_string(info.environment.backend),
@@ -467,7 +470,11 @@ defmodule Norn.TUI.State do
     case request(s, to_string(decision), %{"request" => request}) do
       :ok ->
         label =
-          if decision == :always, do: "always allow · this session", else: to_string(decision)
+          case decision do
+            :always -> "always allow · this session"
+            :grant -> "folder allowed · this session"
+            other -> to_string(other)
+          end
 
         log(cleared, :event, "#{name} · #{label}")
 
@@ -789,7 +796,7 @@ defmodule Norn.TUI.State do
     /workspace DIR   /permissions   /tools   /memory
     /auto  review risky actions, ask every time or clear remembered approvals
     /decisions  inspect recent permissions and reviewer decisions
-    At review, Y yes once, N no or A always for this exact request. Enter confirms.
+    At review, Y yes once, N no, A exact request, S folder for this session when offered. Enter confirms.
     /fork DIR   /environments   /diff   /merge CHILD_ID PATH
     /model starts fresh. /sessions returns to earlier conversations.
     """)
@@ -960,17 +967,21 @@ defmodule Norn.TUI.State do
         do: "\nSkill resources appear when a selected skill declares them.",
         else: ""
 
+    folders = for item <- s.folder_grants, into: "", do: "\n" <> Norn.Feedback.folder(item)
+
     exceptions =
-      for {tool, count} <- Enum.sort(s.remembered),
-          into: "",
-          do: "\nAlways allow · #{tool} · #{count} exact matches · /auto reset to clear"
+      for {tool, count} <- Enum.sort(s.remembered), into: "" do
+        if tool in ["preview", "export"],
+          do: "\nFolder grants · #{tool} · #{count} · /auto reset to clear",
+          else: "\nAlways allow · #{tool} · #{count} exact matches · /auto reset to clear"
+      end
 
     log(
       s,
       :event,
       "#{s.access}\n" <>
         if(names == "", do: "No base tools. Use /permissions.", else: names) <>
-        exceptions <> extra
+        exceptions <> folders <> extra
     )
   end
 
@@ -1170,11 +1181,12 @@ defmodule Norn.TUI.State do
 
   defp progress(s, {:approval, key, name, args}) do
     if s.job, do: Task.shutdown(s.job, :brutal_kill)
-    question = Norn.Feedback.review(name, args, key, {s.endpoint, s.id})
+    {question, folder} = Norn.Feedback.ticket(name, args, key, {s.endpoint, s.id})
 
     %{
       s
       | approval: {name, key, question},
+        folder_grant: folder,
         preview: nil,
         notice: nil,
         scroll: 0,

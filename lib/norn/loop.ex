@@ -2,7 +2,7 @@ defmodule Norn.Loop do
   @moduledoc false
 
   def run(config, _history, {:tool, name, args}, emit) do
-    with {:ok, text} <- invoke(config, name, args, emit), do: {:ok, text, []}
+    with {:ok, text} <- summary(invoke(config, name, args, emit)), do: {:ok, text, []}
   end
 
   def run(config, history, prompt, emit) do
@@ -85,6 +85,13 @@ defmodule Norn.Loop do
           request = %{role: :assistant, content: "", calls: calls}
           request = if replay, do: Map.put(request, :replay, replay), else: request
           results = Enum.map(calls, invoke)
+          # Only the next inference needs the pixels. Preserve the summaries
+          # and the user's own attachment for the remainder of this turn.
+          current =
+            Enum.map(current, fn
+              %{role: :tool} = item -> Map.delete(item, :image)
+              item -> item
+            end)
 
           step(
             config,
@@ -194,13 +201,27 @@ defmodule Norn.Loop do
   defp invoke(config, name, args, emit) do
     result =
       with :ok <- Norn.Tool.validate(config.catalog, name, args),
+           artifact = Norn.Tools.Artifacts.plan(config, name, args),
+           :ok <- valid_plan(artifact),
            plan =
-             Norn.Tools.ShellPlan.plan(config, name, args) ||
+             artifact || Norn.Tools.ShellPlan.plan(config, name, args) ||
                Norn.Edits.prepare(config, name, args),
            :allow <- emit.({:authorize, name, args, plan}) do
         emit.({:tool_started, name, args})
 
         case plan do
+          {:preview, _, _} ->
+            Norn.Environment.execute(config.environment, :sandbox, plan)
+
+          {:export, _, dst} ->
+            digest = emit.({:export_digest, dst})
+
+            with {:exported, text, updated} <-
+                   Norn.Environment.execute(config.environment, :export, {plan, digest}) do
+              emit.({:exported, dst, updated})
+              {:ok, text}
+            end
+
           {:probe, operations} ->
             Norn.Tools.Probe.execute(config, operations)
 
@@ -216,16 +237,25 @@ defmodule Norn.Loop do
           _ ->
             Norn.Edits.execute(plan, config, name, args)
         end
-        |> tool_result()
+        |> tool_result(plan)
       else
         :deny -> {:error, :denied}
         :superseded -> {:error, :superseded_by_steering}
         error -> error
       end
 
-    emit.({:tool_finished, name, result})
+    emit.({:tool_finished, name, summary(result)})
     result
   end
+
+  defp valid_plan({:error, _} = error), do: error
+  defp valid_plan(_), do: :ok
+
+  defp summary({:image, text, _}), do: {:ok, text}
+  defp summary(result), do: result
+
+  defp tool_result({:image, _, _} = result, {:preview, _, _}), do: result
+  defp tool_result(result, _), do: tool_result(result)
 
   defp tool_result({:ok, text} = result),
     do: if(valid_text?(text), do: result, else: {:error, :invalid_tool_result})
@@ -244,6 +274,9 @@ defmodule Norn.Loop do
 
     msg =
       case invoke(config, name, args, emit) do
+        {:image, text, url} ->
+          %{role: :tool, name: name, content: text, image: url}
+
         {:ok, text} when is_binary(text) ->
           %{role: :tool, name: name, content: text}
 

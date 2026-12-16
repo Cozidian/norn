@@ -88,6 +88,25 @@ defmodule Norn.ApprovalTest do
     assert File.read!(Path.join(c.root, "note")) == "first line\nsecond"
   end
 
+  test "a large change needs an uninterrupted chain back to creation", c do
+    id = session(c.opts)
+    path = "draft.md"
+    assert {:ok, _} = automatic(id, "create_file", %{"path" => path, "content" => "start"})
+    large = %{"path" => path, "old" => "start", "new" => String.duplicate("content", 6000)}
+    assert {:ok, _} = automatic(id, "replace_text", large)
+    File.write!(Path.join(c.root, path), "manual update from another user")
+
+    assert {:ok, _} =
+             automatic(id, "replace_text", %{
+               "path" => path,
+               "old" => "manual",
+               "new" => "outside"
+             })
+
+    assert {:error, :denied} = review(id, "replace_text", %{large | "old" => "outside"}, :deny)
+    assert File.read!(Path.join(c.root, path)) == "outside update from another user"
+  end
+
   test "credential reads ask, ordinary reads proceed and bulk search skips private paths", c do
     id = session(c.opts)
     File.write!(Path.join(c.root, "notes"), "marker public")

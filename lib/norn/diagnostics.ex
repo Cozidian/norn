@@ -4,9 +4,9 @@ defmodule Norn.Diagnostics do
   fields. No provider callbacks, credential stores, shell commands or
   workspace operations are needed. A session ID must already be live.
   """
-  @programs ~w(codex bash python3 pdftotext podman secret-tool gcloud bwrap prlimit)
+  @programs ~w(codex bash python3 pdftotext podman secret-tool gcloud bwrap prlimit node chromium)
   @tools ~w(read_file create_file replace_text apply_patch bash run_command start_job
-            start_container_job read_document create_document memory_search)
+            start_container_job read_document create_document memory_search preview_page view_image export_file)
 
   def report(id \\ nil) do
     with {:ok, session} <- capabilities(id) do

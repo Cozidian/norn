@@ -198,9 +198,10 @@ defmodule Norn do
   @doc """
   Resolve the current request once with :allow or :deny. The :always choice
   also remembers this tool and its exact arguments for the live session.
+  Use :grant only when info(id).approval.grant describes a folder permission.
   A stale request can never add an exception.
   """
-  def decide(id, request, decision) when decision in [:allow, :deny, :always],
+  def decide(id, request, decision) when decision in [:allow, :deny, :always, :grant],
     do: call(id, {:decision, request, decision})
 
   @doc """

@@ -320,6 +320,38 @@ defmodule Norn.TUITest do
     State.key(s, :quit)
   end
 
+  test "S grants just the displayed folder and stays unavailable for host Bash", c do
+    dir = Path.join(c.tmp_dir, "outputs")
+    File.mkdir!(dir)
+
+    config =
+      Keyword.put(c.config, :inspection, %{
+        "roots" => [],
+        "variables" => [],
+        "directory_roots" => [dir]
+      })
+
+    root = Path.join(c.tmp_dir, "project")
+    s = State.init(config, nil) |> loaded() |> keys("\r/workspace #{root}\ragent\r")
+    File.write!(Path.join(root, "note.txt"), "hello")
+    args = %{"path" => "note.txt", "destination" => Path.join(dir, "demo/note.txt")}
+    {:ok, _} = Norn.invoke(s.id, "export_file", args)
+    s = until_event(s, & &1.approval)
+    assert render(s) =~ "Folder scope"
+    assert render(s) =~ "› n  No"
+    assert render(keys(s, "s")) =~ "› s  Allow folder"
+    assert render(State.key(s, {:paste, "s"})) =~ "› n  No"
+    s = keys(s, "s\r") |> until_event(&is_nil(&1.run))
+    assert File.read!(args["destination"]) == "hello"
+    assert s.remembered == %{"export" => 1}
+    assert render(keys(s, "/tools\r"), {100, 50}) =~ "Folder grants · export"
+    {:ok, _} = Norn.invoke(s.id, "bash", %{"command" => "echo hello > /dev/null"})
+    s = until_event(s, & &1.approval)
+    refute render(s) =~ "Allow folder"
+    assert render(keys(s, "s")) =~ "› n  No"
+    State.key(s, :quit)
+  end
+
   test "Auto and Always are visible, session-scoped and resettable from the keyboard", c do
     s = State.init(c.config, nil) |> loaded() |> keys("\r/workspace #{c.tmp_dir}\ragent\r")
     assert render(s) =~ "Auto  ·  Agent"

@@ -335,7 +335,7 @@ defmodule Norn.Client do
 
     fields(
       data,
-      ~w(id name origin mode memory auto remembered persistent permissions tools skills error command_count reviewing)a
+      ~w(id name origin mode memory auto remembered folder_grants persistent permissions tools skills error command_count reviewing)a
     )
     |> Map.merge(decode("context", data))
     |> Map.merge(%{
@@ -345,7 +345,7 @@ defmodule Norn.Client do
       active: active(data["active"]),
       jobs: decode("jobs", data["jobs"] || []),
       queue: decode("queue", data["queue"]),
-      approval: fields(data["approval"], [:id, :name, :arguments, :scope, :reason]),
+      approval: fields(data["approval"], [:id, :name, :arguments, :scope, :reason, :grant]),
       reviewer: fields(data["reviewer"], [:provider, :model, :mode, :kind]),
       decisions:
         Enum.map(
