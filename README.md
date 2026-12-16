@@ -6,7 +6,7 @@
 
 A session owns a conversation. An environment owns access to a workspace. You choose which to share. A session can run with no workspace at all.
 
-[Runtime guide](RUNTIME.md) · [Provider setup](PROVIDERS.md) · [Verification checklist](CHECKLIST.md)
+[Runtime guide](RUNTIME.md) · [Provider setup](PROVIDERS.md) · [Verification checklist](CHECKLIST.md) · [MIT license](LICENSE)
 
 ## Try it in a minute
 
@@ -311,6 +311,6 @@ mix test --include podman
 
 The default tests require Python 3. They exercise Ollama over loopback, simulate the cloud APIs and run a local Codex protocol fixture. They require no model downloads, API credentials or paid calls.
 
-Use `bash scripts/package.sh v0.13.0` to build and verify the release assets locally under `dist/v0.13.0/`. A version tag must match the executable. The [release job](.github/workflows/ci.yml) publishes the tested executable, checksum and bundled Elixir license only after both the main and rootless Podman jobs succeed on a pushed version tag. Branch builds and pull requests never publish.
+Use `bash scripts/package.sh v0.13.0` to build and verify the release assets locally under `dist/v0.13.0/`. A version tag must match the executable. The [release job](.github/workflows/ci.yml) publishes the tested executable, checksum and both licenses only after the main and rootless Podman jobs succeed on a pushed version tag. Branch builds and pull requests never publish.
 
 Design influences include [Pi](https://github.com/earendil-works/pi), the [Microsoft Copilot SDK](https://github.com/microsoft/copilot-sdk) and the earlier [Loom](https://github.com/Cozidian/loom) experiments. The terminal draws inspiration from Codex, Claude Code and Grok Build.

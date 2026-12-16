@@ -80,4 +80,4 @@ jobs:
           sha256sum --check norn.sha256
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --title "Norn $GITHUB_REF_NAME" --notes-file notes.md \
-            norn norn.sha256 ELIXIR-LICENSE
+            norn norn.sha256 LICENSE ELIXIR-LICENSE
