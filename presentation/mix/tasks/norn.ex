@@ -5,7 +5,7 @@ defmodule Mix.Tasks.Norn do
   def run(args) do
     Mix.Task.run("app.start")
 
-    case Norn.CLI.run(args) do
+    case Norn.CLI.execute(args) do
       :ok -> :ok
       {:error, reason} -> Mix.raise(Norn.ProviderCLI.error(reason))
     end

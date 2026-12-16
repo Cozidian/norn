@@ -327,6 +327,10 @@ defmodule Norn.ProviderCLI do
     do: "Chat has no workspace tools or memory. Use /permissions to change modes."
 
   def error(:ephemeral_memory), do: "Persistent memory is disabled for ephemeral sessions."
+
+  def error(:service_requires_journal),
+    do: "Service sessions always save history. Use norn tui --ephemeral for a standalone chat."
+
   def error(:invalid_note), do: "Use nonempty UTF-8 text of at most 2048 bytes."
 
   def error(:invalid_note_key),
@@ -432,7 +436,7 @@ defmodule Norn.ProviderCLI do
                  steering_in_flight steer_text_only superseded_by_steering stale_request
                  workspace_required invalid_attachments context_limit step_limit timeout idle_timeout codex_timeout codex_login_required
                  job_limit jobs_running job_finished unknown_job unknown_edit job_unavailable tool_only message_too_large
-                 invalid_session_name ephemeral_history denied preview_unavailable no_change
+                 invalid_session_name ephemeral_history service_requires_journal denied preview_unavailable no_change
                  text_not_found ambiguous_match unknown_skill unknown_tool empty_transcript invalid_turn
                  invalid_catalog unsupported_operation pagination_limit codex_not_installed
                  invalid_tool invalid_provider invalid_prompt invalid_system_prompt invalid_tool_result

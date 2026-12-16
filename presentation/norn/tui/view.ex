@@ -79,10 +79,25 @@ defmodule Norn.TUI.View do
         do: "  ·  " <> String.replace_prefix(s.root, System.user_home!() <> "/", "~/"),
         else: "  ·  @ to open here"
 
-    brand = if s.endpoint == :local, do: "◈ NORN", else: "◈ NORN · service"
+    brand =
+      cond do
+        s.endpoint != :local -> "◈ NORN · service"
+        s.config[:persistent] == false -> "◈ NORN · History off"
+        true -> "◈ NORN"
+      end
+
     active = Enum.count(s.jobs, &Jobs.running?/1)
-    stats = if active == 0, do: stats, else: "#{active} running · /jobs  ·  #{stats}"
     identity = if s.name, do: "  ·  " <> s.name, else: ""
+    heading = "#{brand}   #{model}#{identity}"
+
+    stats =
+      if active == 0 do
+        stats
+      else
+        jobs = "#{active} running · /jobs"
+        full = jobs <> "  ·  " <> stats
+        if width(heading) + width(full) + 2 <= w, do: full, else: jobs
+      end
 
     review =
       case s.config[:auto] do
@@ -95,7 +110,7 @@ defmodule Norn.TUI.View do
     saved = if exceptions > 0, do: "  ·  #{exceptions} saved · /auto", else: ""
 
     top = [
-      {:brand, split("#{brand}   #{model}#{identity}", stats, w)},
+      {:brand, split(heading, stats, w)},
       {:normal,
        review <>
          s.access <> saved <> if(s.config[:memory], do: "  ·  Memory on", else: "") <> workspace},

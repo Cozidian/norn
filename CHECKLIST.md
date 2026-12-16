@@ -1,9 +1,11 @@
 # Runtime verification
 
-The checks below define the scope of Norn 0.12. Green means the listed behavior has been exercised. External provider availability is tracked separately.
+The checks below define the scope of Norn 0.13. Green means the listed behavior has been exercised. External provider availability is tracked separately.
 
 | Area | Verified behavior | Evidence |
 |---|---|---|
+| 🟢 History privacy | Visible ephemeral mode, clean close records, preview and explicit deletion, live journal protection and service separation. | [Retention tests](test/retention_test.exs), [CLI checks](test/cli_smoke.sh), [terminal checks](test/tui_smoke.py) |
+| 🟢 Distribution | A production escript reports its version and passes SHA-256 verification before the CLI smoke tests. | [Packaging](scripts/package.sh), [CI](.github/workflows/ci.yml) |
 | 🟢 Folder permissions | Live preview and export scopes, exact approvals, reset, client reconnection, unchanged exports and conflict checks | [Artifact tests](test/artifacts_test.exs), [socket tests](test/integration/service_test.exs), [terminal tests](test/presentation/tui_test.exs) |
 | 🟢 Visual checks | Offline Chromium, keyboard input, theme and viewport changes, SVG rendering and transient image results. A synthetic workflow uses four decisions for a dependency import, two folder grants and a launch request. | [Offline replay](test/artifacts_test.exs) with Node, Chromium and `mix test --include bubblewrap`, [provider fixtures](test/cloud_test.exs) |
 | 🟢 Larger edits | Undoable template copies, exact edits of session-created files and interrupted receipt chains | [Skill tests](test/skills_test.exs), [approval tests](test/approval_test.exs) |
@@ -43,7 +45,7 @@ The checks below define the scope of Norn 0.12. Green means the listed behavior 
 
 ## Manual verification
 
-All 0.9 provider checks used offline fixtures or loopback servers. Live logins, account entitlements and model performance remain unverified for this version.
+All 0.13 provider checks use offline fixtures or loopback servers. Live logins, account entitlements and model performance remain unverified for this version.
 
 Earlier 0.8 verification results follow.
 
@@ -56,6 +58,6 @@ Earlier manual checks are recorded here for context.
 - A live Codex request through an existing ChatGPT CLI profile returned the requested synthetic text. The other providers were tested with fixtures and local HTTP. **Live inference on those five providers remains unverified.**
 - LibreOffice opened Norn-generated Word and spreadsheet files, exported both as PDFs, and preserved the sample text and values. Norn extracted the expected text from the Word document's PDF with Poppler.
 
-The Podman check uses a local worker image. Standard CI uses offline fixtures and independent CLI processes.
+The separate Podman CI job builds the worker from the checkout and runs the isolated integration suite rootless. The main job uses offline fixtures and independent CLI processes. Bubblewrap and browser checks run separately on Linux with `mix test --include bubblewrap`.
 
 See the [runtime guide](RUNTIME.md) for trust boundaries, limits, platform requirements and usage.

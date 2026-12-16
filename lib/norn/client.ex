@@ -24,7 +24,7 @@ defmodule Norn.Client do
   def events(endpoint, id, opts \\ []), do: Norn.EventStream.new(endpoint, id, opts)
 
   def prepare(flags) do
-    store = unless flags["ephemeral"], do: Path.join(Norn.Journal.root(), "history")
+    store = unless flags["ephemeral"], do: Norn.Journal.history()
     opts = flags |> Map.put_new("stream", true) |> Map.put(:managed_environment, true)
     with {:ok, config, _} <- Norn.Options.build(opts, store), do: {:ok, config}
   end

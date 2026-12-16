@@ -1,4 +1,4 @@
-# Using Norn 0.9
+# Using Norn 0.13
 
 Build the local executable with `mix escript.build`. Use `./norn` in the checkout or put the executable on your PATH. You need Erlang/OTP 29 on the host. All commands also work through `mix norn` with Elixir 1.20.
 
@@ -161,11 +161,25 @@ The default Linux runtime directory is `~/.local/share/norn/runtime`, subject to
 
 - Service sessions live in `sessions/`. Restart the service and use the original ID. First access restores history, recorded usage and limits. An unfinished turn is marked interrupted. Review tool records and the workspace before retrying. A recorded start without a result means the outcome is unknown. No model call or action is replayed.
 - Recovery starts with no tools or workspace. To grant them again, use `./norn session open "$id" --workspace /path/to/project` before attaching. Close an already loaded session first. Closing the last client leaves the session live. The first session determines workspace lifetime. Managed workspaces stay open until their last session exits, including any SDK readers. A workspace first used by a manually managed SDK session stays open until its owner calls `Norn.close_environment/1`. Files remain.
-- Local `ask` and `chat` store independent journals in `history/`. List them with `./norn history` and inspect one with `./norn history ID`. Export a checkpoint using `./norn history export ID /private/path/copy.norn.json`, then use `--resume /private/path/copy.norn.json` with fresh model and tool settings. `--ephemeral` disables local journaling. The service always journals. Team jobs and SDK sessions are in memory unless an SDK caller supplies `store:`.
+- Standalone `tui`, `ask` and `chat` store independent journals in `history/`. List them with `./norn history` and inspect one with `./norn history ID`. Export a checkpoint using `./norn history export ID /private/path/copy.norn.json`, then use `--resume /private/path/copy.norn.json` with fresh model and tool settings. Team jobs and SDK sessions are in memory unless an SDK caller supplies `store:`.
+- For a sensitive conversation, start `./norn tui --ephemeral` or pass `--ephemeral` to `ask` or `chat`. The interactive client shows **History off**. This disables the local journal and persistent memory. Providers still receive the request, tools can still write files, and explicit checkpoint exports still persist. The service requires journals for recovery.
 - The SDK exposes `Norn.recover(id, store: dir)`, `Norn.branch(id, turn: n)`, `Norn.Journal.events(dir, id)` and `Norn.Journal.stats(dir, id)`. Use one runtime per store. Custom providers must be available when reopening. An explicit model tuple may be supplied again.
 - Full logs remain on disk until removed. Keep private backups, and stop the runtime before removing journals. Recovery scans complete records and keeps the restored transcript in memory. Listings and statistics skip building full transcripts.
 
 Use `Norn.Journal.reduce(store, id, acc, fun)` to process complete records in order. The callback takes an event and the current accumulator. Pass the returned byte cursor back as the fifth argument to read new entries from the same file. A partial final line stays unread until complete. `logs --follow` uses the same cursor.
+
+### Clean up local history
+
+Norn keeps journals until you choose to remove them. Preview closed local journals last modified more than 30 days ago with the first command. The second command permanently deletes eligible files.
+
+```sh
+./norn history prune --days 30
+./norn history prune --days 30 --apply
+```
+
+Use a positive whole number of days. Each invocation checks the current files again. The JSON report contains `applied`, journal `ids`, total `bytes` and a `skipped` count. It omits titles, prompts and file contents. The Elixir equivalents are `Norn.Journal.Retention.prune(30)` and `Norn.Journal.Retention.prune(30, true)`.
+
+Cleanup scans only private standalone journals in `history/`. It requires a clean close record introduced in 0.13. It skips live sessions, an interrupted final turn, unfinished queues and jobs, incomplete files, links and older journals without that record. Service sessions, saved memory, exported checkpoints and workspace files are outside its scope. Review legacy files separately with the runtime stopped.
 
 ### Client protocol
 

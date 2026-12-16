@@ -39,7 +39,7 @@ defmodule Norn.Session do
 
     result =
       if recovered,
-        do: Journal.repair(config.store, id),
+        do: Journal.Retention.recover(config.store, id),
         else: Journal.create(config.store, id, config, history)
 
     case result do
@@ -884,8 +884,13 @@ defmodule Norn.Session do
   def handle_info(_, s), do: {:noreply, s}
 
   @impl true
-  def terminate(_, s) do
+  def terminate(reason, s) do
     if s.run, do: stop_run(s, :session_closed)
+
+    if reason == :normal and is_nil(s.run) and s.queue.items == [] and not JobSet.running?(s.jobs) do
+      Journal.Retention.close(s.config.store, s.id)
+    end
+
     Directory.close(s)
     for pid <- Map.keys(s.observers), do: send(pid, {:norn, s.id, nil, :closed})
     :ok

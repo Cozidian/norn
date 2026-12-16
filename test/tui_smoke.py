@@ -38,6 +38,7 @@ try:
     expect("gpt-astra-3 is not listed")
     expect("model-b")
     send("\x1b[B\r")
+    expect("History off")
     expect("codex  /  model-b")
     send("$fixture\r@a.md")
     expect("› a.md")
@@ -331,6 +332,13 @@ try:
         send("\x13")
         expect("Live conversations")
         expect("Draft review")
+        # A separate CLI process must preserve an old but still live journal.
+        ids = set(cli("history").splitlines())
+        live_id, = ids - {sys.argv[2]}
+        path = os.path.join(os.environ["NORN_HOME"], "history", live_id + ".jsonl")
+        os.utime(path, (1, 1))
+        assert json.loads(cli("history", "prune", "--days", "30", "--apply"))["ids"] == []
+        assert os.path.isfile(path)
         send("\x04")
         expect("\x1b[?1049l")
         assert proc.wait(timeout=5) == 0

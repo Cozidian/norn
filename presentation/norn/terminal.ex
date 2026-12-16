@@ -3,7 +3,7 @@ defmodule Norn.Terminal do
   alias Norn.ProviderCLI
 
   def chat(flags) do
-    store = if !flags["ephemeral"], do: Path.join(Norn.Journal.root(), "history")
+    store = if !flags["ephemeral"], do: Norn.Journal.history()
 
     with {:ok, config, _} <- Norn.Options.build(Map.put_new(flags, "stream", true), store) do
       id =
@@ -14,6 +14,7 @@ defmodule Norn.Terminal do
       with {:ok, id} <- id do
         selection = Norn.info(id).selection
         IO.puts("Norn · #{selection.provider} · #{selection.model} · #{id}")
+        if is_nil(store), do: IO.puts("History off")
 
         IO.puts(
           "Commands  /new  /branch  /fork DIR  /sessions  /switch ID  /usage  /context  /skills  /auto  /cancel  /save FILE  /quit"

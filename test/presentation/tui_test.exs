@@ -491,6 +491,7 @@ defmodule Norn.TUITest do
     assert s.commands == 1
     assert s.jobs |> hd() |> Map.fetch!(:status) == "running"
     assert render(s) =~ "1 running"
+    assert render(s) =~ "History off"
     assert Norn.info(s.id).history == []
     s = keys(s, "/jobs\r\r")
     assert {:job, id} = s.menu.kind

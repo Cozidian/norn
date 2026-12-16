@@ -99,4 +99,16 @@ fi
 test ! -s "$work/out"
 grep -q "context_limit" "$work/err"
 NORN_TEST_MODE=tui python3 test/tui_smoke.py "$work/project" "$source_id"
+touch -d '40 days ago' "$NORN_HOME/history/$source_id.jsonl"
+./norn history prune --days 30 | python3 -c '
+import json, sys
+r = json.load(sys.stdin)
+assert not r["applied"] and r["bytes"] > 0 and r["ids"] == [sys.argv[1]]' "$source_id"
+test -f "$NORN_HOME/history/$source_id.jsonl"
+./norn history prune --days 30 --apply | python3 -c '
+import json, sys
+r = json.load(sys.stdin)
+assert r["applied"] and r["ids"] == [sys.argv[1]]' "$source_id"
+test ! -e "$NORN_HOME/history/$source_id.jsonl"
+test -f "$NORN_HOME/sessions/$session.jsonl"
 echo "CLI smoke test passed"

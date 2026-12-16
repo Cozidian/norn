@@ -10,7 +10,15 @@ A session owns a conversation. An environment owns access to a workspace. You ch
 
 ## Try it in a minute
 
-Use Elixir 1.20 and Erlang/OTP 29. Norn has no Hex dependencies.
+For the prebuilt CLI, install Erlang/OTP 29 with `escript` on your PATH. Download `norn` and `norn.sha256` from the same [GitHub release](https://github.com/Cozidian/norn/releases) into an empty directory. Verify the download before running it.
+
+```sh
+sha256sum --check norn.sha256 && chmod +x norn && ./norn --version
+```
+
+Run `./norn doctor` to check your setup or `./norn tui --ephemeral` to try a standalone chat without saving local history.
+
+To build from source, use Elixir 1.20 and Erlang/OTP 29. Norn has no Hex dependencies.
 
 ```sh
 git clone https://github.com/Cozidian/norn.git
@@ -27,7 +35,11 @@ Run `MIX_ENV=core mix run examples/events.exs` for a [headless example](examples
 
 `./norn` opens the interactive terminal. Choose a provider, then filter its model list by typing. Use ↑ and ↓ to move and Enter to select. Confirm the directory and permission mode or press Esc for conversation only. Press `$` for skills, `@` for files or `/` for commands. Choosing a model sends no prompt.
 
-## Moving to 0.12
+## Moving to 0.13
+
+The terminal shows **History off** during ephemeral chats. Local history stays enabled by default. Run `./norn history prune --days 30` to preview eligible journals and add `--apply` to remove them. Only cleanly closed standalone sessions have a close record. Older journals without that record are preserved. See [history cleanup](RUNTIME.md#clean-up-local-history) for the full scope.
+
+### Features introduced in 0.12
 
 Agent can now check a page at several sizes and inspect icons without asking you to approve a string of screenshot commands. Ask it to “Use `preview_page` to check the desktop layout and a 390×844 viewport, then inspect the SVG with `view_image`.” The renderer uses Linux Bubblewrap, Node and Chromium. It sends the image directly to the selected model. Choose a model that accepts images.
 
@@ -109,7 +121,7 @@ Use Ctrl-D to detach, then run the same `./norn tui --session "$id"` command in 
 
 For standalone chats, `./norn resume` opens a searchable history picker. Continuing a saved local chat creates a new private journal and leaves the original intact.
 
-**Local history is enabled by default.** Private journals can include prompts and file contents. Pass `--ephemeral` to a local `ask` or `chat` to skip storage. Read the [runtime guide](RUNTIME.md) for storage paths, session sharing, branches, permissions, MCP, profiles, budgets and multi-agent jobs.
+**Journals contain plaintext.** They can include prompts, tool output and file contents. Pass `--ephemeral` to standalone `tui`, `ask` or `chat` to skip local journals. The background service always saves history for recovery. See [storage and recovery](RUNTIME.md#storage-and-recovery).
 
 ## Interactive terminal
 
@@ -267,7 +279,7 @@ end
 
 Extensions are trusted Elixir code running on the host. Tools may also use typed JSON schemas. Use the [environment API](lib/norn/environment.ex) to route file operations to the selected backend.
 
-## Scope of 0.12
+## Scope of 0.13
 
 - Each session accepts one active prompt and up to 16 pending messages within 128 KiB. Each environment serializes its operations. External editors and other runtimes can still change files.
 - Norn's model loop allows 12 model calls by default and up to 16 tools per response. The number of model calls is configurable with `max_steps:`. Codex manages its own loop. Inspect the actual results before relying on an answer.
@@ -298,5 +310,7 @@ mix test --include podman
 ```
 
 The default tests require Python 3. They exercise Ollama over loopback, simulate the cloud APIs and run a local Codex protocol fixture. They require no model downloads, API credentials or paid calls.
+
+Use `bash scripts/package.sh v0.13.0` to build and verify the release assets locally under `dist/v0.13.0/`. A version tag must match the executable. The [release job](.github/workflows/ci.yml) publishes the tested executable, checksum and bundled Elixir license only after both the main and rootless Podman jobs succeed on a pushed version tag. Branch builds and pull requests never publish.
 
 Design influences include [Pi](https://github.com/earendil-works/pi), the [Microsoft Copilot SDK](https://github.com/microsoft/copilot-sdk) and the earlier [Loom](https://github.com/Cozidian/loom) experiments. The terminal draws inspiration from Codex, Claude Code and Grok Build.

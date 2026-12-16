@@ -25,6 +25,29 @@ defmodule Norn.CLITest do
            }
   end
 
+  test "service attachments and branches cannot silently ignore ephemeral mode" do
+    for args <- [~w(tui --session example --ephemeral), ~w(session branch example --ephemeral)] do
+      assert {:error, :service_requires_journal} = Norn.CLI.run(args)
+    end
+
+    assert Norn.ProviderCLI.error(:service_requires_journal) =~ "norn tui --ephemeral"
+  end
+
+  test "pruning requires an explicit age and rejects malformed deletion flags" do
+    for args <- [
+          [],
+          ~w(--apply),
+          ~w(--days 0),
+          ~w(--days -1 --apply),
+          ~w(--days 1.5),
+          ~w(--days 2d),
+          ~w(--days 2 --apply --apply),
+          ~w(--days 2 --all)
+        ] do
+      assert {:error, _} = Norn.CLI.run(["history", "prune" | args])
+    end
+  end
+
   test "Auto defaults on and --approve and --no-auto request review of every tool" do
     for {argv, enabled} <- [
           {[], true},

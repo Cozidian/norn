@@ -7,6 +7,8 @@ defmodule Norn.TUI do
     opts[:stdin] == true and opts[:stdout] == true and System.get_env("TERM") != "dumb"
   end
 
+  def start(%{"session" => _, "ephemeral" => true}), do: {:error, :service_requires_journal}
+
   def start(flags) do
     if available?() do
       with {:ok, state} <- init(flags), do: raw(fn -> run(state) end)

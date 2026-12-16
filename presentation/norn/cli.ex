@@ -4,6 +4,7 @@ defmodule Norn.CLI do
 
   @help """
   norn [tui] [--provider NAME] [--workspace DIR] [--write] [--approve]
+  norn --version
   norn tui --session ID
   norn doctor [--service | --session ID] [--json]
   norn resume [HISTORY_ID] | session rename ID NAME
@@ -28,6 +29,7 @@ defmodule Norn.CLI do
   norn watch ID | cancel ID | allow ID REQUEST | deny ID REQUEST | always ID REQUEST | grant ID REQUEST
   norn approvals ID auto|ask|reset
   norn logs ID [--follow] | stats ID | history [ID] | tools [--mcp SERVER.json]
+  norn history prune --days N [--apply]   Preview closed local journals older than N days
   norn team PLAN.json
   norn memory [list | put SCOPE KEY TEXT | forget SCOPE KEY] [--workspace DIR]
   norn skills [list | match PROMPT] [--project-skills] [--workspace DIR]
@@ -39,13 +41,14 @@ defmodule Norn.CLI do
            --reviewer current|PROVIDER/MODEL|off  --review-mode observe|enforce  --review-timeout MS
            --max-tokens N --max-cost USD --max-steps N --context-bytes N
            --idle-timeout MS (without progress) --timeout MS (hard limit)
-           --ephemeral --resume CHECKPOINT
+           --ephemeral   Skip local history for tui, ask or chat. Service sessions always journal.
+           --resume CHECKPOINT
   """
   def main(args) do
     Application.ensure_all_started(:norn)
     Process.put(:norn_executable, Path.expand(to_string(:escript.script_name())))
 
-    case run(args) do
+    case execute(args) do
       :ok ->
         :ok
 
@@ -54,6 +57,23 @@ defmodule Norn.CLI do
         System.halt(1)
     end
   end
+
+  # A standalone VM can own several sessions after switching or branching.
+  # Finish them before the escript halts so cleanly closed history is identifiable.
+  def execute(args) do
+    existing = Norn.sessions()
+
+    try do
+      run(args)
+    after
+      for id <- Norn.sessions() -- existing,
+          Norn.Directory.store(id) == {:ok, Path.expand(history())} do
+        Norn.close(id)
+      end
+    end
+  end
+
+  def run(["--version"]), do: IO.puts("norn #{Application.spec(:norn, :vsn)}")
 
   def run([]), do: if(Norn.TUI.available?(), do: run(["tui"]), else: run(["help"]))
 
@@ -225,6 +245,7 @@ defmodule Norn.CLI do
 
   def run(["session", "branch", id | args]) do
     case Norn.Arguments.parse(args) do
+      {:ok, %{"ephemeral" => true}, _} -> {:error, :service_requires_journal}
       {:ok, opts, []} -> remote(%{op: "branch", id: id, name: opts["name"], turn: opts["turn"]})
       _ -> {:error, :invalid_options}
     end
@@ -241,6 +262,18 @@ defmodule Norn.CLI do
   end
 
   def run(["history"]), do: IO.puts(Enum.join(Journal.list(history()), "\n"))
+
+  def run(["history", "prune", "--days", days | tail]) when tail in [[], ["--apply"]] do
+    with {count, ""} when count > 0 <- Integer.parse(days),
+         {:ok, result} <- Journal.Retention.prune(count, tail == ["--apply"]) do
+      print(result)
+    else
+      {:error, _} = error -> error
+      _ -> {:error, "Specify a positive number of days."}
+    end
+  end
+
+  def run(["history", "prune" | _]), do: {:error, "Use norn history prune --days N [--apply]."}
 
   def run(["history", "export", id, file]) do
     with {:ok, state} <- Journal.restore(history(), id) do
@@ -319,7 +352,7 @@ defmodule Norn.CLI do
 
   def run(_), do: {:error, "Invalid command. Run norn help."}
 
-  defp history, do: Path.join(Journal.root(), "history")
+  defp history, do: Journal.history()
 
   defp options(args, fun) do
     with {:ok, flags, rest} <- Norn.Arguments.parse(args),
