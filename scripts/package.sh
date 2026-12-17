@@ -16,6 +16,7 @@ out="dist/$tag"
 mkdir -p "$out"
 install -m 0755 norn "$out/norn"
 install -m 0644 LICENSE "$out/LICENSE"
+install -m 0644 presentation/norn/yggdrasil/assets/THREE-LICENSE "$out/THREE-LICENSE"
 # Mix embeds Elixir and Logger in the escript. Distribute their license too.
 license="$(elixir -e 'IO.puts(Path.expand("../../LICENSE", to_string(:code.lib_dir(:elixir))))')"
 install -m 0644 "$license" "$out/ELIXIR-LICENSE"

@@ -47,15 +47,16 @@ defmodule Norn.ArchitectureTest do
     name = Atom.to_string(atom)
 
     Enum.any?(
-      ~w(Norn.TUI Norn.CLI Norn.Doctor Norn.Feedback Norn.Arguments Norn.ProviderCLI Norn.Terminal Mix.Tasks.Norn),
+      ~w(Norn.TUI Norn.Yggdrasil Norn.Demo Norn.CLI Norn.Doctor Norn.Feedback Norn.Arguments Norn.ProviderCLI Norn.Terminal Mix.Tasks.Norn),
       fn prefix ->
         name == "Elixir." <> prefix or String.starts_with?(name, "Elixir." <> prefix <> ".")
       end
     )
   end
 
-  test "the TUI never manages tools, workspaces or processes in the runtime directly" do
-    for {mod, "presentation/norn/tui" <> _, chunks} <- modules(),
+  test "interactive clients never manage tools, workspaces or processes in the runtime directly" do
+    for {mod, path, chunks} <- modules(),
+        String.starts_with?(path, ["presentation/norn/tui", "presentation/norn/yggdrasil"]),
         {dep, f, a} <- chunks[:imports] do
       refute dep in [
                Norn,

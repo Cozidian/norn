@@ -11,6 +11,17 @@ defmodule Norn.Client do
   def service, do: {:socket, Norn.Journal.root()}
 
   @doc """
+  A store-scoped graph of live conversations, in creation order.
+  For :local, supply an anchor session in the desired store or omit it for
+  ephemeral sessions. A service always uses its own journal store.
+  """
+  def graph(endpoint, anchor \\ nil), do: command(endpoint, anchor, "graph")
+
+  @doc "Run a command without reviving a closed service session."
+  def live(endpoint, id, op, args \\ %{}),
+    do: command(endpoint, id, op, Map.put(args, "live_only", true))
+
+  @doc """
   Lazily observe successive turns from any Elixir enumerable pipeline.
 
   The first element is {:snapshot, info}, then {:event, run_id, event}
@@ -335,11 +346,11 @@ defmodule Norn.Client do
 
     fields(
       data,
-      ~w(id name origin mode container_engine memory auto remembered folder_grants persistent permissions tools skills error command_count reviewing)a
+      ~w(id name parent relation origin mode container_engine memory auto remembered folder_grants persistent permissions tools skills error command_count reviewing)a
     )
     |> Map.merge(decode("context", data))
     |> Map.merge(%{
-      environment: fields(data["environment"], [:root, :backend, :container]),
+      environment: fields(data["environment"], [:id, :root, :backend, :container]),
       history: messages(data["history"]),
       history_window: fields(data["history_window"], [:before, :total, :turns, :clipped]),
       active: active(data["active"]),
@@ -383,13 +394,23 @@ defmodule Norn.Client do
   defp decode("edit", data), do: fields(data, ~w(id run path tool created writable preview)a)
   defp decode("children", rows), do: Enum.map(rows, &fields(&1, [:name, :id, :backend, :status]))
 
+  defp decode("graph", rows), do: Enum.map(rows, &fields(&1, Norn.Directory.graph_fields()))
+
+  defp decode("timeline", data) do
+    fields(data, [:cursor, :omitted])
+    |> Map.put(
+      :events,
+      Enum.map(data["events"], &fields(&1, ~w(at type ok action count duration_ms)a))
+    )
+  end
+
   defp decode(op, rows) when op in ["sessions", "saved"],
     do:
       Enum.map(
         rows,
         &fields(
           &1,
-          ~w(id name title origin provider model mode turns queued jobs status updated_at)a
+          ~w(id name title origin parent relation workspace backend provider model mode turns queued jobs status delegating merged updated_at)a
         )
       )
 

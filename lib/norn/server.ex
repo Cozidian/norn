@@ -103,7 +103,9 @@ defmodule Norn.Server do
 
   defp handle(sock, store, parent) do
     try do
-      with {:ok, line} <- :gen_tcp.recv(sock, 0, 10_000),
+      deadline = System.monotonic_time(:millisecond) + 10_000
+
+      with {:ok, line} <- read_line(sock, nil, deadline),
            {:ok, %{"op" => op} = q} <- JSON.decode(line) do
         if op in ["watch", "ask", "subscribe"], do: :inet.setopts(sock, active: :once)
 
@@ -163,11 +165,44 @@ defmodule Norn.Server do
     end
   end
 
-  defp read(sock, nil), do: :gen_tcp.recv(sock, 0)
+  # :line can return the contents of a full socket buffer before it sees
+  # the delimiter. Assemble bytes first, including split UTF-8 sequences.
+  # Keep the same size and time bounds across all chunks of one message.
+  defp read_line(sock, owner, deadline),
+    do: read_line(sock, owner, deadline, @packet_size, [])
+
+  defp read_line(sock, owner, deadline, remaining, parts) do
+    with {:ok, part} <- read_chunk(sock, owner, deadline) do
+      left = remaining - byte_size(part)
+
+      cond do
+        left < 0 ->
+          {:error, :message_too_large}
+
+        :binary.last(part) == ?\n ->
+          if parts == [],
+            do: {:ok, part},
+            else: {:ok, IO.iodata_to_binary(Enum.reverse([part | parts]))}
+
+        left == 0 ->
+          {:error, :message_too_large}
+
+        true ->
+          read_line(sock, owner, deadline, left, [part | parts])
+      end
+    end
+  end
+
+  defp read_chunk(sock, nil, :infinity), do: :gen_tcp.recv(sock, 0)
+
+  defp read_chunk(sock, nil, deadline) do
+    timeout = deadline - System.monotonic_time(:millisecond)
+    if timeout > 0, do: :gen_tcp.recv(sock, 0, timeout), else: {:error, :timeout}
+  end
 
   # Long-lived subscriptions end when their owner exits, even if the
   # session stays idle indefinitely.
-  defp read(sock, owner) do
+  defp read_chunk(sock, owner, :infinity) do
     with :ok <- :inet.setopts(sock, active: :once) do
       receive do
         {:tcp, ^sock, line} -> {:ok, line}
@@ -179,7 +214,7 @@ defmodule Norn.Server do
   end
 
   defp replies(sock, on_event, owner) do
-    with {:ok, line} <- read(sock, owner),
+    with {:ok, line} <- read_line(sock, owner, :infinity),
          {:ok, msg} <- JSON.decode(line) do
       case msg do
         %{"event" => event} ->
@@ -202,6 +237,19 @@ defmodule Norn.Server do
 
   defp dispatch(%{"op" => op} = q, _, _) when op in ["providers", "models"],
     do: Runtime.command(nil, op, q)
+
+  defp dispatch(%{"op" => "graph"}, store, _), do: {:ok, Norn.graph(store: store)}
+
+  # Observers must not reopen journals, including when a session closes
+  # between graph discovery and a snapshot or a user decision.
+  defp dispatch(%{"id" => id, "live_only" => true} = q, store, emit) when is_binary(id) do
+    if Norn.Directory.store(id) == {:ok, Path.expand(store)},
+      do: action(q, id, emit),
+      else: {:error, :not_found}
+  end
+
+  defp dispatch(%{"op" => "timeline", "id" => id} = q, store, emit) when is_binary(id),
+    do: dispatch(Map.put(q, "live_only", true), store, emit)
 
   # Diagnostics must never recover a session or repair its journal.
   defp dispatch(%{"op" => "doctor", "id" => id}, store, _) when is_binary(id) do

@@ -17,6 +17,8 @@ defmodule Norn.Session do
     state = %{
       id: id,
       config: config,
+      sequence: System.unique_integer([:positive, :monotonic]),
+      merged: if(recovered, do: recovered.merged, else: 0),
       history: history,
       env_ref: if(config.environment, do: Process.monitor(config.environment)),
       owner_ref: if(config.owner, do: Process.monitor(config.owner)),
@@ -172,7 +174,14 @@ defmodule Norn.Session do
         true -> Norn.import_changes(origin, s.id, env, paths)
       end
 
-    {:reply, result, s}
+    case result do
+      {:ok, [_ | _] = files} when is_list(paths) ->
+        record(s, "files_merged", %{count: length(files)})
+        {:reply, result, Directory.update(%{s | merged: s.merged + length(files)})}
+
+      _ ->
+        {:reply, result, s}
+    end
   end
 
   def handle_call({:import, child, child_env, paths}, {caller, _}, s) do
@@ -802,8 +811,14 @@ defmodule Norn.Session do
     notify(state, event)
 
     case event do
-      {:usage, report} -> {:reply, :ok, %{state | usage: Norn.Usage.add(s.usage, report)}}
-      _ -> {:reply, :ok, state}
+      {kind, "delegate", _} when kind in [:tool_started, :tool_finished] ->
+        {:reply, :ok, Directory.update(state)}
+
+      {:usage, report} ->
+        {:reply, :ok, %{state | usage: Norn.Usage.add(s.usage, report)}}
+
+      _ ->
+        {:reply, :ok, state}
     end
   end
 
@@ -979,6 +994,8 @@ defmodule Norn.Session do
     %{
       id: s.id,
       name: s.config.name,
+      parent: s.config.parent,
+      relation: s.config.relation,
       origin: s.config.origin,
       mode: s.config.mode,
       container_engine: s.config.container_engine,

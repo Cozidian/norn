@@ -100,6 +100,10 @@ defmodule Norn.TUI do
         State.key(s, :quit)
         :ok
 
+      {:open_viewer, pid} ->
+        if s.viewer == pid, do: Norn.Yggdrasil.launch(pid)
+        loop(s, display, buffer, timer, dirty)
+
       event ->
         loop(State.event(s, event), display, buffer, timer, true)
     end

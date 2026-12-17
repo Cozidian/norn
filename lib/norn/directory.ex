@@ -52,16 +52,39 @@ defmodule Norn.Directory do
   def list(id) do
     case entry(id) do
       {scope, _} ->
-        rows =
-          Registry.select(Index, [
-            {{{:overview, :_}, :"$1", {scope, :"$2"}}, [], [{{:"$1", :"$2"}}]}
-          ])
-
-        items = for {pid, row} <- rows, Process.alive?(pid), do: row
-        {:ok, Enum.sort_by(items, &order(&1, id))}
+        rows = live(scope) |> Enum.sort_by(&order(&1, id)) |> Enum.map(&Map.delete(&1, :sequence))
+        {:ok, rows}
 
       nil ->
         {:error, :not_found}
+    end
+  end
+
+  defp live(scope) do
+    rows =
+      Registry.select(Index, [
+        {{{:overview, :_}, :"$1", {scope, :"$2"}}, [], [{{:"$1", :"$2"}}]}
+      ])
+
+    for {pid, row} <- rows, Process.alive?(pid), do: row
+  end
+
+  # Explicit allowlist. In particular, :title is inferred from the first prompt.
+  @graph_fields ~w(id name parent relation workspace backend provider model mode turns queued jobs status delegating merged updated_at)a
+  def graph_fields, do: @graph_fields
+
+  def graph(store) do
+    store
+    |> scope()
+    |> live()
+    |> Enum.sort_by(& &1.sequence)
+    |> Enum.map(&Map.take(&1, @graph_fields))
+  end
+
+  def graph_for(id) do
+    case entry(id) do
+      {store, _} -> {:ok, graph(store)}
+      nil -> {:error, :not_found}
     end
   end
 
@@ -109,6 +132,12 @@ defmodule Norn.Directory do
     jobs = Enum.count(s.jobs, &is_pid(&1.pid))
     prompt = if s.run && !s.run.tool, do: s.run.prompt
 
+    workspace =
+      case Registry.lookup(Index, {:workspace, s.config.environment}) do
+        [{_, info}] -> info
+        [] -> nil
+      end
+
     status =
       cond do
         s.approval -> "approval"
@@ -121,6 +150,13 @@ defmodule Norn.Directory do
 
     %{
       id: s.id,
+      sequence: s.sequence,
+      parent: s.config.parent,
+      relation: s.config.relation,
+      workspace: workspace && workspace.id,
+      backend: workspace && Atom.to_string(workspace.backend),
+      merged: s.merged,
+      delegating: match?(%{activity: %{current: "delegate"}}, s.run),
       name: s.config.name,
       title: title(s.history, prompt),
       origin: s.config.origin,

@@ -28,6 +28,7 @@ defmodule Norn.TUI.Menu do
     {"steer", "Correct an active run   Tab"},
     {"cancel", "Stop the active run   Esc"},
     {"sessions", "Switch live conversations   Ctrl-S"},
+    {"tree", "Open Yggdrasil in a browser · read only by default"},
     {"history", "Find, revise or branch from a prompt   Ctrl-R"},
     {"earlier", "Load older messages in this conversation"},
     {"resume", "Open a saved conversation"},

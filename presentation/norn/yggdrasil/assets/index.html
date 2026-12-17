@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="data:," />
+    <title>Yggdrasil · Norn</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="identity">
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 40 44"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.65"
+        >
+          <path
+            d="M6 42 17 20 9 4 2 18 14 42M34 42 23 20 31 4 38 18 26 42M14 14 25 36M26 14 15 36"
+          /></svg
+        ><b>NORN</b><span>Yggdrasil</span>
+      </div>
+      <nav aria-label="View">
+        <button id="tree" aria-pressed="true">Tree</button>
+        <button id="flat" aria-pressed="false">List</button>
+        <button
+          class="micro"
+          id="access"
+          aria-haspopup="dialog"
+          title="About this view (?)"
+          disabled
+        >
+          Connecting
+        </button>
+      </nav>
+    </header>
+    <div id="connection" hidden role="alert"></div>
+    <main>
+      <div id="scene">
+        <div id="rings" aria-hidden="true"></div>
+        <canvas id="world" aria-hidden="true"></canvas>
+        <div id="nodes" role="group" aria-label="Sessions"></div>
+        <div id="list" hidden>
+          <div class="row">
+            <h2>Realms</h2>
+            <span id="total" class="micro"></span>
+          </div>
+          <div id="groups"></div>
+        </div>
+        <footer>
+          <span id="drag">Drag to turn the tree</span>
+          <button id="pages" hidden></button>
+          <button id="motion">Pause motion</button>
+        </footer>
+        <button id="waiting" hidden></button>
+      </div>
+      <article>
+        <div id="empty">
+          <span class="micro">Yggdrasil</span>
+          <h1 id="emptyTitle">Finding sessions…</h1>
+          <p id="emptyText"></p>
+          <pre id="example" hidden>
+norn session new --name "Field notes" --provider codex --model MODEL_ID</pre>
+        </div>
+        <div id="inspector" hidden>
+          <div class="row">
+            <span class="micro" id="count"></span>
+            <div>
+              <button aria-label="Previous session" title="Previous session (←)" id="prev">←</button
+              ><button aria-label="Next session" title="Next session (→)" id="next">→</button>
+            </div>
+          </div>
+          <h1 id="title"></h1>
+          <div class="row statusline"><span id="status"></span><span id="mode"></span></div>
+          <div class="tabs">
+            <button id="overviewTab" aria-pressed="true">Overview</button>
+            <button id="chatTab" aria-pressed="false">Chat</button>
+            <button id="sagaTab" aria-pressed="false">Saga</button>
+            <button id="branch" title="Branch or fork this session">
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 20 20"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+              >
+                <circle cx="5" cy="4" r="2.4" />
+                <circle cx="15" cy="5" r="2.4" />
+                <circle cx="5" cy="16" r="2.4" />
+                <path d="M5 6v8m10-7q0 5-10 5" /></svg
+              >Branch
+            </button>
+          </div>
+          <div id="gate" hidden>
+            <button id="review" class="primary ember" disabled>Review request</button>
+          </div>
+          <div id="panel">
+            <div id="overview">
+              <p id="task"></p>
+              <section>
+                <div class="micro">Conversation</div>
+                <div id="via"></div>
+                <div id="children" class="related"></div>
+                <div id="merge" hidden></div>
+              </section>
+              <section>
+                <div class="micro">Workspace</div>
+                <div id="space"></div>
+                <div id="share"></div>
+                <div id="others" class="related"></div>
+                <button id="memory" class="link" hidden>View memory · Well of Urd</button>
+              </section>
+              <div id="stats"></div>
+            </div>
+            <div id="chat" hidden>
+              <button id="earlier" class="link" hidden>Load earlier messages</button>
+              <div id="history"></div>
+              <div id="response"></div>
+            </div>
+            <div id="saga" hidden>
+              <section>
+                <div class="micro">Now · Verdandi</div>
+                <div id="now"></div>
+              </section>
+              <section>
+                <div class="row">
+                  <div class="micro">Next · Skuld</div>
+                  <button class="link" id="pauseQueue" hidden></button>
+                </div>
+                <div id="queue"></div>
+              </section>
+              <section>
+                <div class="row">
+                  <div class="micro">Past · Urd</div>
+                  <button id="replay" class="link">Replay</button>
+                </div>
+                <div id="player" hidden>
+                  <div id="moment"></div>
+                  <input id="seek" type="range" min="0" value="0" aria-label="Replay position" />
+                  <div class="row">
+                    <button class="link" id="play">Play</button><span id="position"></span
+                    ><button class="link" id="live">Return to live</button>
+                  </div>
+                </div>
+                <small id="omitted" hidden></small>
+                <ol id="events"></ol>
+              </section>
+            </div>
+          </div>
+          <div id="tools">
+            <button id="latest" class="link" hidden>New messages ↓</button>
+            <form id="composer" hidden>
+              <div id="during" hidden>
+                <button type="button" id="enqueue" aria-pressed="true">Queue</button>
+                <button type="button" id="steer" aria-pressed="false">Steer</button>
+                <button type="button" class="link" id="stop">Stop turn</button>
+              </div>
+              <div id="entry">
+                <textarea
+                  id="prompt"
+                  rows="1"
+                  maxlength="23000"
+                  aria-label="Message this session"
+                  placeholder="Message this session…"
+                ></textarea>
+                <button class="send" aria-label="Send message" title="Send (Enter)" disabled>
+                  ↑
+                </button>
+              </div>
+              <small id="sendHelp" hidden></small>
+            </form>
+            <div id="observe" hidden>Read only · Use the terminal for decisions.</div>
+            <button class="link" id="queued" hidden></button>
+            <div id="notice" role="status"></div>
+          </div>
+        </div>
+      </article>
+    </main>
+    <dialog id="modal" aria-labelledby="modalTitle">
+      <div class="row">
+        <span class="micro" id="modalLabel"></span
+        ><button class="close" aria-label="Close">×</button>
+      </div>
+      <h2 id="modalTitle"></h2>
+      <div id="modalBody"></div>
+      <div id="modalNotice" role="alert"></div>
+      <div class="actions" id="actions"></div>
+    </dialog>
+    <div class="sr" aria-live="polite" id="announce"></div>
+  </body>
+</html>

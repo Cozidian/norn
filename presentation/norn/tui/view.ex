@@ -257,7 +257,19 @@ defmodule Norn.TUI.View do
           nil
       end
 
-    {top, Enum.reject([attention, queue, status, {:normal, hint}], &is_nil/1)}
+    lines =
+      case status do
+        {_, {:viewer_link, url}} ->
+          [
+            {:warn, "Private Yggdrasil link · Esc to hide"}
+            | Enum.map(wrap(url, w), &{:event, &1})
+          ]
+
+        _ ->
+          [status]
+      end
+
+    {top, Enum.reject([attention, queue] ++ lines ++ [{:normal, hint}], &is_nil/1)}
   end
 
   defp folded?({{:group, 1, 0}, _}), do: false

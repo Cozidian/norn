@@ -50,6 +50,31 @@ defmodule Norn.ServiceTest do
              Server.request(request, Path.join(root, String.duplicate("x", 160)))
   end
 
+  test "graph and timeline stay scoped to live sessions without journal recovery", %{root: root} do
+    task = start(root)
+    endpoint = {:socket, root}
+    assert {:ok, []} = Norn.Client.graph(endpoint)
+    opts = %{provider: "test", model: "offline", name: "Notes"}
+    {:ok, id} = Server.request(%{op: "new", options: opts}, root)
+    {:ok, _} = Server.request(%{op: "ask", id: id, prompt: "hidden dialogue"}, root)
+    {:ok, peer} = Norn.Client.live(endpoint, id, "branch")
+
+    assert {:ok, [%{id: ^id}, %{id: ^peer, parent: ^id, relation: "branch"}] = rows} =
+             Norn.Client.graph(endpoint)
+
+    refute JSON.encode!(rows) =~ "hidden"
+    assert {:ok, page} = Norn.Client.live(endpoint, id, "timeline")
+    assert List.last(page.events).ok
+    refute JSON.encode!(page) =~ "hidden"
+    :ok = Norn.close(id)
+    assert {:error, "not_found"} = Norn.Client.command(endpoint, id, "timeline")
+    assert {:error, "not_found"} = Norn.Client.live(endpoint, id, "info")
+    assert {:error, "not_found"} = Norn.Client.live(endpoint, id, "submit", %{"prompt" => "test"})
+    assert {:ok, [%{id: ^peer, parent: ^id}]} = Norn.Client.graph(endpoint)
+    assert {:error, :not_found} = Norn.info(id)
+    stop(root, task)
+  end
+
   test "independent sockets share one session, cancel, recover and branch", %{root: root} do
     task = start(root)
     send_request = fn q -> Server.request(q, root) end
@@ -667,6 +692,29 @@ defmodule Norn.ServiceTest do
              Norn.Client.command({:socket, root}, id, "transcript")
 
     :ok = Norn.Client.unsubscribe(sub)
+    stop(root, task)
+  end
+
+  test "large JSON lines survive socket buffering in commands, events and snapshots", %{
+    root: root
+  } do
+    task = start(root)
+    endpoint = {:socket, root}
+    {:ok, id} = Norn.session(model: TestModel, store: Path.join(root, "sessions"))
+    {:ok, _, handle} = Norn.Client.subscribe(endpoint, id)
+    text = String.duplicate("ᚱ🌊\n", 12_000)
+    assert {:ok, run} = Norn.Client.live(endpoint, id, "submit", %{"prompt" => text})
+    assert_receive {:norn, ^id, ^run, {:started, ^text}}, 3000
+    assert_receive {:norn, ^id, ^run, {:finished, {:ok, ^text}}}, 3000
+    :ok = Norn.Client.unsubscribe(handle)
+
+    assert {:ok, %{messages: [%{content: ^text}, %{content: ^text}]}} =
+             Norn.Client.live(endpoint, id, "transcript")
+
+    assert {:ok, %{history: [%{content: ^text}, %{content: ^text}]}, second} =
+             Norn.Client.subscribe(endpoint, id, history: :recent)
+
+    :ok = Norn.Client.unsubscribe(second)
     stop(root, task)
   end
 

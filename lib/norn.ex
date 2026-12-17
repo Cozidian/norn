@@ -133,9 +133,13 @@ defmodule Norn do
   def branch(id, opts \\ []) do
     opts = Keyword.validate!(opts, [:turn, :name, :context])
 
-    with {:ok, config, history} <- call(id, :branch),
+    with :ok <- validate_text(nil, opts[:name]),
+         {:ok, config, history} <- call(id, :branch),
          {:ok, messages} <- branch_history(history, opts) do
-      start(%{config | parent: id, origin: nil, name: opts[:name], image: nil}, messages)
+      start(
+        %{config | parent: id, relation: "branch", origin: nil, name: opts[:name], image: nil},
+        messages
+      )
     end
   end
 
@@ -155,6 +159,7 @@ defmodule Norn do
       copy = %{
         config
         | parent: id,
+          relation: "handoff",
           origin: nil,
           name: nil,
           model: next,
@@ -269,6 +274,7 @@ defmodule Norn do
         name: opts[:name],
         store: opts[:store],
         parent: nil,
+        relation: nil,
         origin: nil,
         mode: opts[:mode],
         memory: opts[:memory],
@@ -512,6 +518,17 @@ defmodule Norn do
   @doc "Live session IDs on this node."
   def sessions, do: live_ids({:session, :"$1"})
 
+  @doc """
+  Return the live session graph for one journal store (ephemeral by default).
+  Parent and relation describe conversation ancestry. Equal non-nil workspace
+  IDs mean the sessions share a live environment. Neither grants access.
+  Names are explicit. Prompts, inferred titles, paths and requests are omitted.
+  """
+  def graph(opts \\ []) do
+    opts = Keyword.validate!(opts, [:store])
+    Norn.Directory.graph(opts[:store])
+  end
+
   # Registry can still hold a dead process's keys just after GenServer.stop/1 returns.
   defp live_ids(key) do
     entries = Registry.select(Norn.Registry, [{{key, :"$2", :_}, [], [{{:"$1", :"$2"}}]}])
@@ -528,7 +545,8 @@ defmodule Norn do
     into = Keyword.fetch!(opts, :into)
     context = Keyword.get(opts, :context, :inherit)
 
-    with true <- context in [:inherit, :empty],
+    with :ok <- validate_text(nil, opts[:name]),
+         true <- context in [:inherit, :empty],
          {:ok, config, history, backend, owner} <- call(id, {:fork, into}),
          {:ok, env} <- environment(into, backend: Keyword.get(opts, :backend, backend)) do
       :ok = Environment.track(env, config.environment, owner)
@@ -541,7 +559,15 @@ defmodule Norn do
       config = %{config | catalog: catalog, skills: Norn.Skills.without_project(config.skills)}
 
       case start(
-             %{config | environment: env, parent: id, origin: id, name: opts[:name], image: nil},
+             %{
+               config
+               | environment: env,
+                 parent: id,
+                 relation: "fork",
+                 origin: id,
+                 name: opts[:name],
+                 image: nil
+             },
              messages
            ) do
         {:error, _} = error ->
@@ -595,10 +621,20 @@ defmodule Norn do
   defp start(config, history, recovery \\ nil)
 
   defp start(config, history, {:copy, source}),
-    do: start(%{config | parent: source}, history, nil)
+    do: start(%{config | parent: source, relation: "continuation"}, history, nil)
 
   defp start(config, history, recovery) do
     {id, state} = recovery || {Norn.Journal.id(), nil}
+    # Recover descriptive lineage only. A new process never acquires a live
+    # fork's authority to import files by reading a journal.
+    config =
+      if state && Norn.Journal.valid?(state.header["parent"]) && state.header["parent"] != id do
+        relation = state.header["relation"]
+        known = if relation in ~w(branch handoff fork continuation), do: relation, else: "unknown"
+        %{config | parent: state.header["parent"], relation: known}
+      else
+        config
+      end
 
     case DynamicSupervisor.start_child(Norn.Sessions, {Session, {id, config, history, state}}) do
       {:ok, _} -> {:ok, id}

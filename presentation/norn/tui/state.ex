@@ -5,6 +5,7 @@ defmodule Norn.TUI.State do
   import Norn.TUI.Composer, only: [begin_command: 2, begin_command: 4, insert: 2, sent: 2]
 
   defstruct config: nil,
+            viewer: nil,
             resume: nil,
             id: nil,
             name: nil,
@@ -409,6 +410,7 @@ defmodule Norn.TUI.State do
   def key(s, :redraw), do: s
 
   def key(s, :quit) do
+    Norn.Yggdrasil.stop(s.viewer)
     if s.subscription, do: Client.unsubscribe(s.subscription)
     if s.job, do: Task.shutdown(s.job, :brutal_kill)
     :quit
@@ -585,6 +587,7 @@ defmodule Norn.TUI.State do
               "new",
               "auto",
               "switch",
+              "tree",
               "run",
               "jobs",
               "changes",
@@ -812,6 +815,7 @@ defmodule Norn.TUI.State do
     While running, Enter queues a follow-up and Tab steers with plain text.
     /queue  edit, pause or resume pending messages    /cancel  stop this turn
     Ctrl-S  live sessions    /rename NAME    /resume  saved conversations
+    /tree  Yggdrasil read-only    /tree control  interactive    /tree link  private URL    /tree stop
     Ctrl-R  search prompts to recall, revise or branch    /handoff  copy dialogue
     /run COMMAND  request a background job    /jobs  inspect and stop jobs
     /changes  inspect a text edit    u  review undo
@@ -907,6 +911,36 @@ defmodule Norn.TUI.State do
   defp command(s, "earlier"), do: Conversation.earlier(s)
   defp command(s, "history"), do: History.open(s)
   defp command(s, "handoff"), do: History.handoff(s)
+
+  defp command(s, "tree stop") do
+    Norn.Yggdrasil.stop(s.viewer)
+    %{s | viewer: nil, notice: "Yggdrasil stopped"}
+  end
+
+  defp command(s, "tree link") do
+    case Norn.Yggdrasil.link(s.viewer) do
+      {:ok, url} -> %{s | notice: {:viewer_link, url}}
+      :unavailable -> %{s | viewer: nil, notice: "Use /tree to start Yggdrasil."}
+    end
+  end
+
+  defp command(s, cmd) when cmd in ["tree", "tree control"] do
+    access = if cmd == "tree", do: :observe, else: :control
+
+    case Norn.Yggdrasil.companion(s.endpoint, s.id, access) do
+      {:ok, viewer} ->
+        Norn.Yggdrasil.stop(s.viewer)
+        send(self(), {:open_viewer, viewer})
+        mode = if access == :observe, do: "Read only", else: "Live control"
+        %{s | viewer: viewer, notice: "Yggdrasil · #{mode} · /tree link · /tree stop"}
+
+      {:error, reason} ->
+        fail(s, reason)
+    end
+  end
+
+  defp command(s, "tree " <> _),
+    do: %{s | notice: "Use /tree, /tree control, /tree link or /tree stop"}
 
   defp command(s, "sessions") do
     case request(s, "sessions") do

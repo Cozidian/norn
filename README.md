@@ -6,7 +6,7 @@
 
 A session owns a conversation. An environment owns access to a workspace. You choose which to share. A session can run with no workspace at all.
 
-[Runtime guide](RUNTIME.md) · [Provider setup](PROVIDERS.md) · [Verification checklist](CHECKLIST.md) · [MIT license](LICENSE)
+[Runtime guide](RUNTIME.md) · [Provider setup](PROVIDERS.md) · [Yggdrasil](#yggdrasil) · [Verification checklist](CHECKLIST.md) · [MIT license](LICENSE)
 
 ## Try it in a minute
 
@@ -35,7 +35,30 @@ Run `MIX_ENV=core mix run examples/events.exs` for a [headless example](examples
 
 `./norn` opens the interactive terminal. Choose a provider, then filter its model list by typing. Use ↑ and ↓ to move and Enter to select. Confirm the directory and permission mode or press Esc for conversation only. Press `$` for skills, `@` for files or `/` for commands. Choosing a model sends no prompt.
 
-## Moving to 0.14
+## Yggdrasil
+
+**An experimental Three.js companion for live sessions.** Try it from a source build with no account, API calls or JavaScript installation.
+
+```sh
+./norn yggdrasil --demo --open
+```
+
+![Four sessions on Yggdrasil. Map study is waiting for approval to add a lighthouse to its own copy of the map.](docs/yggdrasil.webp)
+
+Review the lighthouse edit in **Map study**. Follow the thread to **Field notes** and send `Send a raven` when it’s ready. A real delegate runs on a scripted model. Open **Saga** to replay the work, or **List** to see which sessions share files. Press `?` for a quick guide and Enter in the launching terminal to end the demo.
+
+| Where you are | Observe | Send messages and make decisions |
+| --- | --- | --- |
+| In a running TUI session | `/tree` | `/tree control` |
+| Using the [background service](#run-in-the-background) | `./norn yggdrasil --open` | `./norn yggdrasil --control --open` |
+
+Observation shows names, relationships and activity. **Keep the link private.** Control can read conversations, spend model credits, approve tools and create workspace copies. Run `/tree stop` or stop the foreground viewer to revoke access. Closing a browser tab leaves the viewer running. See [the runtime guide](RUNTIME.md#yggdrasil-and-the-session-graph) for scope and limits.
+
+## Moving to 0.15
+
+Build from `main` for Yggdrasil and `./norn graph`. If you use the service, let pending work finish before restarting it with the new executable. The tree shows live sessions. Reopen saved conversations explicitly. The standalone TUI has its own runtime, so use `/tree` inside it.
+
+### Features introduced in 0.14
 
 Choose **isolated · Docker** or **isolated · Podman** from `/permissions`. The configured engine appears first. Run `/doctor` to see the worker name in your container dashboard. See [worker setup](#container-engines-on-linux) to build the image and choose a default.
 
@@ -306,7 +329,7 @@ end
 
 Extensions are trusted Elixir code running on the host. Tools may also use typed JSON schemas. Use the [environment API](lib/norn/environment.ex) to route file operations to the selected backend.
 
-## Scope of 0.14
+## Scope of 0.15
 
 - Each session accepts one active prompt and up to 16 pending messages within 128 KiB. Each environment serializes its operations. External editors and other runtimes can still change files.
 - Norn's model loop allows 12 model calls by default and up to 16 tools per response. The number of model calls is configurable with `max_steps:`. Codex manages its own loop. Inspect the actual results before relying on an answer.
@@ -321,7 +344,7 @@ The OTP application in [lib/](lib) runs by itself. Sessions own permissions, app
 
 Use `Norn.Client.events(:local, id)` in an Elixir pipeline or `./norn events ID` for newline-delimited JSON from a running service. Each observer receives its own snapshot and can detach without cancelling a turn.
 
-The [presentation directory](presentation) contains the TUI, line terminal, CLI, Mix task and prompt formatting. CI compiles and tests the runtime without this directory. [Architecture tests](test/architecture_test.exs) also inspect compiled dependencies in the full build.
+The [presentation directory](presentation) contains the TUI, Yggdrasil, line terminal, CLI, Mix task and prompt formatting. CI compiles and tests the runtime without this directory. [Architecture tests](test/architecture_test.exs) also inspect compiled dependencies in the full build.
 
 ## Development
 
@@ -332,12 +355,17 @@ mix compile --warnings-as-errors
 mix test --warnings-as-errors
 mix escript.build
 bash test/cli_smoke.sh
+# With Node and Chromium installed. Set CHROME for a different browser path.
+node test/yggdrasil_smoke.mjs
+NO_WEBGL=1 node test/yggdrasil_smoke.mjs
 # With worker images built for the selected engines
 mix test --include podman --include docker
 ```
 
 The default tests require Python 3. They exercise Ollama over loopback, simulate the cloud APIs and run a local Codex protocol fixture. They require no model downloads, API credentials or paid calls.
 
-Use `bash scripts/package.sh v0.14.0` to build and verify the release assets locally under `dist/v0.14.0/`. A version tag must match the executable. The [release job](.github/workflows/ci.yml) publishes the tested executable, checksum and both licenses only after the main, Docker and rootless Podman jobs succeed on a pushed version tag. Branch builds and pull requests never publish.
+The viewer embeds its assets, including a [licensed Three.js build](presentation/norn/yggdrasil/assets/THREE-LICENSE). To regenerate that bundle only, use `bash scripts/vendor_three.sh` with npm. The script pins Three.js and esbuild. Normal builds use the checked-in bundle.
+
+Use `bash scripts/package.sh v0.15.0` to build and verify the release assets locally under `dist/v0.15.0/`. A version tag must match the executable. The [release job](.github/workflows/ci.yml) publishes the tested executable, checksum and Norn, Elixir and Three.js licenses only after the main, Docker and rootless Podman jobs succeed on a pushed version tag. Branch builds and pull requests never publish.
 
 Design influences include [Pi](https://github.com/earendil-works/pi), the [Microsoft Copilot SDK](https://github.com/microsoft/copilot-sdk) and the earlier [Loom](https://github.com/Cozidian/loom) experiments. The terminal draws inspiration from Codex, Claude Code and Grok Build.

@@ -67,6 +67,12 @@ assert p["turns"] == 1 and p["before"] is None
 assert [m["role"] for m in p["messages"]] == ["user","assistant"]'
 ./norn session info "$session" --recent | grep -q '"history_window"'
 next="$(./norn handoff "$session" codex model-b --turn 1)"
+./norn graph | python3 -c '
+import json, sys
+original, copy = json.load(sys.stdin)
+assert original["workspace"] and not copy["workspace"]
+assert copy["parent"] == original["id"] and copy["relation"] == "handoff"
+assert not {"title", "history", "root", "approval"}.intersection(original)'
 ./norn session info "$next" | python3 -c '
 import json, sys
 copy = json.load(sys.stdin)

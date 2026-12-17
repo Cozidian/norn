@@ -55,6 +55,38 @@ defmodule Norn.TUITest do
     Enum.join(lines, "\n")
   end
 
+  test "the optional tree follows this terminal and stops without interrupting the session" do
+    {:ok, id} = Norn.session(model: TestModel)
+    {:ok, state} = State.connect(id, :local)
+    state = keys(state, "/tree\r")
+    pid = state.viewer
+    assert_receive {:open_viewer, ^pid}
+    assert state.notice =~ "Read only"
+    assert Process.alive?(pid)
+    assert {:ok, url} = Norn.Yggdrasil.link(pid)
+    refute render(state) =~ url
+    link = keys(state, "/tree link\r")
+    assert render(link) =~ url
+    assert String.replace(render(link, {48, 24}), ~r/\s+/, "") =~ url
+    assert link.log == state.log
+    state = State.key(link, :escape)
+    refute render(state) =~ url
+    control = keys(state, "/tree control\r")
+    second = control.viewer
+    assert_receive {:open_viewer, ^second}
+    assert control.notice =~ "Live control"
+    refute Process.alive?(pid)
+    assert Process.alive?(second)
+    stopped = keys(control, "/tree stop\r")
+    refute stopped.viewer
+    refute Process.alive?(second)
+    assert keys(stopped, "/tree link\r").notice =~ "Use /tree"
+    assert {:ok, "still here"} = Norn.prompt(id, "still here")
+    state = keys(stopped, "/tree\r")
+    assert :quit = State.key(state, :quit)
+    refute Process.alive?(state.viewer)
+  end
+
   test "long command results fold in the transcript and expand without losing the tail" do
     s = %State{config: [], id: "session", run: "turn"}
     text = String.duplicate("a", 2400) <> "\nlast line\e[2J\n\nexit status 0"

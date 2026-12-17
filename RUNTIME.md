@@ -1,4 +1,4 @@
-# Using Norn 0.14
+# Using Norn 0.15
 
 Build the local executable with `mix escript.build`. Use `./norn` in the checkout or put the executable on your PATH. You need Erlang/OTP 29 on the host. All commands also work through `mix norn` with Elixir 1.20.
 
@@ -154,6 +154,49 @@ In a service session, Ctrl-D or /quit detaches the TUI. Reconnect with the same 
 `logs --follow` keeps running until you interrupt the client. `stats` shows tool counts, failures, elapsed time and usage. A branch copies whole turns and shares the live environment. Turn zero retains system instructions. Branching also works without a workspace.
 
 The foreground version of `start` is `serve`. The service uses a private Unix socket at `$NORN_HOME/norn.sock` and inherits the account and environment of the process that started it. Any program running as that OS user with access to the socket can operate the runtime. Keep the socket local. Stop and restart the service after upgrading.
+
+### Yggdrasil and the session graph
+
+From an open TUI session, `/tree` starts a local, read-only browser companion. This works for a standalone TUI, including an ephemeral chat, and for a TUI attached to the service. The companion sees live sessions in the same runtime and journal store. If the browser does not open, `/tree link` shows the private URL until you dismiss it with Esc. Starting a new viewer revokes the previous link. `/tree stop` or leaving the terminal ends its viewer.
+
+From a shell, use one of these foreground commands. Omit `--open` to open the printed private link yourself. Press Enter in the launching terminal to stop the viewer.
+
+```sh
+./norn yggdrasil --demo --open      # Disposable workspaces, scripted model
+./norn yggdrasil --open             # Observe the running service
+./norn yggdrasil --control --open   # Act on live service sessions
+./norn graph                        # JSON snapshot from the service
+```
+
+The demo works without a service or credentials. **Map study** has a pending edit in a fork and a follow-up in its queue. **Copy edit** branches from **Field notes** and shares its files. **Index** shares those files with an independent conversation. Once **Field notes** is ready, send `Send a raven` to run a tool-free scout or `Save a note` to trigger a new edit. Demo prompts and edits use a private temporary directory, removed on normal exit.
+
+Use the arrow keys or select a lantern to move between sessions. Drag to rotate the tree. **List** groups all sessions by environment and works without WebGL. The tree displays up to eight sessions at a time, four on narrow screens. A thread connects related sessions on the same page. A fork that has merged files sends light back towards its parent. A multicoloured thread marks a model handoff. A raven marks an active `delegate` tool call. Independent team jobs have no such link. The viewer respects reduced motion and has a pause button.
+
+**Saga** shows the active turn, queued messages and up to 160 recent journal events. Replay and seeking work on this frozen window. Live work continues, controls are disabled during replay, and no tool is re-executed. Ephemeral sessions have no recorded timeline.
+
+**Observation is the default.** The viewer receives explicit session names, model and mode, ancestry, opaque environment IDs, counters and event summaries. It omits inferred titles, paths, messages, tool arguments, memory and approval tickets. Anyone with the link can read this metadata.
+
+**Control is explicit.** Use `/tree control` or `--control` only in a trusted browser. The link covers all live sessions in scope, including those opened later. It can reveal workspace paths, dialogue, prompts, usage, file previews and commands. It can send paid requests and authorize real tools. The Well of Urd reads project and global notes only on request in sessions with memory enabled and a memory read grant.
+
+- **Chat** sends an idle prompt. During a turn, choose Queue or Steer. Steering away from a pending approval denies it. Use Shift+Enter for a newline. Stop targets the displayed run. Saga can pause, resume or remove queued work. Chat keeps your place when you scroll up. Select New messages to follow the latest turn.
+- **Overview** shows provider-reported token counts and cost when available. A partial label means some reports lacked that measurement.
+- **Review** shows the exact arguments and a diff when available. Allow once and Deny apply to the displayed request ID. A decision in another client invalidates it. Tool policies and persistent settings stay in the runtime.
+- **Branch** copies the conversation through a completed turn and keeps the live environment. **Fork workspace** copies the current files into a runtime-chosen directory under the system temporary directory, preserving the backend. Live copies can outlast the viewer and the session. The overview shows the path. Review and merge from the terminal.
+
+No HTTP listener starts by default. The viewer binds a random port on `127.0.0.1` and embeds the web assets. A per-viewer secret in the launch link authorizes the tab. It is removed from the address bar and retained in tab storage for reloads. Requests require the exact local host, browser origin and secret. Keep the link out of shared logs. Closing the tab leaves the viewer running. Stop the viewer to revoke the link. Stopping it does not stop service sessions.
+
+#### Use the graph in an Elixir client
+
+```elixir
+{:ok, rows} = Norn.Client.graph(:local, id)
+{:ok, page} = Norn.Client.live(:local, id, "timeline")
+{:ok, newer} = Norn.Client.live(:local, id, "timeline", %{"cursor" => page.cursor})
+{:ok, service_rows} = Norn.Client.graph(Norn.Client.service())
+```
+
+`Norn.graph(store: dir)` returns a list in live registration order. Omitting the store selects ephemeral sessions. A local client can give `graph/2` a live anchor ID to select its store. The service uses its own store. `Client.live/4` prevents implicit recovery of a session that closed since discovery. The ordinary client protocol continues to support recovery.
+
+`parent` and `relation` describe conversation ancestry. A parent can be inactive. Older journals can have an `unknown` relation. Equal non-null `workspace` IDs mean one live environment owner. Two independently opened environments can point at the same path. A parent link grants no file access or merge permission. Recovery restores lineage and merge counts without reattaching files. Timeline cursors follow complete JSONL records. The `omitted` count reports earlier events outside the returned window.
 
 ### Storage and recovery
 

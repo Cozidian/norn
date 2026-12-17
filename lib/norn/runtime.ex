@@ -10,6 +10,13 @@ defmodule Norn.Runtime do
 
   def command(_, "providers", _), do: {:ok, Norn.Providers.list()}
   def command(id, "doctor", _), do: Norn.Diagnostics.report(id)
+  def command(nil, "graph", _), do: {:ok, Norn.graph()}
+  def command(id, "graph", _), do: Norn.Directory.graph_for(id)
+
+  def command(id, "timeline", q) when is_binary(id) do
+    with {:ok, store} <- Norn.Directory.store(id),
+         do: Norn.Timeline.read(store, id, Map.get(q, "cursor", 0))
+  end
 
   # Resolve credentials and adapter settings in the process running the
   # model. A client can choose a provider, never its transport or secrets.
@@ -93,11 +100,15 @@ defmodule Norn.Runtime do
 
   def command(id, "fork", %{"into" => path} = q) when is_binary(path) do
     if q["podman"] || q["docker"] || Map.has_key?(q, "container_engine") do
-      with {:ok, engine} <- Norn.Options.engine(q), do: Norn.fork(id, into: path, backend: engine)
+      with {:ok, engine} <- Norn.Options.engine(q),
+           do: Norn.fork(id, into: path, backend: engine, name: q["name"])
     else
-      Norn.fork(id, into: path)
+      Norn.fork(id, into: path, name: q["name"])
     end
   end
+
+  def command(id, "fork", %{"temporary" => true} = q),
+    do: Norn.fork(id, into: Tools.Family.destination("fork"), name: q["name"])
 
   def command(id, "sessions", _), do: Norn.Directory.list(id)
   def command(id, "rename", %{"name" => name}) when is_binary(name), do: Norn.rename(id, name)

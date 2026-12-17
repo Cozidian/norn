@@ -75,7 +75,7 @@ defmodule Norn.Environment do
 
     case result do
       {:ok, port, name} ->
-        info = %{root: root, backend: backend}
+        info = %{id: Norn.Journal.id(), root: root, backend: backend}
         info = if name, do: Map.put(info, :container, name), else: info
         {:ok, _} = Registry.register(Norn.Registry, {:workspace, self()}, info)
         {:ok, Map.merge(info, %{port: port, auto_close: nil, leases: MapSet.new()})}
@@ -100,7 +100,7 @@ defmodule Norn.Environment do
   end
 
   def handle_call(:info, _from, state),
-    do: {:reply, Map.take(state, [:root, :backend, :container]), state}
+    do: {:reply, Map.take(state, [:id, :root, :backend, :container]), state}
 
   def handle_call({:track, _, _}, _, %{fork: _} = s), do: {:reply, {:error, :already_tracked}, s}
 

@@ -72,6 +72,7 @@ defmodule Norn.Journal do
         model: model,
         name: config.name,
         parent: config.parent,
+        relation: config.relation,
         messages: history,
         limits: config.limits
       })
@@ -156,6 +157,7 @@ defmodule Norn.Journal do
       queue: Norn.Inbox.new(),
       jobs: [],
       usage: Norn.Usage.new(),
+      merged: 0,
       pending: nil,
       last: nil
     }
@@ -165,6 +167,9 @@ defmodule Norn.Journal do
   defp apply_event(%{"type" => "opened"}, _), do: throw(:invalid)
 
   defp apply_event(%{"type" => "renamed", "name" => name}, s), do: put_in(s.header["name"], name)
+
+  defp apply_event(%{"type" => "files_merged", "count" => n}, s) when is_integer(n) and n > 0,
+    do: %{s | merged: s.merged + n}
 
   defp apply_event(%{"type" => "model_started"} = e, s),
     do: %{s | context: Norn.Context.decode(e["context"])}

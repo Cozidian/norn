@@ -6,6 +6,8 @@ defmodule Norn.CLI do
   norn [tui] [--provider NAME] [--workspace DIR] [--write] [--approve]
   norn --version
   norn tui --session ID
+  norn yggdrasil [--demo | --control] [--open]
+  norn graph
   norn doctor [--service | --session ID] [--json]
   norn resume [HISTORY_ID] | session rename ID NAME
   norn ask [PROMPT] [--provider NAME --model ID] [--stream] [--image FILE]
@@ -134,6 +136,8 @@ defmodule Norn.CLI do
   end
 
   def run(["serve"]), do: Server.serve()
+  def run(["yggdrasil" | args]), do: Norn.Yggdrasil.run(args)
+  def run(["graph"]), do: remote(%{op: "graph"})
   def run(["doctor" | args]), do: Norn.Doctor.run(args)
   def run(["start"]), do: start()
   def run(["status"]), do: remote(%{op: "status"})

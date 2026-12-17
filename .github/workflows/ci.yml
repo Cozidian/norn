@@ -33,6 +33,12 @@ jobs:
             bash scripts/package.sh
           fi
       - run: bash test/cli_smoke.sh
+      - name: Exercise Yggdrasil in Chromium with and without WebGL
+        env:
+          CHROME: google-chrome
+        run: |
+          node test/yggdrasil_smoke.mjs
+          NO_WEBGL=1 node test/yggdrasil_smoke.mjs
       - name: Save the tested executable for release
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@v7
@@ -88,4 +94,4 @@ jobs:
           sha256sum --check norn.sha256
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --title "Norn $GITHUB_REF_NAME" --notes-file notes.md \
-            norn norn.sha256 LICENSE ELIXIR-LICENSE
+            norn norn.sha256 LICENSE ELIXIR-LICENSE THREE-LICENSE
