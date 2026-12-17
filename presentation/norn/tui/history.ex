@@ -29,7 +29,7 @@ defmodule Norn.TUI.History do
   end
 
   defp page(s, cursor) do
-    Client.command(s.endpoint, s.id, "transcript", %{"scope" => "prompts", "before" => cursor})
+    Client.live(s.endpoint, s.id, "transcript", %{"scope" => "prompts", "before" => cursor})
   end
 
   def select(s, nav, "Earlier"), do: open(s, [nav.before | nav.cursors])

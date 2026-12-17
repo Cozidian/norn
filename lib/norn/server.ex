@@ -233,12 +233,47 @@ defmodule Norn.Server do
   end
 
   defp dispatch(%{"op" => op}, _, _) when op in ["status", "stop"],
-    do: {:ok, %{pid: System.pid(), sessions: length(Norn.sessions())}}
+    do:
+      {:ok,
+       %{
+         pid: System.pid(),
+         sessions: length(Norn.sessions()),
+         version: to_string(Application.spec(:norn, :vsn))
+       }}
 
   defp dispatch(%{"op" => op} = q, _, _) when op in ["providers", "models"],
     do: Runtime.command(nil, op, q)
 
   defp dispatch(%{"op" => "graph"}, store, _), do: {:ok, Norn.graph(store: store)}
+
+  defp dispatch(%{"op" => "sessions", "id" => nil}, store, _),
+    do: {:ok, Norn.Directory.list_store(store)}
+
+  # A cold client has no anchor. It can open a service conversation by ID
+  # or copy a legacy local conversation. Never accept a store from the wire.
+  defp dispatch(%{"op" => "saved", "id" => nil}, store, _) do
+    local = Norn.Archive.list(history(store)) |> Enum.map(&Map.put(&1, :source, "history"))
+    {:ok, Enum.sort_by(Norn.Archive.list(store) ++ local, & &1.updated_at, :desc)}
+  end
+
+  defp dispatch(%{"op" => "resume", "id" => nil, "target" => id}, store, _) when is_binary(id) do
+    cond do
+      Journal.exists?(store, id) ->
+        with :ok <- ensure_live(id, store), do: {:ok, id}
+
+      Journal.exists?(history(store), id) ->
+        with {:ok, engine} <- Norn.Options.default_engine(),
+             do:
+               Norn.continuation(id,
+                 source_store: history(store),
+                 store: store,
+                 container_engine: engine
+               )
+
+      true ->
+        {:error, :not_found}
+    end
+  end
 
   # Observers must not reopen journals, including when a session closes
   # between graph discovery and a snapshot or a user decision.
@@ -292,21 +327,13 @@ defmodule Norn.Server do
   defp dispatch(%{"options" => %{"ephemeral" => true}}, _, _),
     do: {:error, :service_requires_journal}
 
-  defp dispatch(%{"op" => "new", "options" => opts}, store, _) do
-    Norn.Options.open(
-      opts |> Map.put_new("stream", true) |> Map.put(:managed_environment, true),
-      store
-    )
-  end
+  defp dispatch(%{"op" => "new", "options" => opts}, store, _),
+    do: Norn.Options.open(managed(opts), store)
 
   defp dispatch(%{"op" => "open", "id" => id, "options" => opts}, store, _) do
     with true <- Journal.exists?(store, id),
          {:error, :not_found} <- Norn.info(id, history: :none) do
-      Norn.Options.open(
-        opts |> Map.put_new("stream", true) |> Map.put(:managed_environment, true),
-        store,
-        id
-      )
+      Norn.Options.open(managed(opts), store, id)
     else
       false -> {:error, :not_found}
       _ -> {:error, :close_session_first}
@@ -324,6 +351,15 @@ defmodule Norn.Server do
   end
 
   defp dispatch(_, _, _), do: {:error, :invalid_request}
+
+  defp history(store), do: Path.join(Path.dirname(store), "history")
+
+  defp managed(opts) do
+    opts
+    |> Map.put_new("stream", true)
+    |> Map.put(:managed_environment, true)
+    |> Map.put(:reuse_workspace, true)
+  end
 
   defp ensure_live(id, store) do
     case Norn.Directory.store(id) do

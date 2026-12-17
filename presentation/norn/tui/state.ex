@@ -5,6 +5,7 @@ defmodule Norn.TUI.State do
   import Norn.TUI.Composer, only: [begin_command: 2, begin_command: 4, insert: 2, sent: 2]
 
   defstruct config: nil,
+            initial_options: nil,
             viewer: nil,
             resume: nil,
             id: nil,
@@ -53,6 +54,9 @@ defmodule Norn.TUI.State do
             history: [],
             recall: nil
 
+  def setup?(flags),
+    do: !Enum.any?(~w(workspace share mode host_command mcp delegate resume image), &flags[&1])
+
   def init(config, resume, setup \\ false) do
     {:ok, providers} = Client.command(:local, nil, "providers")
 
@@ -65,9 +69,44 @@ defmodule Norn.TUI.State do
       access: "Choose a model"
     }
 
-    case {config[:provider], config[:model]} do
-      {nil, nil} -> show(state, Menu.providers(providers))
+    pick(state, config[:provider], config[:model])
+  end
+
+  def shared(flags, setup, endpoint \\ Client.service()) do
+    with {:ok, providers} <- Client.command(endpoint, nil, "providers") do
+      state = %__MODULE__{
+        providers: providers,
+        endpoint: endpoint,
+        config: [],
+        initial_options: flags,
+        setup: setup,
+        access: "Choose a model or press Ctrl-S to switch sessions"
+      }
+
+      {:ok, pick(state, flags["provider"], flags["model"])}
+    end
+  end
+
+  defp pick(state, provider, model) do
+    case {provider, model} do
+      {nil, nil} -> show(state, provider_menu(state))
       {provider, model} -> models(state, provider || "ollama", model)
+    end
+  end
+
+  defp provider_menu(s) do
+    menu = Menu.providers(s.providers)
+
+    if is_nil(s.id) and s.endpoint != :local do
+      extra = [
+        {"Sessions", "Switch live conversations · Ctrl-S"},
+        {"Resume", "Open saved conversations"},
+        {"Yggdrasil", "Open the browser control center"}
+      ]
+
+      Menu.new(:providers, menu.title, menu.all ++ extra)
+    else
+      menu
     end
   end
 
@@ -87,18 +126,17 @@ defmodule Norn.TUI.State do
     end
   end
 
-  def resume(target) do
-    with {:ok, config} <- Client.prepare(%{}),
-         {:ok, providers} <- Client.command(:local, nil, "providers") do
+  def resume(target, endpoint \\ :local) do
+    with {:ok, providers} <- Client.command(endpoint, nil, "providers") do
       s = %__MODULE__{
-        config: config,
+        endpoint: endpoint,
+        config: [],
         providers: providers,
-        skills: config[:skills],
         access: "Saved conversations"
       }
 
       if target do
-        with {:ok, id} <- request(s, "resume", %{"target" => target}), do: connect_to(s, id)
+        with {:ok, id} <- Client.resume(endpoint, nil, target), do: connect_to(s, id)
       else
         {:ok, saved(s)}
       end
@@ -111,7 +149,7 @@ defmodule Norn.TUI.State do
   end
 
   defp request(s, op, params \\ %{}, id \\ nil),
-    do: Client.command(s.endpoint, id || s.id, op, params)
+    do: Client.live(s.endpoint, id || s.id, op, params)
 
   defp access(info) do
     allowed = fn name -> to_string(info.permissions[name]) in ["ask", "allow", "auto"] end
@@ -168,7 +206,7 @@ defmodule Norn.TUI.State do
       endpoint = s.endpoint
       load(s, menu, fn -> Client.command(endpoint, nil, "models", %{"provider" => provider}) end)
     else
-      show(s, %{Menu.providers(s.providers) | error: "Unknown provider #{provider}"})
+      show(s, %{provider_menu(s) | error: "Unknown provider #{provider}"})
     end
   end
 
@@ -253,7 +291,7 @@ defmodule Norn.TUI.State do
         preview: nil,
         decision: "",
         activity: Norn.Activity.new(),
-        notice: "Session disconnected. Use /sessions to reconnect."
+        notice: "Session disconnected. Use /sessions for live chats or /resume for saved ones."
     }
   end
 
@@ -282,16 +320,37 @@ defmodule Norn.TUI.State do
   defp current?(s, provider, model),
     do: match?(%{provider: ^provider, model: ^model}, s.selection)
 
+  # After archiving or leaving the saved picker there are no launch flags.
+  # Start fresh with the client's preferences and no previous session grants.
+  defp open(%{id: nil, initial_options: nil, endpoint: {:socket, _}} = s, provider, model) do
+    case Client.defaults() do
+      {:ok, flags} ->
+        open(%{s | initial_options: flags, setup: setup?(flags)}, provider, model)
+
+      {:error, reason} ->
+        fail(%{s | menu: nil}, reason)
+    end
+  end
+
   defp open(s, provider, model) do
     result =
-      if s.id do
-        request(s, "new_session", %{"provider" => provider, "model" => model})
-      else
-        Client.open(s.config, s.resume, provider, model)
+      cond do
+        s.id ->
+          request(s, "new_session", %{"provider" => provider, "model" => model})
+
+        s.endpoint == :local ->
+          Client.open(s.config, s.resume, provider, model)
+
+        true ->
+          Client.create(
+            s.endpoint,
+            Map.merge(s.initial_options, %{"provider" => provider, "model" => model})
+          )
       end
 
+    setup = s.setup
     s = switch(s, result)
-    if s.setup && s.id, do: permissions(%{s | setup: false}, File.cwd!()), else: s
+    if setup && s.id, do: permissions(s, File.cwd!()), else: s
   end
 
   defp switch(s, {:error, reason}), do: fail(%{s | menu: nil}, reason)
@@ -300,7 +359,7 @@ defmodule Norn.TUI.State do
     do: %{s | menu: nil}
 
   defp switch(s, {:ok, id}) do
-    case Client.subscribe(s.endpoint, id, activity: true, history: :recent) do
+    case Client.subscribe(s.endpoint, id, activity: true, history: :recent, live_only: true) do
       {:ok, info, sub} ->
         if s.subscription, do: Client.unsubscribe(s.subscription)
         drafts = if s.id, do: Map.put(s.drafts, s.id, {s.draft, s.context}), else: s.drafts
@@ -326,6 +385,8 @@ defmodule Norn.TUI.State do
     %{
       s
       | id: info.id,
+        initial_options: nil,
+        setup: false,
         name: info.name,
         origin: info.origin,
         commands: info.command_count,
@@ -378,9 +439,12 @@ defmodule Norn.TUI.State do
   def refresh(s, tick) do
     s = if rem(tick, 8) == 0, do: Jobs.refresh(s), else: s
 
-    if s.subscription &&
-         (s.directory_dirty || (s.attention + s.other_runs > 0 && rem(tick, 40) == 0)) do
-      case request(s, "sessions") do
+    polling = match?(%{kind: :sessions}, s.menu) && rem(tick, 12) == 0
+
+    if polling ||
+         (s.subscription &&
+            (s.directory_dirty || (s.attention + s.other_runs > 0 && rem(tick, 40) == 0))) do
+      case Client.directory(s.endpoint, s.id) do
         {:ok, rows} ->
           others = Enum.reject(rows, &(&1.id == s.id))
 
@@ -437,7 +501,7 @@ defmodule Norn.TUI.State do
 
   def key(s, :output), do: s
 
-  def key(%{id: id} = s, :sessions) when not is_nil(id) do
+  def key(s, :sessions) when not is_nil(s.id) or s.endpoint != :local do
     if s.job, do: Task.shutdown(s.job, :brutal_kill)
     command(%{s | menu: nil, job: nil, decision: ""}, "sessions")
   end
@@ -511,6 +575,7 @@ defmodule Norn.TUI.State do
   def key(%{run: ref} = s, :tab) when not is_nil(ref), do: steer(s, Composer.prompt(s), :prompt)
   def key(s, :models), do: command(s, "model")
   def key(%{id: id} = s, :history) when is_binary(id), do: History.open(s)
+  def key(%{id: nil, endpoint: {:socket, _}} = s, :commands), do: show(s, Menu.start_commands())
   def key(s, :commands), do: show(s, Menu.commands())
   def key(%{draft: {"", ""}} = s, "/"), do: key(s, :commands)
   def key(%{draft: {"", ""}} = s, :interrupt), do: key(s, :quit)
@@ -536,13 +601,16 @@ defmodule Norn.TUI.State do
   def key(s, :enter) do
     case Composer.prompt(s) do
       "" -> s
-      _ when is_nil(s.id) -> show(s, Menu.providers(s.providers))
+      _ when is_nil(s.id) -> show(s, provider_menu(s))
       _ when is_nil(s.subscription) -> fail(s, "Reconnect with /sessions before sending.")
       prompt -> submit(s, prompt)
     end
   end
 
   def key(s, key), do: insert(s, key)
+
+  defp menu_key(%{id: nil, endpoint: {:socket, _}} = s, %{kind: :providers, query: ""}, "/"),
+    do: key(%{s | menu: nil}, :commands)
 
   defp menu_key(s, %{kind: {:job, id}}, key), do: Jobs.key(s, id, key)
   defp menu_key(s, %{kind: {:edit, id}}, key), do: Review.key(s, id, key)
@@ -557,8 +625,8 @@ defmodule Norn.TUI.State do
     if s.job, do: Task.shutdown(s.job, :brutal_kill)
     s = %{s | job: nil, menu: nil, scroll: 0}
 
-    if match?({:models, _, _}, menu.kind) and is_nil(s.id),
-      do: show(s, Menu.providers(s.providers)),
+    if (match?({:models, _, _}, menu.kind) or menu.kind in [:sessions, :saved]) and is_nil(s.id),
+      do: show(s, provider_menu(s)),
       else: s
   end
 
@@ -569,7 +637,7 @@ defmodule Norn.TUI.State do
 
   defp menu_key(s, %{kind: {:models, _, _}}, :left) do
     if s.job, do: Task.shutdown(s.job, :brutal_kill)
-    show(%{s | job: nil}, Menu.providers(s.providers))
+    show(%{s | job: nil}, provider_menu(s))
   end
 
   defp menu_key(s, m, key) when key in [:up, :down],
@@ -624,6 +692,9 @@ defmodule Norn.TUI.State do
     %{s | menu: Menu.filter(m, String.replace(query, "\n", " "))}
   end
 
+  defp choose(s, :providers, "Sessions"), do: command(s, "sessions")
+  defp choose(s, :providers, "Resume"), do: saved(s)
+  defp choose(s, :providers, "Yggdrasil"), do: command(s, "tree")
   defp choose(s, :providers, provider), do: models(s, provider)
 
   defp choose(s, {:history, nav}, label), do: History.select(s, nav, label)
@@ -665,8 +736,31 @@ defmodule Norn.TUI.State do
 
   defp choose(s, :commands, label), do: command(s, label)
   defp choose(s, :sessions, id), do: switch(s, {:ok, id})
+  defp choose(s, :archive, "Cancel"), do: s
+
+  defp choose(s, :archive, "Archive") do
+    case Client.live(s.endpoint, s.id, "archive") do
+      :ok ->
+        if s.subscription, do: Client.unsubscribe(s.subscription)
+
+        fresh = %__MODULE__{
+          config: [],
+          endpoint: s.endpoint,
+          providers: s.providers,
+          viewer: s.viewer,
+          drafts: Map.delete(s.drafts, s.id),
+          access: "Archived · /resume to reopen"
+        }
+
+        command(fresh, "sessions")
+
+      {:error, reason} ->
+        fail(s, reason)
+    end
+  end
+
   defp choose(s, :workspaces, id), do: switch(s, {:ok, id})
-  defp choose(s, :saved, id), do: switch(s, request(s, "resume", %{"target" => id}))
+  defp choose(s, :saved, id), do: switch(s, Client.resume(s.endpoint, s.id, id))
   defp choose(s, :jobs, id), do: Jobs.open(s, id)
   defp choose(s, :edits, id), do: Review.open(s, id)
   defp choose(s, {:stop_job, id}, "Keep"), do: Jobs.open(s, id)
@@ -776,9 +870,18 @@ defmodule Norn.TUI.State do
     end
   end
 
-  defp command(s, "provider"), do: show(s, Menu.providers(s.providers))
+  defp command(s, "provider"), do: show(s, provider_menu(s))
   defp command(%{selection: nil} = s, "model"), do: command(s, "provider")
   defp command(s, "model"), do: models(s, s.selection.provider)
+
+  defp command(%{id: nil, endpoint: {:socket, _}} = s, cmd)
+       when cmd in ~w(skill skills file files),
+       do:
+         show(s, %{
+           provider_menu(s)
+           | error: "Start a chat or press Ctrl-S to switch before attaching context."
+         })
+
   defp command(s, cmd) when cmd in ["skill", "skills"], do: show(s, Menu.skills(s.skills))
 
   defp command(s, cmd) when cmd in ["file", "files"] do
@@ -814,8 +917,8 @@ defmodule Norn.TUI.State do
     Ctrl-O or /details  show tool calls, recent output and full code blocks
     While running, Enter queues a follow-up and Tab steers with plain text.
     /queue  edit, pause or resume pending messages    /cancel  stop this turn
-    Ctrl-S  live sessions    /rename NAME    /resume  saved conversations
-    /tree  Yggdrasil read-only    /tree control  interactive    /tree link  private URL    /tree stop
+    Ctrl-S  live sessions    /rename NAME    /resume  saved chats    /archive  put away
+    /tree  open Yggdrasil    /tree link  private URL    /tree stop
     Ctrl-R  search prompts to recall, revise or branch    /handoff  copy dialogue
     /run COMMAND  request a background job    /jobs  inspect and stop jobs
     /changes  inspect a text edit    u  review undo
@@ -838,7 +941,9 @@ defmodule Norn.TUI.State do
     end
   end
 
-  defp command(%{id: nil} = s, _), do: show(s, Menu.providers(s.providers))
+  defp command(%{id: nil} = s, cmd)
+       when cmd not in ["tree", "tree control", "tree link", "tree stop", "sessions", "resume"],
+       do: show(s, provider_menu(s))
 
   defp command(s, "run"),
     do: begin_command(s, "run", "", "Background job · review before launch")
@@ -925,14 +1030,12 @@ defmodule Norn.TUI.State do
   end
 
   defp command(s, cmd) when cmd in ["tree", "tree control"] do
-    access = if cmd == "tree", do: :observe, else: :control
-
-    case Norn.Yggdrasil.companion(s.endpoint, s.id, access) do
+    case Norn.Yggdrasil.companion(s.endpoint, s.id) do
       {:ok, viewer} ->
         Norn.Yggdrasil.stop(s.viewer)
         send(self(), {:open_viewer, viewer})
-        mode = if access == :observe, do: "Read only", else: "Live control"
-        %{s | viewer: viewer, notice: "Yggdrasil · #{mode} · /tree link · /tree stop"}
+        s = if is_nil(s.id), do: command(s, "sessions"), else: s
+        %{s | viewer: viewer, notice: "Yggdrasil · Live control · /tree link · /tree stop"}
 
       {:error, reason} ->
         fail(s, reason)
@@ -940,18 +1043,37 @@ defmodule Norn.TUI.State do
   end
 
   defp command(s, "tree " <> _),
-    do: %{s | notice: "Use /tree, /tree control, /tree link or /tree stop"}
+    do: %{s | notice: "Use /tree, /tree link or /tree stop"}
 
   defp command(s, "sessions") do
-    case request(s, "sessions") do
+    case Client.directory(s.endpoint, s.id) do
       {:ok, rows} -> show(s, Menu.sessions(rows, s.id))
       {:error, reason} -> fail(s, reason)
     end
   end
 
   defp command(s, "resume"), do: saved(s)
-  defp command(s, "resume " <> target), do: switch(s, request(s, "resume", %{"target" => target}))
+  defp command(s, "resume " <> target), do: switch(s, Client.resume(s.endpoint, s.id, target))
   defp command(s, "rename"), do: begin_command(s, "rename")
+
+  defp command(s, "archive") do
+    cond do
+      s.endpoint == :local ->
+        fail(s, "Only shared sessions can be archived.")
+
+      s.draft != {"", ""} or s.context != [] ->
+        fail(s, "Clear the draft before archiving.")
+
+      true ->
+        show(
+          s,
+          Menu.new(:archive, "Archive for all clients?", [
+            {"Cancel", "Keep this session live"},
+            {"Archive", "Keep history · release workspace access and undo records"}
+          ])
+        )
+    end
+  end
 
   defp command(s, "rename " <> name) do
     case request(s, "rename", %{"name" => name}) do
@@ -1002,7 +1124,10 @@ defmodule Norn.TUI.State do
     local? = s.endpoint == :local
 
     load(s, Menu.saved([], local?), fn ->
-      with {:ok, rows} <- request(s, "saved"), do: Menu.saved(rows, local?)
+      with {:ok, rows} <- Client.saved(s.endpoint, s.id),
+           {:ok, live} <- if(local?, do: {:ok, []}, else: Client.directory(s.endpoint, s.id)) do
+        Menu.saved(Enum.uniq_by(live ++ rows, & &1.id), local?)
+      end
     end)
   end
 

@@ -16,7 +16,7 @@ For the prebuilt CLI, install Erlang/OTP 29 with `escript` on your PATH. Downloa
 sha256sum --check norn.sha256 && chmod +x norn && ./norn --version
 ```
 
-Run `./norn doctor` to check your setup or `./norn tui --ephemeral` to try a standalone chat without saving local history.
+Run `./norn doctor` to check your setup. The shared terminal and browser workflow below requires a 0.16 build. Build from `main` if your prebuilt CLI is older.
 
 To build from source, use Elixir 1.20 and Erlang/OTP 29. Norn has no Hex dependencies.
 
@@ -33,30 +33,39 @@ The [offline demo](examples/demo.exs) uses scripted model responses and real too
 
 Run `MIX_ENV=core mix run examples/events.exs` for a [headless example](examples/events.exs) with a supervised team and two queued turns. It uses only the runtime and works offline.
 
-`./norn` opens the interactive terminal. Choose a provider, then filter its model list by typing. Use ↑ and ↓ to move and Enter to select. Confirm the directory and permission mode or press Esc for conversation only. Press `$` for skills, `@` for files or `/` for commands. Choosing a model sends no prompt.
+`./norn` opens the interactive terminal and starts or reuses the local service. Press **Ctrl-S** for a live chat from any workspace. For a new conversation, choose a provider, then filter its model list by typing. Use ↑ and ↓ to move and Enter to select. Confirm the directory and permission mode or press Esc for conversation only. Press `$` for skills, `@` for files or `/` for commands. Choosing a model sends no prompt.
 
 ## Yggdrasil
 
-**An experimental Three.js companion for live sessions.** Try it from a source build with no account, API calls or JavaScript installation.
+Open the browser control center from any terminal with one command.
 
 ```sh
-./norn yggdrasil --demo --open
+./norn yggdrasil
 ```
+
+Norn starts the local service if needed and opens a private link. Choose **New session** to pick a provider, model, workspace and access level. In the TUI, type `/tree` at the provider picker or in a chat to open Yggdrasil. For a terminal without a browser launcher, use `./norn yggdrasil --no-open`.
+
+**The browser and terminal share live conversations.** Press **Ctrl-S** in either client to switch by workspace, title or ID. A chat opened in the browser appears in the terminal even if you started it in another directory. Background turns, approvals and jobs keep running when you detach. Each client keeps its own draft.
+
+| In Yggdrasil | What you can do |
+| --- | --- |
+| **Chat** | Send a prompt, add `$` skills and `@` files, review an approval or steer a turn |
+| **Actions** or **Ctrl-K** | Search by TUI command, change models or permissions, manage memory, inspect jobs, review edits or compare workspaces |
+| **Saga** | Review queued work and replay recent activity |
+| **Sessions** or **Ctrl-S** | Switch live chats or reopen a saved one |
+| **List** | Group conversations by workspace, including on devices without WebGL |
+
+**Keep the link private.** It can read conversations, spend model credits, change access and approve host commands. Press Enter in the launching terminal or use `/tree stop` to revoke that link. Closing a browser tab leaves the link active. [How the browser connects](RUNTIME.md#yggdrasil-and-the-session-graph)
 
 ![Four sessions on Yggdrasil. Map study is waiting for approval to add a lighthouse to its own copy of the map.](docs/yggdrasil.webp)
 
-Review the lighthouse edit in **Map study**. Follow the thread to **Field notes** and send `Send a raven` when it’s ready. A real delegate runs on a scripted model. Open **Saga** to replay the work, or **List** to see which sessions share files. Press `?` for a quick guide and Enter in the launching terminal to end the demo.
+Try `./norn yggdrasil --demo` for a disposable workspace with scripted responses. Review the lighthouse edit in **Map study**. Follow the thread to **Field notes** and send `Send a raven` to dispatch a scout. No provider account or JavaScript installation is needed.
 
-| Where you are | Observe | Send messages and make decisions |
-| --- | --- | --- |
-| In a running TUI session | `/tree` | `/tree control` |
-| Using the [background service](#run-in-the-background) | `./norn yggdrasil --open` | `./norn yggdrasil --control --open` |
+## Moving to 0.16
 
-Observation shows names, relationships and activity. **Keep the link private.** Control can read conversations, spend model credits, approve tools and create workspace copies. Run `/tree stop` or stop the foreground viewer to revoke access. Closing a browser tab leaves the viewer running. See [the runtime guide](RUNTIME.md#yggdrasil-and-the-session-graph) for scope and limits.
+Build with `mix escript.build`. The new client can connect to a running 0.15 service. To enable all 0.16 features, wait for active work to finish, then run `./norn stop`. Your next launch starts the updated service. Use `./norn resume` for previous conversations. Recovered chats require fresh workspace permissions.
 
-## Moving to 0.15
-
-Build from `main` for Yggdrasil and `./norn graph`. If you use the service, let pending work finish before restarting it with the new executable. The tree shows live sessions. Reopen saved conversations explicitly. The standalone TUI has its own runtime, so use `/tree` inside it.
+The ordinary terminal now leaves live chats, approvals and workspace access in the local service until you archive or close them. Choose `./norn tui --ephemeral` for a private, in-process session without a journal. Yggdrasil links now grant control. Use `./norn graph` for a limited metadata snapshot.
 
 ### Features introduced in 0.14
 
@@ -84,7 +93,7 @@ On Linux, Agent uses Bubblewrap for read-only Git status and supported test comm
 
 Each review is a separate request and can consume credits. Use `./norn tui --reviewer off` to disable it or `./norn tui --review-mode observe` to make the final decision yourself. Check the active model, scope and verdict with `/decisions`.
 
-If you run the service, let active work finish before stopping it with `./norn stop`. Rebuild with `mix escript.build` and restart with `./norn start`. Reopen saved sessions with fresh permissions. Pending work recovered by the service stays paused for review. Standalone `./norn resume` makes a separate copy of completed conversation history.
+Pending work recovered by the service stays paused for review.
 
 | While working | Try |
 | --- | --- |
@@ -138,17 +147,14 @@ Matched instructions and guides can be sent to the selected provider. Use `--no-
 ## Run in the background
 
 ```sh
-./norn start
-id=$(./norn session new --name research --provider codex --model MODEL_ID)
-./norn submit --session "$id" "Draft a five-point research plan"
-./norn tui --session "$id"
+./norn submit --provider codex --model MODEL_ID --mode read --workspace . "Summarize the README"
 ```
 
-Use Ctrl-D to detach, then run the same `./norn tui --session "$id"` command in another terminal. The service keeps the session and pending approvals alive. Use `./norn session attach "$id"` for line input. Use `./norn sessions` to list sessions and `./norn stop` to stop the service. On first access after a restart, Norn restores the transcript and marks unfinished work as interrupted. Regrant tools and workspaces explicitly.
+This starts a chat and prints JSON with `session` and `run` IDs. Open Yggdrasil or press **Ctrl-S** in the terminal to follow it. Use `./norn submit --session ID "Follow-up"` for an existing chat or `./norn watch ID` to follow a turn. Use `./norn start` only when you want to start the service on its own.
 
-For standalone chats, `./norn resume` opens a searchable history picker. Continuing a saved local chat creates a new private journal and leaves the original intact.
+Ctrl-D detaches the terminal. `./norn resume` searches live chats and saved history. `./norn resume ID` goes straight to a conversation. Continuing an older standalone chat creates a shared copy and leaves the original intact. Use `./norn sessions` for a listing, `./norn session attach ID` for line input and `./norn stop` to stop the service once work is finished.
 
-**Journals contain plaintext.** They can include prompts, tool output and file contents. Pass `--ephemeral` to standalone `tui`, `ask` or `chat` to skip local journals. The background service always saves history for recovery. See [storage and recovery](RUNTIME.md#storage-and-recovery).
+**Journals contain plaintext.** They can include prompts, tool output and file contents. Use `--ephemeral` with `tui`, `ask` or `chat` to skip local journals. Service sessions always save history for recovery. See [storage and recovery](RUNTIME.md#storage-and-recovery).
 
 ## Interactive terminal
 
@@ -200,7 +206,9 @@ To try an installed game skill, choose Directory and enter a path such as `~/Gam
 | Ctrl-R or `/history` | Find a prompt, revise it in a branch or branch after its answer |
 | `/handoff` | Copy dialogue to a new model after reviewing the destination |
 | `/rename Research notes` | Give this session a searchable name |
-| `/resume` | Find a saved conversation in this store |
+| `/resume` | Find a live session or reopen a saved conversation |
+| `/archive` | Remove an idle session from the live directory and keep its history |
+| `/tree` | Open Yggdrasil on this session. Use `/tree link` for the private URL or `/tree stop` to close it. |
 | `/model` or Ctrl-P | Pick a model from the current provider |
 | `/provider` | Choose a provider and model for a new conversation |
 | `/workspace DIR` | Choose permissions for a directory, creating its last component if needed |
@@ -329,7 +337,7 @@ end
 
 Extensions are trusted Elixir code running on the host. Tools may also use typed JSON schemas. Use the [environment API](lib/norn/environment.ex) to route file operations to the selected backend.
 
-## Scope of 0.15
+## Scope of 0.16
 
 - Each session accepts one active prompt and up to 16 pending messages within 128 KiB. Each environment serializes its operations. External editors and other runtimes can still change files.
 - Norn's model loop allows 12 model calls by default and up to 16 tools per response. The number of model calls is configurable with `max_steps:`. Codex manages its own loop. Inspect the actual results before relying on an answer.
@@ -358,6 +366,7 @@ bash test/cli_smoke.sh
 # With Node and Chromium installed. Set CHROME for a different browser path.
 node test/yggdrasil_smoke.mjs
 NO_WEBGL=1 node test/yggdrasil_smoke.mjs
+node test/yggdrasil_smoke.mjs --shared
 # With worker images built for the selected engines
 mix test --include podman --include docker
 ```
@@ -366,6 +375,6 @@ The default tests require Python 3. They exercise Ollama over loopback, simulate
 
 The viewer embeds its assets, including a [licensed Three.js build](presentation/norn/yggdrasil/assets/THREE-LICENSE). To regenerate that bundle only, use `bash scripts/vendor_three.sh` with npm. The script pins Three.js and esbuild. Normal builds use the checked-in bundle.
 
-Use `bash scripts/package.sh v0.15.0` to build and verify the release assets locally under `dist/v0.15.0/`. A version tag must match the executable. The [release job](.github/workflows/ci.yml) publishes the tested executable, checksum and Norn, Elixir and Three.js licenses only after the main, Docker and rootless Podman jobs succeed on a pushed version tag. Branch builds and pull requests never publish.
+Use `bash scripts/package.sh v0.16.0` to build and verify the release assets locally under `dist/v0.16.0/`. A version tag must match the executable. The [release job](.github/workflows/ci.yml) publishes the tested executable, checksum and Norn, Elixir and Three.js licenses only after the main, Docker and rootless Podman jobs succeed on a pushed version tag. Branch builds and pull requests never publish.
 
 Design influences include [Pi](https://github.com/earendil-works/pi), the [Microsoft Copilot SDK](https://github.com/microsoft/copilot-sdk) and the earlier [Loom](https://github.com/Cozidian/loom) experiments. The terminal draws inspiration from Codex, Claude Code and Grok Build.

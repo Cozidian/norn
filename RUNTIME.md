@@ -1,4 +1,4 @@
-# Using Norn 0.15
+# Using Norn 0.16
 
 Build the local executable with `mix escript.build`. Use `./norn` in the checkout or put the executable on your PATH. You need Erlang/OTP 29 on the host. All commands also work through `mix norn` with Elixir 1.20.
 
@@ -30,7 +30,7 @@ printf 'Summarize these notes.\nOne\nTwo\n' | ./norn ask --provider codex --mode
 
 ## Interactive terminal
 
-Run `./norn` in a terminal for a provider picker or `./norn tui --provider codex` for the model picker. The selected provider supplies its catalog. An unlisted `--model` opens the picker with a warning. If the catalog fails, use ← to choose another provider or retry. A listed ID still depends on account access and model capabilities. Scripts and `chat --plain` can supply IDs directly without catalog validation.
+Run `./norn` in a terminal for a provider picker or `./norn tui --provider codex` for the model picker. Norn starts or reuses a local service. Press Ctrl-S before choosing a provider to join an existing session without creating a new one. The selected provider supplies its catalog. An unlisted `--model` opens the picker with a warning. If the catalog fails, use ← to choose another provider or retry. A listed ID still depends on account access and model capabilities. Scripts and `chat --plain` can supply IDs directly without catalog validation.
 
 - **Compose** with Enter to send and Alt-Enter for a new line. Bracketed paste inserts text into the editor. Use Ctrl-A and Ctrl-E to jump, Ctrl-U to clear the text, ↑ and ↓ for recall, and PgUp and PgDn to read older output. Esc cancels a run or closes a picker. Ctrl-D exits.
 - **Choose context** with `$` or `@` at the start of a word. Type to search, then press Enter or Tab to select. Repeat to add more. Choose an item again to remove it, press Backspace on an empty draft to remove the last choice or use `/clear`. Type `$$` or `@@` for a literal symbol.
@@ -38,7 +38,7 @@ Run `./norn` in a terminal for a provider picker or `./norn tui --provider codex
 - **Choose skills** from the session's index. The preview marks automatic matches. An explicit choice replaces the automatic match for this turn and combines with any skills already pinned via `--skill`. The model can request a declared [linked skill or asset](#installed-skills).
 - **Attach files** from `--workspace DIR`. Without a workspace, `@` offers read access to the current directory. The picker lists up to 5,000 paths, skipping symlinks, `.git`, `node_modules`, `_build`, `deps`, `.venv` and `.cache`. Select up to 12 UTF-8 text files of at most 256 KiB each. The context budget still applies. For binary documents use the document tools.
 - **Review access** before sending. A selected file goes through the same `read_file` policy and environment as a tool call. If any read fails or is denied, the turn stops before inference. The provider receives file contents as user data. The attachment step retains paths in history. Model answers and separate tool calls can still record contents. Use `--ephemeral` to disable local journals.
-- **Switch models** with `/model` or Ctrl-P. A different model opens a fresh conversation in the same environment. This keeps existing messages with their original provider. Use `/sessions` to return, `/new` to start fresh or `/branch` to copy the conversation with its grants. `/quit` closes the local runtime. Use the service below for conversations that outlive the terminal.
+- **Switch models** with `/model` or Ctrl-P. A different model opens a fresh conversation in the same environment. This keeps existing messages with their original provider. Use `/sessions` to return, `/new` to start fresh or `/branch` to copy the conversation with its grants. `/quit` detaches from the service. An ephemeral terminal owns its own runtime and closes it on exit.
 
 The full-screen client uses OTP terminal input and ANSI output. Set `NO_COLOR=1` to turn off styling. `chat` falls back to the line interface for redirected input or output and dumb terminals. The line interface retains `/skills`, `/new PROVIDER MODEL` and `/cancel`. Use `./norn help` for CLI options.
 
@@ -46,11 +46,15 @@ Elixir clients can supply the same one-turn selections with `Norn.submit(id, "Re
 
 ### Find a conversation
 
-Use **Ctrl-S** or `/sessions` to switch live conversations. Type part of a name, first prompt, model, status or ID. Sessions waiting for approval appear immediately after the current one. A notification tells you when another conversation needs attention. Ctrl-S works during approval and leaves the request pending. Use `/rename Project brief` to name the current session.
+Use **Ctrl-S** or `/sessions` in the terminal, or **Sessions** in Yggdrasil. Search by workspace, name, first prompt, model, status or ID. The terminal puts the current chat first, followed by sessions waiting for approval and those in the current directory. Switching across directories attaches to the existing session with its live permissions and working directory. Your shell stays where it was. Ctrl-S works during approval and leaves the request pending. Use `/rename Project brief` to make a conversation easier to find.
 
-Use `/resume` to browse up to 100 recent saved conversations in the same history directory. In standalone mode, `./norn resume` opens the picker directly and `./norn resume HISTORY_ID` selects a specific journal. The continuation copies completed conversation messages into a new journal with the saved model and budget settings. Usage starts over. Queued messages, running jobs and permissions stay with the source. This keeps two local processes from appending to the same file.
+`./norn resume` and `/resume` search live conversations and up to 100 recent saved entries from each store. Use `./norn resume ID` for a known ID. In the browser choose **Sessions → Saved conversations** for earlier work.
 
-In service mode, `/resume` reopens the original ID with its recorded usage and any paused queue. Recovered sessions start without workspace or tool grants. Use `/permissions` to select new access. The API exposes `Norn.Directory.list(id)`, `Norn.rename(id, name)` and `Norn.continuation(id, store: dir)`. A client can pass `activity: true` to `Norn.Client.subscribe/3` and refresh its live directory when it receives `:sessions_changed`.
+- **Live** attaches to the original session, with its jobs, pending approvals and permissions.
+- **Saved service chat** reopens the original ID with recorded usage and any paused queue. It starts without tools or a workspace. Choose **Workspace and access** in the browser or `/permissions` in the terminal.
+- **Local history** copies completed messages into a new service journal with the saved model and budget settings. Usage starts over. The original journal stays intact. Queued work and permissions stay behind.
+
+Use `/archive` or **Actions → Archive** to put away an idle service conversation. This detaches all its clients, releases its workspace lease and discards in-memory approvals and undo records. Active turns, waiting messages, running jobs and live workspace forks prevent archiving. Archiving preserves files and the journal.
 
 ### Revisit a prompt or switch models
 
@@ -130,8 +134,15 @@ Each turn includes up to 12 notes ordered by key, reserving space for both scope
 
 ## Share a running conversation
 
+The full-screen terminal, Yggdrasil and background submissions use the same service by default. Start any of them first. For example, start a task in one shell, open `./norn yggdrasil` in a second and use Ctrl-S in the terminal to join it.
+
 ```sh
-./norn start
+./norn submit --provider codex --model "$MODEL_ID" --mode read --workspace . "Review the README"
+```
+
+The command prints JSON with the new `session` and `run` IDs. Use `--name` for a searchable title. Supply `--session ID` to submit to an existing session and print just the run ID. For scripts that need a session before the first prompt, `session new` also starts the service.
+
+```sh
 id=$(./norn session new --name research --provider codex --model "$MODEL_ID")
 ./norn submit --session "$id" "Suggest three ways to compare two drafts"
 ./norn sessions
@@ -140,7 +151,7 @@ id=$(./norn session new --name research --provider codex --model "$MODEL_ID")
 ./norn tui --session "$id"
 ```
 
-In a service session, Ctrl-D or /quit detaches the TUI. Reconnect with the same command to view completed turns and follow an active run. If an approval is pending, Norn reopens the same decision and handles the request ID for you. Esc cancels the current run. A standalone invocation without a service session exits with its local runtime. For line input use `./norn session attach "$id"`. It displays the transcript, follows a running turn and accepts new prompts. `/quit` leaves that client. `watch` follows a single run. `submit` returns the run ID immediately. If a turn is already running, the session reports `busy`. Use `./norn cancel "$id"` from another terminal to interrupt it.
+Ctrl-D or `/quit` detaches the TUI. Reconnect with the same command to view completed turns and follow an active run. If an approval is pending, Norn reopens the same decision and handles the request ID for you. Esc cancels the current run. A standalone `--ephemeral` terminal exits with its local runtime. For line input use `./norn session attach "$id"`. It displays the transcript, follows a running turn and accepts new prompts. `/quit` leaves that client. `watch` follows a single run. If a turn is already running, the session reports `busy`. Use `./norn cancel "$id"` from another terminal to interrupt it.
 
 ```sh
 ./norn session info "$id"
@@ -153,20 +164,23 @@ In a service session, Ctrl-D or /quit detaches the TUI. Reconnect with the same 
 
 `logs --follow` keeps running until you interrupt the client. `stats` shows tool counts, failures, elapsed time and usage. A branch copies whole turns and shares the live environment. Turn zero retains system instructions. Branching also works without a workspace.
 
-The foreground version of `start` is `serve`. The service uses a private Unix socket at `$NORN_HOME/norn.sock` and inherits the account and environment of the process that started it. Any program running as that OS user with access to the socket can operate the runtime. Keep the socket local. Stop and restart the service after upgrading.
+Use `./norn start` to start the service without opening a client. `./norn status` reports its process ID, version and live session count. The foreground version of `start` is `serve`. The service uses a private Unix socket at `$NORN_HOME/norn.sock` and inherits the account and environment of the process that started it. Any program running as that OS user with access to the socket can operate the runtime. Keep the socket local. Stop and restart the service after upgrading.
 
 ### Yggdrasil and the session graph
 
-From an open TUI session, `/tree` starts a local, read-only browser companion. This works for a standalone TUI, including an ephemeral chat, and for a TUI attached to the service. The companion sees live sessions in the same runtime and journal store. If the browser does not open, `/tree link` shows the private URL until you dismiss it with Esc. Starting a new viewer revokes the previous link. `/tree stop` or leaving the terminal ends its viewer.
-
-From a shell, use one of these foreground commands. Omit `--open` to open the printed private link yourself. Press Enter in the launching terminal to stop the viewer.
+Run **`./norn yggdrasil`**. It starts or reuses the same service as the terminal and opens a private, interactive browser window. The service itself has no HTTP listener. No initial session is required.
 
 ```sh
-./norn yggdrasil --demo --open      # Disposable workspaces, scripted model
-./norn yggdrasil --open             # Observe the running service
-./norn yggdrasil --control --open   # Act on live service sessions
-./norn graph                        # JSON snapshot from the service
+./norn yggdrasil            # Start or join the service and open your browser
+./norn tree                 # Short spelling
+./norn yggdrasil --no-open  # Print the private link for manual opening
+./norn yggdrasil --demo     # Disposable workspaces and a scripted model
+./norn graph                # Limited JSON snapshot of the live service
 ```
+
+From a TUI, `/tree` opens the same control center with the current session selected. At the initial provider picker you can type `/tree` or select Yggdrasil before choosing a model. Use `/tree link` if the browser does not open. `/tree stop` or leaving that terminal closes its HTTP listener. In an ephemeral TUI, `/tree` is scoped to that private process. The old `--open`, `--control` and `/tree control` spellings are accepted for compatibility.
+
+**Keep each link private.** It grants control of every live session in scope, including sessions started later. The holder can read private conversations, create sessions, open saved chats, change permissions, send paid requests and authorize real host commands. Use a trusted browser on your computer. To revoke a link started from the shell, press Enter in the terminal that printed it. Closing a tab leaves the link active. Stopping a listener leaves service conversations running.
 
 The demo works without a service or credentials. **Map study** has a pending edit in a fork and a follow-up in its queue. **Copy edit** branches from **Field notes** and shares its files. **Index** shares those files with an independent conversation. Once **Field notes** is ready, send `Send a raven` to run a tool-free scout or `Save a note` to trigger a new edit. Demo prompts and edits use a private temporary directory, removed on normal exit.
 
@@ -174,16 +188,19 @@ Use the arrow keys or select a lantern to move between sessions. Drag to rotate 
 
 **Saga** shows the active turn, queued messages and up to 160 recent journal events. Replay and seeking work on this frozen window. Live work continues, controls are disabled during replay, and no tool is re-executed. Ephemeral sessions have no recorded timeline.
 
-**Observation is the default.** The viewer receives explicit session names, model and mode, ancestry, opaque environment IDs, counters and event summaries. It omits inferred titles, paths, messages, tool arguments, memory and approval tickets. Anyone with the link can read this metadata.
+**New session** offers provider, model, workspace, access level, container engine, Auto or Ask, and optional name and memory. The default directory is the current session's workspace or the launch directory. A configured workspace can replace the launch directory. The client resolves relative configuration paths in the directory you launched it from. File attachments are always relative to the session workspace.
 
-**Control is explicit.** Use `/tree control` or `--control` only in a trusted browser. The link covers all live sessions in scope, including those opened later. It can reveal workspace paths, dialogue, prompts, usage, file previews and commands. It can send paid requests and authorize real tools. The Well of Urd reads project and global notes only on request in sessions with memory enabled and a memory read grant.
+Enter a new path and select **Create the last folder if missing** to start a project in a new directory. Its parent must already exist. Leaving the box clear requires an existing folder.
 
-- **Chat** sends an idle prompt. During a turn, choose Queue or Steer. Steering away from a pending approval denies it. Use Shift+Enter for a newline. Stop targets the displayed run. Saga can pause, resume or remove queued work. Chat keeps your place when you scroll up. Select New messages to follow the latest turn.
-- **Overview** shows provider-reported token counts and cost when available. A partial label means some reports lacked that measurement.
-- **Review** shows the exact arguments and a diff when available. Allow once and Deny apply to the displayed request ID. A decision in another client invalidates it. Tool policies and persistent settings stay in the runtime.
-- **Branch** copies the conversation through a completed turn and keeps the live environment. **Fork workspace** copies the current files into a runtime-chosen directory under the system temporary directory, preserving the backend. Live copies can outlast the viewer and the session. The overview shows the path. Review and merge from the terminal.
+A provider may contact its model catalogue when you open the model picker. Select Chat for a conversation without workspace tools. Read access is a session permission, independent of the client.
 
-No HTTP listener starts by default. The viewer binds a random port on `127.0.0.1` and embeds the web assets. A per-viewer secret in the launch link authorizes the tab. It is removed from the address bar and retained in tab storage for reloads. Requests require the exact local host, browser origin and secret. Keep the link out of shared logs. Closing the tab leaves the viewer running. Stop the viewer to revoke the link. Stopping it does not stop service sessions.
+- **Chat** sends an idle prompt. Use `$` for skills, `@` for files and Shift+Enter for a newline. Each client keeps unsent drafts locally while you switch sessions. If a second client archives a chat, resuming it in the same browser tab recovers its unsent text. Choose attachments again after restoring workspace permissions. Closing or reloading the tab discards its drafts. During a turn, choose Queue or Steer. Steering away from a pending approval denies it. Stop targets the displayed run. Saga can edit, pause, resume or remove queued work. Select New messages to return to the latest reply after scrolling up. Expand the conversation next to Actions for extra room. Esc restores the split view.
+- **Actions** opens with Ctrl-K or `/` in an empty composer. Search by TUI command or plain text. Ctrl-P changes model in a fresh session. Ctrl-R opens prompt history for recall, revision, branching and handoff. Use **Workspace and access** for permissions, **Approvals** for Auto and Ask, and **Memory** to manage notes. Enabling memory permits global and project notes to be sent to the selected provider.
+- **Overview** shows relationships, the workspace and reported usage. Partial totals mean some reports lacked the measurement. **Background jobs** shows output and lets you stop a command. **Review changes** lets you inspect and undo recorded text edits.
+- **Review** shows the exact request and a diff where available. Allow once, Deny and session or folder grants apply to the displayed request ID. A decision in another client invalidates it. The session owns tool policy and permission checks.
+- **Branch** copies the conversation through a completed turn and keeps the live environment. **Fork workspace** copies current files to a new folder, preserving the backend. The default destination is under the system temporary directory. The copy can outlast the browser and session. Use **Workspaces** to switch, compare files and merge one selected text file with the parent.
+
+The browser server binds a random port on `127.0.0.1` and embeds the web assets. The launch secret is removed from the address bar and retained in tab storage for reloads. API and event stream requests require the exact local host, browser origin and secret. The selected conversation gets a live subscription with bounded tool previews. The directory also refreshes independently, including when no session is selected or all four stream slots are occupied.
 
 #### Use the graph in an Elixir client
 
@@ -191,8 +208,13 @@ No HTTP listener starts by default. The viewer binds a random port on `127.0.0.1
 {:ok, rows} = Norn.Client.graph(:local, id)
 {:ok, page} = Norn.Client.live(:local, id, "timeline")
 {:ok, newer} = Norn.Client.live(:local, id, "timeline", %{"cursor" => page.cursor})
-{:ok, service_rows} = Norn.Client.graph(Norn.Client.service())
+endpoint = Norn.Client.service()
+{:ok, service_rows} = Norn.Client.graph(endpoint)
+{:ok, private_rows} = Norn.Client.directory(endpoint)
+{:ok, earlier} = Norn.Client.saved(endpoint, nil)
 ```
+
+`Norn.Client.directory/2` includes private workspace paths and titles inferred from first prompts. The smaller `graph` projection excludes them. Pass `activity: true` and `live_only: true` to `Norn.Client.subscribe/3` to follow a live conversation and refresh the directory on `:sessions_changed` without reopening an archived chat.
 
 `Norn.graph(store: dir)` returns a list in live registration order. Omitting the store selects ephemeral sessions. A local client can give `graph/2` a live anchor ID to select its store. The service uses its own store. `Client.live/4` prevents implicit recovery of a session that closed since discovery. The ordinary client protocol continues to support recovery.
 
@@ -204,7 +226,7 @@ The default Linux runtime directory is `~/.local/share/norn/runtime`, subject to
 
 - Service sessions live in `sessions/`. Restart the service and use the original ID. First access restores history, recorded usage and limits. An unfinished turn is marked interrupted. Review tool records and the workspace before retrying. A recorded start without a result means the outcome is unknown. No model call or action is replayed.
 - Recovery starts with no tools or workspace. To grant them again, use `./norn session open "$id" --workspace /path/to/project` before attaching. Close an already loaded session first. Closing the last client leaves the session live. The first session determines workspace lifetime. Managed workspaces stay open until their last session exits, including any SDK readers. A workspace first used by a manually managed SDK session stays open until its owner calls `Norn.close_environment/1`. Files remain.
-- Standalone `tui`, `ask` and `chat` store independent journals in `history/`. List them with `./norn history` and inspect one with `./norn history ID`. Export a checkpoint using `./norn history export ID /private/path/copy.norn.json`, then use `--resume /private/path/copy.norn.json` with fresh model and tool settings. Team jobs and SDK sessions are in memory unless an SDK caller supplies `store:`.
+- Standalone foreground `ask`, `run` and line-mode `chat` store independent journals in `history/`. The same directory can contain older terminal journals. List them with `./norn history` and inspect one with `./norn history ID`. Export a checkpoint using `./norn history export ID /private/path/copy.norn.json`, then use `--resume /private/path/copy.norn.json` with fresh model and tool settings. Team jobs and SDK sessions are in memory unless an SDK caller supplies `store:`.
 - For a sensitive conversation, start `./norn tui --ephemeral` or pass `--ephemeral` to `ask` or `chat`. The interactive client shows **History off**. This disables the local journal and persistent memory. Providers still receive the request, tools can still write files, and explicit checkpoint exports still persist. The service requires journals for recovery.
 - The SDK exposes `Norn.recover(id, store: dir)`, `Norn.branch(id, turn: n)`, `Norn.Journal.events(dir, id)` and `Norn.Journal.stats(dir, id)`. Use one runtime per store. Custom providers must be available when reopening. An explicit model tuple may be supplied again.
 - Full logs remain on disk until removed. Keep private backups, and stop the runtime before removing journals. Recovery scans complete records and keeps the restored transcript in memory. Listings and statistics skip building full transcripts.
@@ -272,6 +294,7 @@ An active snapshot includes elapsed milliseconds, model steps, tool counts, eigh
 | providers, models | No session needed. List registered names or pass provider to look up its model IDs on this runtime. |
 | context | Last working transcript size, session limits, provider and usage without message contents |
 | saved, resume, rename | Browse saved history, reopen a target ID or set a name of up to 80 characters |
+| archive | Close an idle service session and keep its journal |
 | subscribe | Snapshot followed by session events across multiple turns, including finished, queue and steered |
 | transcript | Optional before cursor. Returns a dialogue page with source turn numbers and a cursor for earlier messages. |
 | proposal, edits, edit, undo | Preview a pending request or review recent text changes. Pass request for a proposal or edit for a recorded change. |
@@ -362,7 +385,7 @@ Run `./norn doctor` to check the default engine and installed programs. Build th
 
 Opening an isolated environment starts one `norn-worker-…` container immediately. Check `/doctor` for its exact name. It stays alive while the environment is open, even between turns. The model runs on the host. Each background command runs in a separate `norn-job-…` container. Run `docker ps --filter name=norn-` or `podman ps --filter name=norn-` as the same user to see the matching workers.
 
-Sharing keeps the original worker. A fork inherits the engine unless you supply `--docker` or `--podman` on `session fork`. Changing the default leaves existing sessions alone. Workers run without external networking, with a read-only root filesystem, dropped capabilities and a writable workspace. Use a local engine on the same machine as the runtime. Docker uses the caller's numeric UID and GID. User namespace remapping can change access to the bind mount.
+Two service conversations opened on the same expanded directory with the same backend share its serialized workspace operations. Each keeps independent permissions, approvals and history. A different backend requires another directory or an isolated copy. Sharing keeps the original worker. A fork inherits the engine unless you supply `--docker` or `--podman` on `session fork`. Changing the default leaves existing sessions alone. Workers run without external networking, with a read-only root filesystem, dropped capabilities and a writable workspace. Use a local engine on the same machine as the runtime. Docker uses the caller's numeric UID and GID. User namespace remapping can change access to the bind mount.
 
 ```sh
 editor=$(./norn session new --provider codex --model "$MODEL_ID" --workspace "$PWD" --write --approve)

@@ -7,14 +7,14 @@ defmodule Norn.YggdrasilTest do
     store = Path.join(c.tmp_dir, "journals")
     {:ok, id} = Norn.session(model: TestModel, store: store, name: "Shared view")
     on_exit(fn -> for key <- Norn.Journal.list(store), do: Norn.close(key) end)
-    bridge = %Bridge{endpoint: :local, anchor: id, access: :observe}
-    %{bridge: bridge, control: %{bridge | access: :control}, id: id, store: store}
+    bridge = %Bridge{endpoint: :local, anchor: id, access: :control}
+    %{bridge: bridge, control: bridge, id: id, store: store}
   end
 
   describe "browser boundary" do
     setup :viewer
 
-    test "read-only requests expose neither prompts nor the action surface", c do
+    test "lightweight graph and timeline keep prompts separate from the control surface", c do
       {:ok, _} = Norn.prompt(c.id, "sensitive phrase")
       {:ok, _} = Norn.submit(c.id, "wait")
       {:ok, _} = Norn.enqueue(c.id, "sensitive phrase")
@@ -24,15 +24,17 @@ defmodule Norn.YggdrasilTest do
       refute JSON.encode!([data, events]) =~ "sensitive phrase"
       refute JSON.encode!([data, events]) =~ c.tmp_dir
 
-      for op <- ~w(details dialogue notes review submit cancel pause_queue allow deny branch fork) do
-        assert {:error, :read_only} = Bridge.request(c.bridge, %{"op" => op, "id" => c.id})
-      end
+      assert {:ok, %{active: %{prompt: "wait"}}} =
+               Bridge.request(c.bridge, %{"op" => "details", "id" => c.id})
+
+      assert {:ok, %{sessions: [%{title: "sensitive phrase"}]}} =
+               Bridge.request(c.bridge, %{"op" => "directory"})
 
       assert Norn.info(c.id).active
       :ok = Norn.cancel(c.id)
     end
 
-    test "even control has no general RPC, permission changes or cross-store access", c do
+    test "control has no general RPC, service lifecycle or cross-store access", c do
       {:ok, other} = Norn.session(model: TestModel, store: Path.join(c.tmp_dir, "other"))
       on_exit(fn -> Norn.close(other) end)
 
@@ -41,7 +43,7 @@ defmodule Norn.YggdrasilTest do
       end
 
       for op <-
-            ~w(invoke ask info approvals always grant close merge new permissions resume open new_session tools files memory remember stop) do
+            ~w(invoke ask info close merge new resume open new_session memory stop start serve session system) do
         assert {:error, :invalid_request} =
                  Bridge.request(c.control, %{
                    "op" => op,
@@ -80,7 +82,7 @@ defmodule Norn.YggdrasilTest do
 
       owner =
         spawn(fn ->
-          {:ok, viewer} = Norn.Yggdrasil.companion(:local, c.id, :observe)
+          {:ok, viewer} = Norn.Yggdrasil.companion(:local, c.id)
           send(caller, {:viewer, viewer})
 
           receive do
@@ -114,7 +116,7 @@ defmodule Norn.YggdrasilTest do
       refute index =~ "unsafe-inline"
 
       for file <-
-            ~w(app.js dialogs.js ui.js saga.js tree.js raven.js three.min.js style.css THREE-LICENSE) do
+            ~w(app.js dialogs.js commands.js sessions.js work.js ui.js saga.js tree.js raven.js three.min.js style.css THREE-LICENSE) do
         assert get.("/" <> file) =~ "200 OK"
       end
 
@@ -145,11 +147,75 @@ defmodule Norn.YggdrasilTest do
             {"Content-Length: ", "Content-Length: 999999"},
             {"Content-Length: ", "Transfer-Encoding: chunked\r\nContent-Length: "}
           ] do
-        response = exchange(url.port, String.replace(req, old, invalid))
-        assert String.starts_with?(response, "HTTP/1.1 4")
-        refute response =~ c.id
+        for path <- ["/api", "/events"] do
+          bad = req |> String.replace(old, invalid) |> String.replace("/api", path)
+          response = exchange(url.port, bad)
+          assert String.starts_with?(response, "HTTP/1.1 4")
+          refute response =~ c.id
+        end
       end
 
+      GenServer.stop(viewer)
+    end
+
+    test "event streams leave room for commands, detach and never replay old prompts", c do
+      {:ok, _} = Norn.prompt(c.id, "earlier private message")
+      {:ok, viewer} = Server.start_link(c.bridge)
+      url = URI.parse(Server.url(viewer))
+      host = "#{url.host}:#{url.port}"
+
+      req = fn target, data ->
+        bytes = JSON.encode!(data)
+
+        "POST /#{target} HTTP/1.1\r\nHost: #{host}\r\nOrigin: http://#{host}\r\nX-Norn-Token: #{url.fragment}\r\nContent-Type: application/json\r\nContent-Length: #{byte_size(bytes)}\r\n\r\n#{bytes}"
+      end
+
+      assert exchange(url.port, req.("events", %{})) =~ "invalid_request"
+      assert exchange(url.port, req.("events", %{id: "inactive"})) =~ "not_found"
+
+      sockets =
+        for _ <- 1..4 do
+          {:ok, s} =
+            :gen_tcp.connect(
+              {127, 0, 0, 1},
+              url.port,
+              [:binary, active: false, packet: :line],
+              2000
+            )
+
+          :ok = :gen_tcp.send(s, req.("events", %{id: c.id}))
+
+          lines =
+            Stream.repeatedly(fn ->
+              {:ok, line} = :gen_tcp.recv(s, 0, 2000)
+              line
+            end)
+            |> Enum.take_while(&(&1 != "\r\n"))
+
+          assert hd(lines) =~ "200 OK"
+          assert {:ok, ready} = :gen_tcp.recv(s, 0, 2000)
+          assert %{"type" => "ready"} == JSON.decode!(ready)
+          refute Enum.join(lines) =~ "earlier private message"
+          s
+        end
+
+      assert exchange(url.port, req.("events", %{id: c.id})) =~ "stream_limit"
+
+      assert exchange(url.port, req.("api", %{op: "rename", id: c.id, name: "Changed"})) =~
+               "200 OK"
+
+      for s <- sockets do
+        assert {:ok, data} = :gen_tcp.recv(s, 0, 2000)
+        assert JSON.decode!(data)["type"] in ["changed", "directory"]
+        :gen_tcp.close(s)
+      end
+
+      assert Enum.any?(1..100, fn _ ->
+               Process.sleep(10)
+               Registry.lookup(Norn.Watchers, Path.expand(c.store)) == []
+             end)
+
+      assert Norn.info(c.id).name == "Changed"
       GenServer.stop(viewer)
     end
   end
@@ -175,7 +241,11 @@ defmodule Norn.YggdrasilTest do
     {:ok, _} = Norn.attach(id)
     assert :ok = Norn.decide(id, key, :deny)
     assert_receive {:norn, ^id, _, {:finished, _}}, 2000
-    {:ok, run} = call.("submit", %{"prompt" => "Save my field notes", "files" => ["secret"]})
+
+    assert {:error, :invalid_attachments} =
+             call.("submit", %{"prompt" => "Save my field notes", "files" => ["secret"]})
+
+    {:ok, run} = call.("submit", %{"prompt" => "Save my field notes"})
     assert_receive {:norn, ^id, ^run, {:approval, ticket, "create_file", args}}, 2000
     assert {:error, :stale_request} = call.("allow", %{"request" => key})
     assert {:error, :stale_request} = call.("review", %{"request" => key})
@@ -254,7 +324,132 @@ defmodule Norn.YggdrasilServiceTest do
 
     bridge = %Bridge{endpoint: endpoint, access: :control}
     call = fn op, args -> Bridge.request(bridge, Map.merge(args, %{"op" => op, "id" => id})) end
-    %{root: root, work: work, env: env, task: task, id: id, endpoint: endpoint, call: call}
+
+    %{
+      root: root,
+      work: work,
+      env: env,
+      task: task,
+      id: id,
+      endpoint: endpoint,
+      call: call,
+      bridge: bridge
+    }
+  end
+
+  test "the browser can start in any workspace but cannot supply transport or policy", c do
+    File.write!(
+      Path.join(c.root, "config.json"),
+      JSON.encode!(%{
+        defaults: %{
+          provider: "codex",
+          model: "fixture",
+          container_engine: "docker",
+          auto: false,
+          system: "private trusted default",
+          skills: false
+        }
+      })
+    )
+
+    {:ok, prefs} = Bridge.request(c.bridge, %{"op" => "preferences"})
+    assert prefs.provider == "codex" and prefs.container_engine == "docker"
+    refute prefs.auto
+    refute JSON.encode!(prefs) =~ "private trusted default"
+
+    request = %{
+      "op" => "new",
+      "mode" => "read",
+      "workspace" => c.work,
+      "provider" => "codex",
+      "model" => "fixture",
+      "name" => "Reader"
+    }
+
+    for key <-
+          ~w(host_command mcp system policy reviewer store options resume socket base_url key) do
+      assert {:error, :invalid_request} =
+               Bridge.request(c.bridge, Map.put(request, key, "untrusted"))
+    end
+
+    for {key, value} <- [
+          {"auto", "yes"},
+          {"memory", 1},
+          {"container_engine", "unknown"},
+          {"create_workspace", "yes"}
+        ] do
+      assert {:error, :invalid_request} = Bridge.request(c.bridge, Map.put(request, key, value))
+    end
+
+    assert {:error, :chat_has_no_tools} = Bridge.request(c.bridge, %{request | "mode" => "chat"})
+
+    assert {:error, :workspace_required} =
+             Bridge.request(c.bridge, Map.delete(request, "workspace"))
+
+    assert {:ok, [_]} = Client.graph(c.endpoint)
+
+    assert {:ok, peer} = Bridge.request(c.bridge, request)
+
+    assert {:ok,
+            [
+              %{root: root, workspace: space},
+              %{root: root, workspace: space, id: ^peer, auto: false}
+            ]} =
+             Client.directory(c.endpoint)
+
+    assert root == c.work and is_binary(space)
+    assert {:ok, details} = Client.live(c.endpoint, peer, "info")
+    refute Map.has_key?(details.permissions, "create_file")
+    assert :ok = Client.live(c.endpoint, peer, "approvals", %{"mode" => "auto"})
+    assert {:ok, [_, %{auto: true}]} = Client.directory(c.endpoint)
+    assert :ok = c.call.("archive", %{})
+
+    assert {:ok, %{mode: "read", environment: %{root: ^root}}} =
+             Client.live(c.endpoint, peer, "info")
+
+    path = Path.join(c.work, "fresh")
+    create = Map.put(%{request | "workspace" => path}, "create_workspace", true)
+    assert {:error, "enoent"} = Bridge.request(c.bridge, Map.delete(create, "create_workspace"))
+    refute File.exists?(path)
+
+    assert {:error, "enoent"} =
+             Bridge.request(c.bridge, %{create | "workspace" => Path.join(path, "child")})
+
+    refute File.exists?(path)
+    assert {:ok, fresh} = Bridge.request(c.bridge, create)
+
+    assert {:ok, %{mode: "read", environment: %{root: ^path}}} =
+             Client.live(c.endpoint, fresh, "info")
+
+    assert Bitwise.band(File.stat!(path).mode, 0o777) == 0o700
+
+    assert {:ok, _} = Server.request(%{op: "stop"}, c.root)
+    assert :ok = Task.await(c.task)
+  end
+
+  test "demo and ephemeral clients cannot open the shared service or its history", c do
+    demo = %{c.bridge | access: :demo}
+
+    for op <- ~w(resume preferences saved models) do
+      assert {:error, :invalid_request} = Bridge.request(demo, %{"op" => op, "target" => c.id})
+    end
+
+    assert {:error, :invalid_request} =
+             Bridge.request(demo, %{"op" => "new", "provider" => "codex", "workspace" => c.work})
+
+    assert {:ok, local} = Norn.session(model: TestModel)
+    private = %Bridge{endpoint: :local, anchor: local, access: :control}
+    assert {:error, :ephemeral_history} = Bridge.request(private, %{"op" => "saved"})
+
+    assert {:error, :ephemeral_history} =
+             Bridge.request(private, %{"op" => "resume", "target" => c.id})
+
+    assert {:error, :not_found} = Bridge.request(private, %{"id" => c.id, "op" => "details"})
+    assert {:ok, [%{id: id}]} = Client.directory(c.endpoint)
+    assert id == c.id
+    :ok = Norn.close(local)
+    assert {:ok, _} = Server.request(%{op: "stop"}, c.root)
+    assert :ok = Task.await(c.task)
   end
 
   test "service control and an independent terminal client see the same turn and approval", c do

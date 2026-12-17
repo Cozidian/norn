@@ -61,7 +61,7 @@ defmodule Norn.TUITest do
     state = keys(state, "/tree\r")
     pid = state.viewer
     assert_receive {:open_viewer, ^pid}
-    assert state.notice =~ "Read only"
+    assert state.notice =~ "Live control"
     assert Process.alive?(pid)
     assert {:ok, url} = Norn.Yggdrasil.link(pid)
     refute render(state) =~ url

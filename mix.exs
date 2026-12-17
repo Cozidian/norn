@@ -4,7 +4,7 @@ defmodule Norn.MixProject do
   def project do
     [
       app: :norn,
-      version: "0.15.0",
+      version: "0.16.0",
       elixir: "~> 1.20",
       start_permanent: Mix.env() == :prod,
       deps: []

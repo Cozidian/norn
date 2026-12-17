@@ -74,7 +74,7 @@ defmodule Norn.TUI.Conversation do
   def earlier(%{older: nil} = s), do: %{s | notice: "At the start of this conversation."}
 
   def earlier(s) do
-    case Client.command(s.endpoint, s.id, "transcript", %{"before" => s.older}) do
+    case Client.live(s.endpoint, s.id, "transcript", %{"before" => s.older}) do
       {:ok, page} ->
         {log, history} = dialogue(page.messages)
 

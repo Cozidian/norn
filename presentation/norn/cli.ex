@@ -6,10 +6,11 @@ defmodule Norn.CLI do
   norn [tui] [--provider NAME] [--workspace DIR] [--write] [--approve]
   norn --version
   norn tui --session ID
-  norn yggdrasil [--demo | --control] [--open]
+  norn yggdrasil [--no-open] [--demo]   Start the service and open the control center
   norn graph
   norn doctor [--service | --session ID] [--json]
-  norn resume [HISTORY_ID] | session rename ID NAME
+  norn resume [ID] | session rename ID NAME
+  norn submit [--provider NAME --model ID] [--workspace DIR] PROMPT   Run in the background
   norn ask [PROMPT] [--provider NAME --model ID] [--stream] [--image FILE]
   norn chat [--plain] [--profile NAME] [--workspace DIR] [--write] [--podman | --docker] [--shell]
   norn start | serve | status | stop
@@ -136,10 +137,14 @@ defmodule Norn.CLI do
   end
 
   def run(["serve"]), do: Server.serve()
-  def run(["yggdrasil" | args]), do: Norn.Yggdrasil.run(args)
+  def run([cmd | args]) when cmd in ["yggdrasil", "tree"], do: Norn.Yggdrasil.run(args)
   def run(["graph"]), do: remote(%{op: "graph"})
   def run(["doctor" | args]), do: Norn.Doctor.run(args)
-  def run(["start"]), do: start()
+
+  def run(["start"]) do
+    with {:ok, status} <- Norn.CLI.Service.ensure(), do: print(status)
+  end
+
   def run(["status"]), do: remote(%{op: "status"})
 
   def run(["stop"]) do
@@ -242,8 +247,11 @@ defmodule Norn.CLI do
   def run(["session", op, id]) when op in ["info", "close", "diff"], do: remote(%{op: op, id: id})
   def run(["session", "merge", id | paths]), do: remote(%{op: "merge", id: id, paths: paths})
 
-  def run(["session", "new" | args]),
-    do: options(args, fn opts -> remote(%{op: "new", options: opts}) end)
+  def run(["session", "new" | args]) do
+    options(args, fn opts ->
+      with {:ok, id} <- create_session(opts), do: print(id)
+    end)
+  end
 
   def run(["session", "open", id | args]),
     do: options(args, fn opts -> remote(%{op: "open", id: id, options: opts}) end)
@@ -346,10 +354,13 @@ defmodule Norn.CLI do
             flags["stream"]
           )
 
+        cmd == "submit" ->
+          background(flags, prompt)
+
         flags["file"] ->
           {:error, "Use --file with --session ID."}
 
-        cmd in ["submit", "steer", "enqueue"] ->
+        cmd in ["steer", "enqueue"] ->
           {:error, :session_required}
 
         true ->
@@ -365,6 +376,26 @@ defmodule Norn.CLI do
   def run(_), do: {:error, "Invalid command. Run norn help."}
 
   defp history, do: Journal.history()
+
+  defp create_session(%{"ephemeral" => true}), do: {:error, :service_requires_journal}
+
+  defp create_session(opts) do
+    with {:ok, _} <- Norn.CLI.Service.ensure(),
+         do: Norn.Client.create(Norn.Client.service(), opts)
+  end
+
+  defp background(flags, prompt) do
+    with {:ok, opts} <- Options.config(Map.delete(flags, "file")),
+         {:ok, id} <- create_session(opts) do
+      case Norn.Client.live(Norn.Client.service(), id, "submit", %{
+             "prompt" => prompt,
+             "files" => Map.get(flags, "file", [])
+           }) do
+        {:ok, run} -> print(%{session: id, run: run})
+        {:error, reason} -> {:error, "Session #{id} · #{ProviderCLI.error(reason)}"}
+      end
+    end
+  end
 
   defp options(args, fun) do
     with {:ok, flags, rest} <- Norn.Arguments.parse(args),
@@ -559,47 +590,6 @@ defmodule Norn.CLI do
       else
         :ok
       end
-    end
-  end
-
-  defp start do
-    with :ok <- Journal.prepare(Journal.root()) do
-      case Server.request(%{op: "status"}) do
-        {:ok, status} ->
-          print(status)
-
-        _ ->
-          args =
-            case Process.get(:norn_executable) do
-              nil -> ["mix", "norn", "serve"]
-              path -> [path, "serve"]
-            end
-
-          log = Path.join(Journal.root(), "service.log")
-
-          {_, 0} =
-            System.cmd("sh", [
-              "-c",
-              ~S(log=$1; shift; nohup "$@" </dev/null >>"$log" 2>&1 &),
-              "norn",
-              log | args
-            ])
-
-          await_service(100, log)
-      end
-    end
-  end
-
-  defp await_service(0, log), do: {:error, "Runtime failed to start. See #{log}"}
-
-  defp await_service(left, log) do
-    case Server.request(%{op: "status"}) do
-      {:ok, state} ->
-        print(state)
-
-      _ ->
-        Process.sleep(100)
-        await_service(left - 1, log)
     end
   end
 end

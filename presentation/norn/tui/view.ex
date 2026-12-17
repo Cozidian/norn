@@ -156,6 +156,12 @@ defmodule Norn.TUI.View do
         match?(%{kind: {:copy_dialogue, _, _, _}}, s.menu) ->
           "↑↓ select   Enter confirm   Esc cancel"
 
+        s.endpoint != :local and is_nil(s.id) and match?(%{kind: :providers}, s.menu) ->
+          "Ctrl-S sessions   / commands   ↑↓ select   Enter choose   ^D quit"
+
+        s.endpoint != :local and is_nil(s.id) and not is_nil(s.menu) ->
+          "Ctrl-S live sessions   ↑↓ select   Enter choose   Esc back   ^D quit"
+
         s.menu && match?({:models, _, _}, s.menu.kind) ->
           "↑↓ select   Enter choose   ← providers   Esc back   ^D quit"
 
@@ -181,7 +187,7 @@ defmodule Norn.TUI.View do
           "/ menu  $ skill  @ file"
 
         true ->
-          "/ commands   $ skill   @ file"
+          "/ commands   $ skill   @ file   ^S sessions"
       end
 
     hint =
@@ -383,11 +389,27 @@ defmodule Norn.TUI.View do
         m.kind == :workspace ->
           [{:warn, "Enter allows this directory. Esc keeps files private."}]
 
+        m.kind == :saved && s.endpoint != :local ->
+          [{:dim, "Live chats keep access · earlier chats reopen without workspace grants"}]
+
+        m.kind == :sessions ->
+          [{:dim, "Search by workspace, title or ID · /resume for earlier chats"}]
+
         m.kind == :saved ->
           [{:dim, "Reopen with no workspace grants · choose /permissions after opening"}]
 
         true ->
           []
+      end
+
+    note =
+      with %{roots: roots} <- m,
+           {id, _} <- Enum.at(m.rows, m.at),
+           path when is_binary(path) <- roots[id] do
+        location = path |> Input.clean() |> wrap(w) |> Enum.take(-2)
+        note ++ Enum.map(location, &{:brand, &1})
+      else
+        _ -> note
       end
 
     head = Enum.take([{:title, title}] ++ note ++ [{:normal, ""}], max(0, height - 1))
@@ -433,6 +455,9 @@ defmodule Norn.TUI.View do
 
         m.kind == :skills ->
           [{:dim, "No indexed skills. Check norn skills list and --no-skills."}]
+
+        m.kind == :sessions ->
+          [{:dim, "No live conversations found. Esc to go back."}]
 
         m.kind == :saved ->
           [{:dim, "No saved conversations here. Choose a live session with Ctrl-S."}]

@@ -17,7 +17,7 @@ defmodule Norn.TUI.Jobs do
         fail(s, "Finish this turn before starting a job.")
 
       true ->
-        case Client.command(s.endpoint, s.id, "invoke", args) do
+        case Client.live(s.endpoint, s.id, "invoke", args) do
           {:ok, run} ->
             %{s | run: run, action: name, commands: 0, notice: nil}
 
@@ -28,7 +28,7 @@ defmodule Norn.TUI.Jobs do
   end
 
   def list(s) do
-    case Client.command(s.endpoint, s.id, "jobs") do
+    case Client.live(s.endpoint, s.id, "jobs") do
       {:ok, []} ->
         %{s | menu: nil, jobs: [], notice: "No jobs. Use /run COMMAND in Agent or Isolated mode."}
 
@@ -46,7 +46,7 @@ defmodule Norn.TUI.Jobs do
   end
 
   def open(s, id) do
-    case Client.command(s.endpoint, s.id, "job", %{"job" => id}) do
+    case Client.live(s.endpoint, s.id, "job", %{"job" => id}) do
       {:ok, job} ->
         menu = Menu.new({:job, id}, "Background job", []) |> Map.put(:detail, job)
         %{s | menu: menu, notice: nil}
@@ -81,7 +81,7 @@ defmodule Norn.TUI.Jobs do
   def key(s, _, _), do: s
 
   def stop(s, id) do
-    case Client.command(s.endpoint, s.id, "stop_job", %{"job" => id}) do
+    case Client.live(s.endpoint, s.id, "stop_job", %{"job" => id}) do
       :ok -> open(s, id)
       {:error, reason} -> fail(s, reason)
     end

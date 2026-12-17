@@ -30,7 +30,15 @@ defmodule Norn.Yggdrasil.Server do
       {:ok, port} = :inet.port(listener)
       host = "127.0.0.1:#{port}"
       token = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
-      context = %{host: host, origin: "http://" <> host, token: token, bridge: bridge}
+
+      context = %{
+        host: host,
+        origin: "http://" <> host,
+        token: token,
+        bridge: bridge,
+        streams: :atomics.new(1, [])
+      }
+
       # A fixed number of acceptors bounds pending readers and command work.
       workers = for _ <- 1..8, do: spawn_link(fn -> accept(listener, context) end)
 
@@ -125,7 +133,7 @@ defmodule Norn.Yggdrasil.Server do
     end
   end
 
-  defp route(sock, :POST, "/api", headers, context, deadline) do
+  defp route(sock, :POST, path, headers, context, deadline) when path in ["/api", "/events"] do
     token = headers["x-norn-token"] || ""
 
     with true <- headers["origin"] == context.origin,
@@ -137,14 +145,22 @@ defmodule Norn.Yggdrasil.Server do
          :ok <- :inet.setopts(sock, packet: :raw),
          {:ok, bytes} <- read(sock, n, deadline),
          {:ok, %{} = query} <- JSON.decode(bytes) do
-      case Bridge.request(context.bridge, query) do
+      result =
+        if path == "/events",
+          do: Norn.Yggdrasil.Stream.open(sock, context, query),
+          else: Bridge.request(context.bridge, query)
+
+      case result do
+        :ok when path == "/events" ->
+          :ok
+
         {:ok, result} ->
           json(sock, "200 OK", %{ok: result})
 
         :ok ->
           json(sock, "200 OK", %{ok: true})
 
-        {:error, reason} when reason in [:read_only, :memory_disabled] ->
+        {:error, reason} when reason == :memory_disabled ->
           json(sock, "403 Forbidden", %{error: reason})
 
         {:error, reason} ->

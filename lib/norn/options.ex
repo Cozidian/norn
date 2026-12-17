@@ -32,7 +32,7 @@ defmodule Norn.Options do
 
       if is_map(profile) do
         opts = (config["defaults"] || %{}) |> Map.merge(profile) |> Map.merge(flags)
-        with {:ok, _} <- engine(opts), do: {:ok, opts}
+        with {:ok, _} <- engine(opts), do: {:ok, client_paths(opts)}
       else
         {:error, :unknown_profile}
       end
@@ -41,6 +41,34 @@ defmodule Norn.Options do
     end
   rescue
     _ -> {:error, :invalid_config}
+  end
+
+  # The service may have started in a completely different directory.
+  # Resolve defaults and profiles on the launching client, as for CLI flags.
+  # File attachments remain relative to the chosen workspace.
+  defp client_paths(opts) do
+    opts =
+      if opts["project_skills"], do: Map.put_new(opts, "project_root", File.cwd!()), else: opts
+
+    Map.new(opts, fn
+      {key, path} when key in ~w(workspace project_root mcp image resume) and is_binary(path) ->
+        {key, Path.expand(path)}
+
+      {"skill_dirs", paths} when is_list(paths) ->
+        {"skill_dirs", Enum.map(paths, &Path.expand/1)}
+
+      {"skill", skills} when not is_nil(skills) ->
+        {"skill", Enum.map(List.wrap(skills), &skill_path/1)}
+
+      option ->
+        option
+    end)
+  end
+
+  defp skill_path(value) do
+    if String.contains?(value, "/") or String.ends_with?(value, ".md"),
+      do: Path.expand(value),
+      else: value
   end
 
   defp read_json(file, default) do
@@ -60,7 +88,7 @@ defmodule Norn.Options do
           true -> Norn.session(opts)
         end
 
-      if match?({:error, _}, result) && owned, do: Norn.close_environment(owned)
+      if match?({:error, _}, result) && owned, do: Norn.Environment.close_if_unused(owned)
       result
     end
   end
@@ -137,7 +165,7 @@ defmodule Norn.Options do
           {:ok, opts, owned}
 
         {:error, _} = error ->
-          if owned, do: Norn.close_environment(owned)
+          if owned, do: Norn.Environment.close_if_unused(owned)
           error
       end
     end
@@ -201,8 +229,15 @@ defmodule Norn.Options do
   end
 
   defp environment(%{"workspace" => path} = flags) do
-    with {:ok, env} <- Norn.environment(path, backend: flags[:container] || :local),
-         do: {:ok, env, env}
+    backend = flags[:container] || :local
+
+    with {:ok, env, created} <-
+           Norn.Environment.acquire(path, backend,
+             create: flags["create_workspace"] == true,
+             reuse: flags[:reuse_workspace] == true
+           ) do
+      {:ok, env, if(created, do: env)}
+    end
   end
 
   defp environment(_), do: {:ok, nil, nil}

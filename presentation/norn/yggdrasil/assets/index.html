@@ -27,11 +27,17 @@
       <nav aria-label="View">
         <button id="tree" aria-pressed="true">Tree</button>
         <button id="flat" aria-pressed="false">List</button>
+        <button id="sessions" title="Find a session (Ctrl S)" aria-haspopup="dialog" disabled>
+          Sessions
+        </button>
+        <button id="new" class="primary" aria-haspopup="dialog" disabled>
+          <span aria-hidden="true">+</span> New<span class="wide"> session</span>
+        </button>
         <button
           class="micro"
           id="access"
           aria-haspopup="dialog"
-          title="About this view (?)"
+          title="Help and shortcuts (?)"
           disabled
         >
           Connecting
@@ -60,22 +66,50 @@
       </div>
       <article>
         <div id="empty">
-          <span class="micro">Yggdrasil</span>
+          <span class="micro">Norn workspace</span>
           <h1 id="emptyTitle">Finding sessions…</h1>
           <p id="emptyText"></p>
-          <pre id="example" hidden>
-norn session new --name "Field notes" --provider codex --model MODEL_ID</pre>
+          <div id="begin" hidden>
+            <button class="primary" id="create">
+              New session <span aria-hidden="true">→</span>
+            </button>
+            <button class="link" id="resume">Resume a conversation</button>
+          </div>
         </div>
         <div id="inspector" hidden>
           <div class="row">
             <span class="micro" id="count"></span>
-            <div>
+            <div class="navActions">
+              <button
+                id="expand"
+                title="Expand conversation"
+                aria-label="Expand conversation"
+                aria-pressed="false"
+                aria-controls="inspector"
+              >
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 20 20"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-linejoin="round"
+                  stroke-width="1.5"
+                >
+                  <path d="M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5" />
+                </svg>
+              </button>
+              <button id="actionsMenu" aria-haspopup="dialog" title="Session actions (Ctrl K)">
+                Actions <span aria-hidden="true">⌄</span>
+              </button>
               <button aria-label="Previous session" title="Previous session (←)" id="prev">←</button
               ><button aria-label="Next session" title="Next session (→)" id="next">→</button>
             </div>
           </div>
           <h1 id="title"></h1>
-          <div class="row statusline"><span id="status"></span><span id="mode"></span></div>
+          <div class="row statusline">
+            <span id="status"></span
+            ><button type="button" id="mode" title="Workspace and permissions"></button>
+          </div>
           <div class="tabs">
             <button id="overviewTab" aria-pressed="true">Overview</button>
             <button id="chatTab" aria-pressed="false">Chat</button>
@@ -115,11 +149,16 @@ norn session new --name "Field notes" --provider codex --model MODEL_ID</pre>
                 <button id="memory" class="link" hidden>View memory · Well of Urd</button>
               </section>
               <div id="stats"></div>
+              <button id="jobLink" class="link" hidden></button>
             </div>
             <div id="chat" hidden>
               <button id="earlier" class="link" hidden>Load earlier messages</button>
               <div id="history"></div>
               <div id="response"></div>
+              <details id="activity" hidden>
+                <summary></summary>
+                <div></div>
+              </details>
             </div>
             <div id="saga" hidden>
               <section>
@@ -129,7 +168,10 @@ norn session new --name "Field notes" --provider codex --model MODEL_ID</pre>
               <section>
                 <div class="row">
                   <div class="micro">Next · Skuld</div>
-                  <button class="link" id="pauseQueue" hidden></button>
+                  <div class="inline">
+                    <button class="link" id="clearQueue" hidden>Clear</button>
+                    <button class="link" id="pauseQueue" hidden></button>
+                  </div>
                 </div>
                 <div id="queue"></div>
               </section>
@@ -159,6 +201,7 @@ norn session new --name "Field notes" --provider codex --model MODEL_ID</pre>
                 <button type="button" id="steer" aria-pressed="false">Steer</button>
                 <button type="button" class="link" id="stop">Stop turn</button>
               </div>
+              <div id="attached" aria-label="Attachments"></div>
               <div id="entry">
                 <textarea
                   id="prompt"
@@ -171,9 +214,15 @@ norn session new --name "Field notes" --provider codex --model MODEL_ID</pre>
                   ↑
                 </button>
               </div>
+              <div id="composerBar" hidden>
+                <button type="button" id="addSkill" title="Select a skill ($)">
+                  <b>$</b> Skill
+                </button>
+                <button type="button" id="addFile" title="Attach a file (@)"><b>@</b> File</button>
+                <button type="button" id="model" title="Choose a model (Ctrl P)"></button>
+              </div>
               <small id="sendHelp" hidden></small>
             </form>
-            <div id="observe" hidden>Read only · Use the terminal for decisions.</div>
             <button class="link" id="queued" hidden></button>
             <div id="notice" role="status"></div>
           </div>

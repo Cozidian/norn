@@ -32,22 +32,26 @@ defmodule Norn.Demo do
     end
   end
 
+  # A demo tab can create conversations without accepting any provider,
+  # filesystem location or grants from the browser.
+  def new(root, anchor, name) do
+    store = Path.join(root, "sessions")
+
+    with {:ok, ^store} <- Norn.Directory.store(anchor),
+         %{environment: env} when is_pid(env) <- Norn.info(anchor, history: :none) do
+      Norn.session([name: name] ++ options(root, env))
+    else
+      _ -> {:error, :not_found}
+    end
+  end
+
   defp seed(root) do
     hearth = Path.join(root, "Hearth")
     File.mkdir!(hearth)
     File.write!(Path.join(hearth, "map.txt"), "North passage\n   ~ ~ ~\nSouth pier\n")
     {:ok, env} = Norn.environment(hearth)
 
-    opts = [
-      model: __MODULE__.Model,
-      store: Path.join(root, "sessions"),
-      environment: env,
-      managed_environment: true,
-      mode: "agent",
-      tools: [Tools.Read, Tools.Write, {Tools.Delegate, [model: __MODULE__.Model, skills: false]}],
-      skills: false,
-      policy: %{"replace_text" => :ask, "create_file" => :ask, "apply_patch" => :ask}
-    ]
+    opts = options(root, env)
 
     {:ok, field} = Norn.session([name: "Field notes"] ++ opts)
     {:ok, _} = Norn.prompt(field, "Outline a field guide for the coast.")
@@ -82,6 +86,19 @@ defmodule Norn.Demo do
     }
 
     {:ok, %{root: root, anchor: field, realms: realms}}
+  end
+
+  defp options(root, env) do
+    [
+      model: __MODULE__.Model,
+      store: Path.join(root, "sessions"),
+      environment: env,
+      managed_environment: true,
+      mode: "agent",
+      tools: [Tools.Read, Tools.Write, {Tools.Delegate, [model: __MODULE__.Model, skills: false]}],
+      skills: false,
+      policy: %{"replace_text" => :ask, "create_file" => :ask, "apply_patch" => :ask}
+    ]
   end
 
   defmodule Model do

@@ -1,12 +1,13 @@
 # Runtime verification
 
-The checks below define the scope of Norn 0.15. Green means the listed behavior has been exercised. External provider availability is tracked separately.
+The checks below define the scope of Norn 0.16. Green means the listed behavior has been exercised. External provider availability is tracked separately.
 
 | Area | Verified behavior | Evidence |
 |---|---|---|
 | 🟢 Session graph | Store boundaries, shared environments, branch, fork, handoff and continuation, recovery without merge rights, bounded journal pages and closed sessions | [Graph tests](test/graph_test.exs), [service tests](test/integration/service_test.exs) |
 | 🟢 Large client messages | Multilingual requests, event subscriptions, snapshots and dialogue across socket buffers, including rejection of oversized replies | [Service tests](test/integration/service_test.exs) |
-| 🟢 Yggdrasil | Read-only access, private loopback link, independent clients, approval races, queue controls, journal replay, delegations and the non-WebGL list | [Browser boundary](test/presentation/yggdrasil_test.exs), [Chromium checks](test/yggdrasil_smoke.mjs) |
+| 🟢 Shared sessions | One-command startup, two-way browser and terminal control, background submissions, shared workspaces with independent grants, archive and recovery | [Service tests](test/integration/service_test.exs), [Browser and PTY](test/yggdrasil_shared.mjs), [CLI](test/cli_smoke.sh) |
+| 🟢 Yggdrasil | Private loopback link and live stream, approval races, queue controls, journal replay, delegations and the non-WebGL list | [Browser boundary](test/presentation/yggdrasil_test.exs), [Chromium checks](test/yggdrasil_smoke.mjs) |
 | 🟢 History privacy | Visible ephemeral mode, clean close records, preview and explicit deletion, live journal protection and service separation. | [Retention tests](test/retention_test.exs), [CLI checks](test/cli_smoke.sh), [terminal checks](test/tui_smoke.py) |
 | 🟢 Distribution | A production escript reports its version and passes SHA-256 verification before the CLI smoke tests. | [Packaging](scripts/package.sh), [CI](.github/workflows/ci.yml) |
 | 🟢 Folder permissions | Live preview and export scopes, exact approvals, reset, client reconnection, unchanged exports and conflict checks | [Artifact tests](test/artifacts_test.exs), [socket tests](test/integration/service_test.exs), [terminal tests](test/presentation/tui_test.exs) |
@@ -48,7 +49,7 @@ The checks below define the scope of Norn 0.15. Green means the listed behavior 
 
 ## Manual verification
 
-All 0.15 provider checks use offline fixtures or loopback servers. Live logins, account entitlements and model performance remain unverified for this version.
+All 0.16 provider checks use offline fixtures or loopback servers. Live logins, account entitlements and model performance remain unverified for this version.
 
 Earlier 0.8 verification results follow.
 

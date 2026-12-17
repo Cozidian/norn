@@ -17,15 +17,18 @@ defmodule Norn.TUI do
     end
   end
 
-  defp init(%{"session" => id}), do: State.connect(id)
-  defp init(%{"resume_history" => target}), do: State.resume(target)
+  defp init(%{"ephemeral" => true} = flags) do
+    with {:ok, config} <- Norn.Client.prepare(flags),
+         do: {:ok, State.init(config, flags["resume"], State.setup?(flags))}
+  end
 
   defp init(flags) do
-    with {:ok, config} <- Norn.Client.prepare(flags) do
-      setup =
-        !Enum.any?(~w(workspace share mode host_command mcp delegate resume image), &flags[&1])
-
-      {:ok, State.init(config, flags["resume"], setup)}
+    with {:ok, _} <- Norn.CLI.Service.ensure() do
+      case flags do
+        %{"session" => id} -> State.connect(id)
+        %{"resume_history" => target} -> State.resume(target, Norn.Client.service())
+        _ -> State.shared(flags, State.setup?(flags))
+      end
     end
   end
 

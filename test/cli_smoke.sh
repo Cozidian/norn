@@ -39,8 +39,18 @@ import sys, json
 assert {n["key"] for n in json.load(sys.stdin)} == {"language", "workflow"}'
 ./norn memory forget global language
 test "$(./norn memory list)" = '[]'
-./norn start
 trap './norn stop >/dev/null 2>&1 || true' EXIT
+# A first background prompt starts its own service and appears in both clients.
+queued="$(./norn submit --name 'Queued from CLI' --mode read --workspace "$work/project" --provider codex --model fixture 'fixture layout read a.md')"
+background="$(python3 -c 'import json, sys; d=json.load(sys.stdin); assert d["run"]; print(d["session"])' <<< "$queued")"
+test "$(./norn watch "$background")" = Norn
+./norn graph | python3 -c '
+import json, sys
+row, = json.load(sys.stdin)
+assert row["id"] == sys.argv[1] and row["name"] == "Queued from CLI"
+' "$background"
+./norn session close "$background"
+./norn start
 session="$(./norn session new --provider codex --model fixture --workspace "$work/project")"
 ./norn doctor --service --json | python3 -c '
 import sys, json

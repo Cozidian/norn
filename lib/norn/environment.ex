@@ -21,6 +21,31 @@ defmodule Norn.Environment do
 
   def open(_, _), do: {:error, :invalid_environment}
 
+  # A session may attach to a compatible owner, never to another engine.
+  # Only a new owner is eligible for cleanup when session setup fails.
+  def acquire(path, backend, opts)
+      when is_binary(path) and backend in [:local, :podman, :docker] do
+    create = Keyword.get(opts, :create, false)
+    reuse = Keyword.get(opts, :reuse, false)
+    root = Path.expand(path)
+    result = if create, do: open_or_create(root, backend), else: open(root, backend)
+
+    case result do
+      {:ok, env} ->
+        {:ok, env, true}
+
+      {:error, {:already_started, env}} when reuse ->
+        if info(env).backend == backend,
+          do: {:ok, env, false},
+          else: {:error, :backend_mismatch}
+
+      error ->
+        error
+    end
+  end
+
+  def acquire(_, _, _), do: {:error, :invalid_environment}
+
   def open_or_create(path, backend) do
     case directory(path) do
       :ok ->
@@ -69,6 +94,15 @@ defmodule Norn.Environment do
     :exit, {:noproc, _} -> :ok
   end
 
+  # A failed opener may already have been joined by another session.
+  # Serialize cleanup with leases so that it cannot evict that session.
+  @doc false
+  def close_if_unused(pid) do
+    GenServer.call(pid, :close_if_unused, :infinity)
+  catch
+    :exit, {reason, _} when reason in [:normal, :noproc] -> :ok
+  end
+
   @impl true
   def init({root, backend}) do
     result = if backend == :local, do: {:ok, nil, nil}, else: Container.open(backend, root)
@@ -98,6 +132,9 @@ defmodule Norn.Environment do
   def handle_call({:lease, _}, {pid, _}, s) do
     {:reply, :ok, %{s | leases: MapSet.put(s.leases, Process.monitor(pid))}}
   end
+
+  def handle_call(:close_if_unused, _, %{auto_close: nil} = s), do: {:stop, :normal, :ok, s}
+  def handle_call(:close_if_unused, _, s), do: {:reply, :ok, s}
 
   def handle_call(:info, _from, state),
     do: {:reply, Map.take(state, [:id, :root, :backend, :container]), state}

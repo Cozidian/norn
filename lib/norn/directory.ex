@@ -51,13 +51,19 @@ defmodule Norn.Directory do
 
   def list(id) do
     case entry(id) do
-      {scope, _} ->
-        rows = live(scope) |> Enum.sort_by(&order(&1, id)) |> Enum.map(&Map.delete(&1, :sequence))
-        {:ok, rows}
-
-      nil ->
-        {:error, :not_found}
+      {scope, _} -> {:ok, list_store(scope, id)}
+      nil -> {:error, :not_found}
     end
+  end
+
+  # A client can browse before it has a session of its own. Keep these
+  # private titles and filesystem paths out of the public graph projection.
+  def list_store(store, current \\ nil) do
+    store
+    |> scope()
+    |> live()
+    |> Enum.sort_by(if(current, do: &order(&1, current), else: & &1.sequence))
+    |> Enum.map(&Map.delete(&1, :sequence))
   end
 
   defp live(scope) do
@@ -154,6 +160,7 @@ defmodule Norn.Directory do
       parent: s.config.parent,
       relation: s.config.relation,
       workspace: workspace && workspace.id,
+      root: workspace && workspace.root,
       backend: workspace && Atom.to_string(workspace.backend),
       merged: s.merged,
       delegating: match?(%{activity: %{current: "delegate"}}, s.run),
@@ -163,6 +170,8 @@ defmodule Norn.Directory do
       provider: selected.provider,
       model: selected.model,
       mode: s.config.mode,
+      auto: s.config.auto,
+      memory: s.config.memory,
       turns: Norn.Context.turns(s.history),
       queued: length(s.queue.items),
       jobs: jobs,

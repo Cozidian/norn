@@ -154,6 +154,7 @@ defmodule Norn.Runtime do
 
   def command(id, "cancel", q), do: Norn.cancel(id, q["run"])
   def command(id, "close", _), do: Norn.close(id)
+  def command(id, "archive", _), do: Norn.archive(id)
 
   def command(id, "invoke", %{"name" => name, "arguments" => args})
       when is_binary(name) and is_map(args), do: Norn.invoke(id, name, args)
@@ -291,7 +292,7 @@ defmodule Norn.Runtime do
   defp open_workspace(id, opts, path, mode, engine) do
     backend = if mode == "isolated", do: engine, else: :local
 
-    with {:ok, env, created} <- workspace(path, backend) do
+    with {:ok, env, created} <- Environment.acquire(path, backend, create: true, reuse: true) do
       result =
         if opts[:environment] do
           # Never carry project instructions, host extensions or a transcript
@@ -308,23 +309,8 @@ defmodule Norn.Runtime do
           set_mode(id, Keyword.merge(opts, environment: env, managed_environment: true), mode)
         end
 
-      if created and match?({:error, _}, result), do: Norn.close_environment(env)
+      if created and match?({:error, _}, result), do: Environment.close_if_unused(env)
       result
-    end
-  end
-
-  defp workspace(path, backend) do
-    case Environment.open_or_create(path, backend) do
-      {:ok, env} ->
-        {:ok, env, true}
-
-      {:error, {:already_started, env}} ->
-        if Environment.info(env).backend == backend,
-          do: {:ok, env, false},
-          else: {:error, :backend_mismatch}
-
-      err ->
-        err
     end
   end
 

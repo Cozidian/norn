@@ -86,14 +86,18 @@ defmodule Norn do
   @doc """
   Continue a saved transcript in a new journal, safe even when a different
   process owns the original. Pending work and permissions stay behind.
+  Pass :source_store to copy a standalone journal into another store.
   """
-  def continuation(id, opts), do: reopen(id, opts, true)
+  def continuation(id, opts) do
+    {source, opts} = Keyword.pop(opts, :source_store)
+    reopen(id, opts, true, source)
+  end
 
-  defp reopen(id, opts, copy?) do
+  defp reopen(id, opts, copy?, source \\ nil) do
     opts = Keyword.validate!(opts, @session_keys -- [:system])
     store = Keyword.get(opts, :store, Norn.Journal.store())
 
-    with {:ok, state} <- Norn.Journal.restore(store, id) do
+    with {:ok, state} <- Norn.Journal.restore(source || store, id) do
       h = state.header
       limits = h["limits"] || %{}
 
@@ -604,6 +608,9 @@ defmodule Norn do
   catch
     :exit, {:noproc, _} -> {:error, :not_found}
   end
+
+  @doc "Close an idle persistent conversation without interrupting a run, queue, job or live fork."
+  def archive(id), do: call(id, :archive)
 
   @doc "Stop an environment and all sessions using it. Keep its files."
   def close_environment(env), do: Environment.close(env)

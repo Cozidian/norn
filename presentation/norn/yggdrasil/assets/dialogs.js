@@ -4,10 +4,14 @@ const modal = $('#modal'),
   body = $('#modalBody'),
   actions = $('#actions'),
   error = $('#modalNotice')
-const close = () => modal.close()
+export const close = () => modal.close()
 $('.close').onclick = close
 let version = 0
 let reviewing = null
+let refreshDirectory = null
+export function directoryChanged(rows) {
+  if (modal.open) refreshDirectory?.(rows)
+}
 export function checkReview(id) {
   if (modal.open && reviewing && id !== reviewing) {
     version++
@@ -21,37 +25,52 @@ export function dismiss() {
   if (modal.open) close()
 }
 modal.addEventListener('close', () => {
+  if (modal.open) return
   version++
   reviewing = null
+  refreshDirectory = null
   body.onchange = null
   body.replaceChildren()
   actions.replaceChildren()
 })
 function show(row, title) {
   const key = ++version
+  reviewing = null
+  refreshDirectory = null
+  body.onchange = null
+  body.onkeydown = null
+  modal.scrollTop = 0
   $('#modalLabel').textContent = row.label
   $('#modalTitle').textContent = title
   body.replaceChildren()
   actions.replaceChildren()
   error.textContent = ''
-  modal.showModal()
+  if (!modal.open) modal.showModal()
   return key
 }
 
 export function help(access) {
   const demo = access === 'demo'
-  const label = { demo: 'Offline demo', control: 'Live control', observe: 'Read only' }[access]
+  const label = demo ? 'Offline demo' : 'Your sessions'
   show({ label }, 'Exploring Yggdrasil')
   const hint = demo
     ? 'These four sessions run on a scripted model. Files live in a temporary folder. Try reviewing the lighthouse edit in Map study.'
-    : access === 'control'
-      ? 'This link controls live sessions. Prompts use your configured provider and approved tools can act as your user. Each decision applies once.'
-      : 'This view shows live activity and names. Use the terminal for messages and decisions. Open /tree control from the terminal if you want to act here.'
+    : 'The terminal and this browser share the same sessions. Your chosen provider receives messages. Approved commands can run as your user.'
   body.append(el('p', hint))
   function topic(title, text) {
     const section = el('section')
     section.append(el('strong', title), el('small', text))
     body.append(section)
+  }
+  if (!demo) {
+    topic(
+      'Continue anywhere',
+      'Use Sessions or Ctrl S here and in the TUI. You can switch workspaces without leaving either window. Closing this tab leaves your work running.',
+    )
+    topic(
+      'Shortcuts',
+      'Ctrl K opens Actions. Type / in an empty message, $ for a skill or @ for a file. Enter sends, Shift Enter inserts a line. Ctrl P picks a model, Ctrl R opens prompt history and Ctrl O toggles live tool details. Expand the conversation beside Actions and press Esc to return.',
+    )
   }
   topic(
     'Lanterns',
@@ -73,7 +92,7 @@ export function help(access) {
   else
     topic(
       'Private link',
-      'Keep this link private. Use /tree stop in the terminal or stop the viewer process to revoke access.',
+      'Use the private browser link only on this device. Run /tree stop in the terminal or end the browser server to revoke access.',
     )
   actions.append(button('Got it', close, 'primary'))
 }
@@ -84,6 +103,7 @@ function controls(key, secondary, primary, action) {
     error.textContent = ''
     try {
       await action(op)
+
       if (version === key) close()
     } catch (e) {
       if (version !== key) return
@@ -110,7 +130,7 @@ const scopes = {
   native: 'Checks local files or system information without starting a shell.',
   native_and_read_only_git: 'Reads local information and Git status.',
 }
-const visible = (text) =>
+export const visible = (text) =>
   text.replace(
     /[\p{Cf}\x00-\x08\x0b-\x1f\x7f-\x9f]/gu,
     (c) => '\\u{' + c.codePointAt(0).toString(16) + '}',
@@ -147,28 +167,55 @@ export async function review(row, ticket, act) {
       details.append(el('summary', 'Exact arguments'), raw)
       body.append(details)
     } else body.append(raw)
-    body.append(el('p', 'Your decision applies only to this request.'))
+    if (data.reason) body.append(el('small', 'Review reason · ' + pretty(data.reason)))
+    const scope = selectBox([
+      ['allow', 'Only this request'],
+      ['always', 'This exact request for the rest of this session'],
+    ])
+    scope.id = 'scope'
+    if (data.grant) scope.add(new Option('This folder for the rest of this session', 'grant'))
+    const explanation = el('small')
+    const option = field('Allow for', scope, explanation)
+    body.append(option)
     controls(key, 'Deny', 'Allow once', (allow) =>
       act(
-        allow ? 'allow' : 'deny',
+        allow ? scope.value : 'deny',
         { request: data.id },
-        allow ? 'Allowed once.' : 'Request denied.',
+        allow ? 'Request allowed.' : 'Request denied.',
       ),
     )
+    scope.onchange = () => {
+      const grant = data.grant
+      $('.actions .primary').textContent = {
+        allow: 'Allow once',
+        always: 'Always allow',
+        grant: 'Allow folder',
+      }[scope.value]
+      explanation.textContent =
+        scope.value === 'grant'
+          ? visible(
+              grant.kind === 'preview'
+                ? 'Preview pages in ' + grant.directory
+                : 'Export files from ' + grant.source + ' to ' + grant.directory,
+            )
+          : scope.value === 'always'
+            ? 'Norn will remember the exact arguments. Clear them in Approvals.'
+            : ''
+    }
   } catch (e) {
     if (version === key) body.replaceChildren(el('p', pretty(e.message), 'warn'))
   }
 }
 
-export function branch(row, act) {
+export function branch(row, act, demo = false, through = row.turns) {
   const key = show(row, 'New conversation')
-  const field = el('label', 'Name')
+  const nameField = el('label', 'Name')
   const name = el('input')
   name.type = 'text'
   name.maxLength = 80
   name.placeholder = 'e.g. Second draft'
-  field.append(name)
-  body.append(field)
+  nameField.append(name)
+  body.append(nameField)
   function option(value, label, description) {
     const item = el('label'),
       radio = el('input')
@@ -200,13 +247,18 @@ export function branch(row, act) {
   turn.step = 1
   turn.min = '0'
   turn.max = row.turns
-  turn.value = row.turns
+  turn.value = through
   label.append(turn, el('small', 'Enter 0 to start without the dialogue.'))
   label.hidden = !row.turns
   body.append(label)
+  const dest = input('Leave blank for a private temporary folder')
+  const location = field('Destination folder', dest)
+  location.hidden = true
+  if (!demo && fork) body.append(location)
   body.append(el('p', 'Forks include all completed turns. Neither option sends a prompt.'))
   body.onchange = () => {
     label.hidden = !row.turns || !!fork?.checked
+    location.hidden = !fork?.checked
   }
   controls(key, 'Cancel', 'Create', async (ok) => {
     if (!ok) return
@@ -216,23 +268,165 @@ export function branch(row, act) {
         throw new Error('Choose a completed turn from 0 to ' + row.turns + '.')
       args.turn = Number(turn.value)
     }
+    if (fork?.checked && !demo && dest.value.trim()) args.into = dest.value.trim()
     await act(fork?.checked ? 'fork' : 'branch', args)
   })
   name.focus()
 }
 
-export async function notes(row) {
-  const key = show(row, 'Well of Urd')
-  body.append(el('p', 'Reading memory…'))
-  try {
-    const data = await request('notes', { id: row.id })
-    if (version !== key) return
-    body.replaceChildren()
-    for (const note of data) {
-      body.append(el('strong', note.scope + ' · ' + note.key), el('pre', note.text))
+// Every asynchronous view owns a generation. Closing, switching sessions or
+// opening another view makes late results inert.
+export function page(row, title) {
+  const key = show(row, title)
+  const active = () => version === key && modal.open
+  function fail(e) {
+    if (active()) error.textContent = pretty(e.message)
+  }
+  const step = async (fn) => {
+    if (!active()) return
+    error.textContent = ''
+    try {
+      await fn()
+    } catch (e) {
+      fail(e)
     }
-    if (!data.length) body.append(el('p', 'No saved notes.'))
-  } catch (e) {
-    if (key === version) body.replaceChildren(el('p', pretty(e.message), 'warn'))
+  }
+  function submit(label, run, back) {
+    controls(key, back ? 'Back' : 'Cancel', label, async (ok) => {
+      if (ok) await run()
+      else if (back) back()
+    })
+    body.onkeydown = (event) => {
+      if (
+        event.key === 'Enter' &&
+        event.target.matches('input[type="text"]') &&
+        !event.isComposing
+      ) {
+        event.preventDefault()
+        actions.querySelector('.primary')?.click()
+      }
+    }
+  }
+  return {
+    body,
+    actions,
+    active,
+    fail,
+    step,
+    submit,
+    error,
+    onDirectory(fn) {
+      if (active()) refreshDirectory = fn
+    },
+  }
+}
+
+export function input(placeholder = '', value = '') {
+  const node = el('input')
+  node.type = 'text'
+  node.placeholder = placeholder
+  node.value = value
+  node.autocomplete = 'off'
+  return node
+}
+export function field(label, node, hint) {
+  const wrap = el('label', label, 'field')
+  wrap.append(node)
+  if (hint) wrap.append(typeof hint === 'string' ? el('small', hint) : hint)
+  return wrap
+}
+export function selectBox(items, value) {
+  const select = el('select')
+  for (const item of items) {
+    const [key, label] = typeof item === 'string' ? [item, item] : item
+    select.add(new Option(label, key))
+  }
+  if ([...select.options].some((o) => o.value === value)) select.value = value
+  return select
+}
+export function confirmAction(row, title, explanation, label, run, back) {
+  const win = page(row, title)
+  win.body.append(el('p', explanation, 'warn'))
+  win.submit(label, run, back)
+  win.actions.querySelector('.secondary').focus()
+}
+
+export function diffBlock(text) {
+  const pre = el('pre')
+  for (const line of text.split('\n')) {
+    const name = line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : ''
+    pre.append(el('span', visible(line) + '\n', name))
+  }
+  return pre
+}
+
+// Searchable choices keep keyboard navigation inside the dialog.
+export function choices(win, placeholder, items, empty = 'No matches.') {
+  const search = input(placeholder)
+  search.setAttribute('aria-label', placeholder)
+  const list = el('div', '', 'choices')
+  win.body.append(search, list)
+  let selected = 0,
+    shown = []
+  function highlight(next) {
+    if (!shown.length) return
+    shown[selected]?.classList.remove('chosen')
+    selected = (next + shown.length) % shown.length
+    const target = shown[selected]
+    target.classList.add('chosen')
+    target.scrollIntoView({ block: 'nearest' })
+  }
+  function draw() {
+    const query = search.value.toLowerCase().trim()
+    list.replaceChildren()
+    shown = []
+    let last = null
+    const entries = items.filter((item) =>
+      [item.title, item.detail, item.key, item.group, item.search]
+        .join(' ')
+        .toLowerCase()
+        .includes(query),
+    )
+    for (const item of entries.slice(0, 100)) {
+      if (item.group && item.group !== last) list.append(el('div', item.group, 'micro'))
+      last = item.group
+      const pick = button(item.title, () => win.step(item.run), 'choice')
+      if (item.key) pick.dataset.key = item.key
+      if (item.detail) pick.append(el('small', item.detail))
+      if (item.active) pick.setAttribute('aria-current', 'true')
+      list.append(pick)
+      shown.push(pick)
+    }
+    if (entries.length > 100)
+      list.append(el('small', 'Showing 100 results. Type to narrow the list.'))
+    if (!shown.length) list.append(el('p', empty))
+    selected = 0
+    shown[0]?.classList.add('chosen')
+    list.scrollTop = 0
+  }
+  search.oninput = draw
+  search.onkeydown = (e) => {
+    if (e.isComposing) return
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      highlight(selected + (e.key === 'ArrowDown' ? 1 : -1))
+    } else if (e.key === 'Enter') {
+      e.preventDefault()
+      shown[selected]?.click()
+    }
+  }
+  draw()
+  search.focus()
+  return (next) => {
+    if (!win.active()) return
+    const focused = list.contains(document.activeElement)
+    const key = (focused ? document.activeElement : shown[selected])?.dataset.key
+    const scroll = list.scrollTop
+    items = next
+    draw()
+    list.scrollTop = scroll
+    const at = shown.findIndex((item) => item.dataset.key === key)
+    if (at >= 0) highlight(at)
+    if (focused) (shown[selected] || search).focus({ preventScroll: true })
   }
 }

@@ -366,10 +366,9 @@ try:
         send("\x13")
         expect("Live conversations")
         expect("Draft review")
-        # A separate CLI process must preserve an old but still live journal.
-        ids = set(cli("history").splitlines())
-        live_id, = ids - {sys.argv[2]}
-        path = os.path.join(os.environ["NORN_HOME"], "history", live_id + ".jsonl")
+        # Continuing an older standalone transcript creates a shared copy.
+        live_id, = (s["id"] for s in json.loads(cli("graph")) if s["name"] == "Draft review")
+        path = os.path.join(os.environ["NORN_HOME"], "sessions", live_id + ".jsonl")
         os.utime(path, (1, 1))
         assert json.loads(cli("history", "prune", "--days", "30", "--apply"))["ids"] == []
         assert os.path.isfile(path)
@@ -378,7 +377,75 @@ try:
         assert proc.wait(timeout=5) == 0
         assert original == termios.tcgetattr(slave)
         assert cli("history", sys.argv[2]) == original_history
-        assert len(cli("history").splitlines()) == 2
+        assert cli("history").splitlines() == [sys.argv[2]]
+        assert json.loads(cli("session", "info", live_id))["history"][-1]["content"] == "Norn"
+
+    # Cold start from an ordinary project directory. The provider picker
+    # must not mint a blank conversation just to attach to a service.
+    cli("stop")
+    pending = b""
+    exe = os.path.abspath("./norn")
+    proc = subprocess.Popen([exe], cwd=sys.argv[1], stdin=slave, stdout=slave, stderr=slave)
+    expect("Choose a provider")
+    assert json.loads(cli("graph")) == []
+    send("codex\r")
+    expect("model-b")
+    send("model-b\r")
+    expect("Workspace permissions")
+    send("read\r")
+    expect("Updated")
+    send("/rename First ordinary chat\r")
+    expect("Conversation renamed")
+    send("\x04")
+    expect("\x1b[?1049l")
+    assert proc.wait(timeout=5) == 0
+    active, = json.loads(cli("graph"))
+    assert active["name"] == "First ordinary chat" and active["mode"] == "read"
+    sid = active["id"]
+    assert json.loads(cli("session", "info", sid))["environment"]["root"] == sys.argv[1]
+    # Enter stops just the browser listener. A session started in an ordinary
+    # terminal must still be alive on the very same service afterward.
+    service_pid = json.loads(cli("status"))["pid"]
+    pending = b""
+    proc = subprocess.Popen([exe, "yggdrasil", "--no-open"], stdin=slave, stdout=slave, stderr=slave)
+    expect("Press Enter to stop the browser server")
+    send("\r")
+    assert proc.wait(timeout=8) == 0
+    assert json.loads(cli("status"))["pid"] == service_pid
+    assert json.loads(cli("graph")) == [active]
+    # No directory change or reconfiguration is required in another client.
+    pending = b""
+    other = os.path.join(sys.argv[1], "another")
+    os.mkdir(other)
+    proc = subprocess.Popen([exe, "resume", sid], cwd=other, stdin=slave, stdout=slave, stderr=slave)
+    expect("First ordinary chat")
+    send("/archive\r")
+    expect("Archive for all clients?")
+    send("archive\r")
+    expect("Live conversations")
+    assert json.loads(cli("graph")) == []
+    # A new conversation after archive uses this client's current defaults,
+    # even though the service was originally started in the parent folder.
+    config = os.path.join(os.environ["NORN_HOME"], "config.json")
+    with open(config) as file:
+        original_config = json.load(file)
+    with open(config, "w") as file:
+        json.dump({"defaults": {"workspace": ".", "mode": "read", "container_engine": "docker"}}, file)
+    send("\x1b")
+    expect("Choose a provider")
+    send("codex\r")
+    expect("model-b")
+    send("model-b\r")
+    expect("codex  /  model-b")
+    active, = json.loads(cli("graph"))
+    new = json.loads(cli("session", "info", active["id"]))
+    assert new["environment"]["root"] == other and new["container_engine"] == "docker"
+    with open(config, "w") as file:
+        json.dump(original_config, file)
+    send("\x04")
+    expect("\x1b[?1049l")
+    assert proc.wait(timeout=5) == 0
+    assert original == termios.tcgetattr(slave)
 finally:
     if proc.poll() is None:
         proc.kill()

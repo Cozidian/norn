@@ -1,21 +1,21 @@
 defmodule Norn.Yggdrasil do
-  @moduledoc "Optional browser companion. No HTTP listener runs until explicitly requested."
+  @moduledoc "The browser client. No HTTP listener runs until explicitly requested."
   alias Norn.Yggdrasil.{Bridge, Server}
 
   @usage """
-  norn yggdrasil [--demo | --control] [--open]
+  norn yggdrasil [--no-open] [--demo]
 
-  Observe live service sessions and their activity on this computer.
-  --demo     Explore four disposable sessions with an offline model.
-  --control  Read conversations and act on the live service as your user.
-  --open     Open the private link in your default browser.
+  Start or reuse Norn and open your live conversations in the browser.
+  --no-open  Print the private link without launching a browser.
+  --demo     Explore a disposable workspace with an offline model.
   """
 
   def run(["--help"]), do: IO.puts(@usage)
 
   def run(args) do
     cond do
-      args -- ~w(--control --demo --open) != [] or ("--demo" in args and "--control" in args) ->
+      args -- ~w(--control --demo --open --no-open) != [] or
+        ("--open" in args and "--no-open" in args) or ("--demo" in args and "--control" in args) ->
         {:error, @usage}
 
       "--demo" in args ->
@@ -37,16 +37,17 @@ defmodule Norn.Yggdrasil do
         end
 
       true ->
-        access = if "--control" in args, do: :control, else: :observe
-        serve(%Bridge{endpoint: Norn.Client.service(), access: access}, args)
+        with {:ok, _} <- Norn.CLI.Service.ensure() do
+          serve(%Bridge{endpoint: Norn.Client.service(), access: :control}, args)
+        end
     end
   end
 
   # A companion is owned by its terminal process, without linking failures
   # back into the terminal. It uses the exact same endpoint and journal scope.
-  def companion(endpoint, id, access) when access in [:observe, :control] do
+  def companion(endpoint, id) do
     with {:ok, _} <- Norn.Client.graph(endpoint, id),
-         do: Server.start(%Bridge{endpoint: endpoint, anchor: id, access: access})
+         do: Server.start(%Bridge{endpoint: endpoint, anchor: id, access: :control})
   end
 
   def stop(nil), do: :ok
@@ -75,16 +76,16 @@ defmodule Norn.Yggdrasil do
       try do
         url = Server.url(server)
         IO.puts("Yggdrasil · #{label(bridge.access)}")
-        IO.puts("Keep this link private. It grants access until the viewer stops.")
+        IO.puts("Keep this link private. It grants control until the browser server stops.")
         IO.puts(url)
-        if "--open" in args, do: open(url)
+        unless "--no-open" in args, do: open(url)
         wait()
       after
         GenServer.stop(server)
       end
     else
       {:error, :runtime_unavailable} ->
-        {:error, "Start the service with norn start, or try norn yggdrasil --demo."}
+        {:error, "The Norn service disconnected. Run norn yggdrasil to reconnect."}
 
       {:error, "invalid_request"} ->
         {:error,
@@ -98,13 +99,11 @@ defmodule Norn.Yggdrasil do
   defp label(:demo), do: "Offline demo · temporary files only"
 
   defp label(:control),
-    do: "Control · prompts can use your account and approvals can run host tools"
-
-  defp label(:observe), do: "Read only · live service"
+    do: "Live sessions · prompts can use your account and approvals can run host tools"
 
   defp wait do
     if :io.getopts()[:stdin] == true do
-      IO.gets("Press Enter to stop the viewer. ")
+      IO.gets("Press Enter to stop the browser server. ")
       :ok
     else
       receive do

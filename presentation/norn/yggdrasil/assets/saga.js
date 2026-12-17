@@ -160,7 +160,7 @@ export function saga(setMoment) {
       if (key === epoch) pending = false
     }
   }
-  function render(row, details, act) {
+  function render(row, details, act, edit, clear) {
     if (frame >= 0) return
     const active = details?.active
     const now = $('#now')
@@ -189,16 +189,26 @@ export function saga(setMoment) {
     if (key === lastQueue) return
     lastQueue = key
     hold.hidden = !q || (!q.paused && !q.items.length)
+    $('#clearQueue').hidden = !(q?.items.length > 1)
+    $('#clearQueue').onclick = clear
     if (q) {
       hold.textContent = q.paused ? 'Resume' : 'Pause'
       hold.onclick = () => act(q.paused ? 'resume_queue' : 'pause_queue')
     }
     const entries = q?.items.map((item) => {
       const line = el('div')
-      line.append(
-        el('span', (item.kind === 'steer' ? 'Steer · ' : '') + item.prompt),
+      const text = el('span', (item.kind === 'steer' ? 'Steer · ' : '') + item.prompt)
+      const attachments = [
+        ...(item.files || []).map((p) => '@' + p),
+        ...(item.skills || []).map((p) => '$' + p),
+      ]
+      if (attachments.length) text.append(el('small', attachments.join(' ')))
+      const actions = el('div', '', 'inline')
+      actions.append(
+        button('Edit', () => edit(item), 'link'),
         button('Remove', () => act('dequeue', { item: item.id }), 'link'),
       )
+      line.append(text, actions)
       return line
     })
     queue.replaceChildren(

@@ -106,6 +106,7 @@ defmodule Norn.EnvironmentTest do
              Norn.Runtime.command(chat, "permissions", %{"mode" => "read", "workspace" => c.root})
 
     assert Norn.info(chat).environment == c.env
+    assert :ok = Environment.close_if_unused(c.env)
     :ok = Norn.close(chat)
     assert {:ok, "still here"} = ask(c.id, "read_file", %{path: "existing"})
     :ok = Norn.close(c.id)
@@ -121,6 +122,7 @@ defmodule Norn.EnvironmentTest do
     ref = Process.monitor(env)
     {:ok, owner} = Norn.session(model: TestModel, environment: env, managed_environment: true)
     {:ok, reader} = Norn.session(model: TestModel, environment: env, tools: [Tools.Read])
+    assert :ok = Environment.close_if_unused(env)
     assert :ok = Norn.close(owner)
     assert {:ok, "shared"} = ask(reader, "read_file", %{path: "hello"})
     assert :ok = Norn.close(reader)

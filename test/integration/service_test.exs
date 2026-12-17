@@ -1,6 +1,6 @@
 defmodule Norn.ServiceTest do
   use ExUnit.Case, async: false
-  alias Norn.{Server, Journal}
+  alias Norn.{Client, Server, Journal}
 
   defmodule Streaming do
     def chat(_, _, _), do: raise("streaming expected")
@@ -48,6 +48,120 @@ defmodule Norn.ServiceTest do
 
     assert {:error, :invalid_socket_path} =
              Server.request(request, Path.join(root, String.duplicate("x", 160)))
+  end
+
+  test "cold clients share workspaces, never capabilities, and only explicit resume recovers", %{
+    root: root
+  } do
+    task = start(root)
+    endpoint = {:socket, root}
+    path = Path.join(root, "project")
+    File.mkdir!(path)
+
+    options = %{
+      "workspace" => path,
+      "mode" => "read",
+      "provider" => "test",
+      "model" => "offline",
+      "skills" => false
+    }
+
+    assert {:ok, []} = Client.directory(endpoint)
+    assert {:ok, []} = Client.saved(endpoint, nil)
+    assert {:ok, first} = Client.create(endpoint, options)
+    assert {:ok, _, watch} = Client.subscribe(endpoint, first, activity: true, live_only: true)
+    assert {:ok, second} = Client.create(endpoint, %{options | "mode" => "agent"})
+    assert_receive {:norn, ^first, nil, :sessions_changed}, 2000
+
+    assert {:ok, "private first line"} =
+             Server.request(%{op: "ask", id: first, prompt: "private first line"}, root)
+
+    assert {:ok,
+            [
+              %{id: ^first, workspace: w, root: ^path, title: "private first line"},
+              %{id: ^second, workspace: w, root: ^path, title: nil}
+            ]} = Client.directory(endpoint)
+
+    assert is_binary(w)
+    assert {:ok, rows} = Client.graph(endpoint)
+    refute JSON.encode!(rows) =~ "private first line"
+    refute JSON.encode!(rows) =~ path
+    assert {:ok, reader} = Client.live(endpoint, first, "info")
+    assert {:ok, writer} = Client.live(endpoint, second, "info")
+    refute Map.has_key?(reader.permissions, "create_file")
+    assert Map.has_key?(writer.permissions, "create_file")
+    assert {:ok, ^first} = Client.resume(endpoint, nil, first)
+    Client.unsubscribe(watch)
+    assert :ok = Client.live(endpoint, first, "archive")
+    assert {:error, "not_found"} = Client.subscribe(endpoint, first, live_only: true)
+    assert {:error, "not_found"} = Client.live(endpoint, first, "rename", %{"name" => "no"})
+    assert {:ok, [%{id: ^first, title: "private first line"}]} = Client.saved(endpoint, nil)
+    assert {:ok, [%{id: ^second}]} = Client.directory(endpoint)
+    assert {:ok, ^first} = Client.resume(endpoint, nil, first)
+
+    assert {:ok, %{tools: [], environment: nil, history: history}} =
+             Client.live(endpoint, first, "info")
+
+    assert List.last(history).content == "private first line"
+
+    assert {:ok, [%{id: ^second, workspace: ^w}, %{id: ^first, root: nil}]} =
+             Client.directory(endpoint)
+
+    stop(root, task)
+  end
+
+  test "standalone history joins the service by copy and cannot select another store", %{
+    root: root
+  } do
+    task = start(root)
+    endpoint = {:socket, root}
+    history = Path.join(root, "history")
+    {:ok, old} = Norn.session(provider: "test", model: "offline", store: history)
+    {:ok, "kept"} = Norn.prompt(old, "kept")
+    :ok = Norn.close(old)
+    original = File.read!(Path.join(history, old <> ".jsonl"))
+    assert {:ok, [%{id: ^old, source: "history"}]} = Client.saved(endpoint, nil)
+    assert {:error, "not_found"} = Client.resume(endpoint, nil, "../history/" <> old)
+    assert {:ok, copy} = Client.resume(endpoint, nil, old)
+    refute copy == old
+
+    assert {:ok, %{tools: [], environment: nil, parent: ^old, history: messages}} =
+             Client.live(endpoint, copy, "info")
+
+    assert List.last(messages).content == "kept"
+    assert :ok = Client.live(endpoint, copy, "rename", %{"name" => "new title"})
+    assert original == File.read!(Path.join(history, old <> ".jsonl"))
+    assert [^copy] = Journal.list(Path.join(root, "sessions"))
+    stop(root, task)
+  end
+
+  test "archive cannot interrupt work, drop a queue or orphan a fork", %{root: root} do
+    task = start(root)
+    endpoint = {:socket, root}
+    work = Path.join(root, "work")
+    File.mkdir!(work)
+
+    {:ok, id} =
+      Client.create(endpoint, %{
+        "provider" => "test",
+        "model" => "offline",
+        "workspace" => work,
+        "mode" => "agent",
+        "skills" => false
+      })
+
+    {:ok, run} = Client.live(endpoint, id, "submit", %{"prompt" => "wait"})
+    assert {:error, "busy"} = Client.live(endpoint, id, "archive")
+    {:ok, _} = Client.live(endpoint, id, "enqueue", %{"prompt" => "next"})
+    :ok = Client.live(endpoint, id, "cancel", %{"run" => run})
+    assert {:error, "queue_pending"} = Client.live(endpoint, id, "archive")
+    :ok = Client.live(endpoint, id, "clear_queue")
+    {:ok, child} = Client.live(endpoint, id, "fork", %{"into" => Path.join(root, "child")})
+    assert {:error, "live_forks"} = Client.live(endpoint, id, "archive")
+    assert :ok = Client.live(endpoint, child, "archive")
+    assert :ok = Client.live(endpoint, id, "archive")
+    assert {:ok, []} = Client.directory(endpoint)
+    stop(root, task)
   end
 
   test "graph and timeline stay scoped to live sessions without journal recovery", %{root: root} do

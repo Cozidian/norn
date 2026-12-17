@@ -6,6 +6,7 @@ defmodule Norn.Client do
   Dropping either kind of subscription never cancels work.
   """
   alias Norn.{Runtime, Server}
+  alias Norn.Client.Legacy
 
   @doc "Endpoint of the same-user service for the current runtime directory."
   def service, do: {:socket, Norn.Journal.root()}
@@ -16,6 +17,70 @@ defmodule Norn.Client do
   ephemeral sessions. A service always uses its own journal store.
   """
   def graph(endpoint, anchor \\ nil), do: command(endpoint, anchor, "graph")
+
+  @doc "Private workspace directory, including titles and paths. No session is created."
+  def directory(endpoint, anchor \\ nil)
+  def directory(:local, nil), do: {:ok, Norn.Directory.list_store(nil)}
+  def directory(:local, id), do: command(:local, id, "sessions")
+
+  def directory(endpoint, _anchor) do
+    case command(endpoint, nil, "sessions") do
+      {:error, "invalid_request"} -> Legacy.directory(endpoint)
+      result -> result
+    end
+  end
+
+  @doc "Browse saved sessions and standalone history from a service, even before opening a chat."
+  def saved(:local, id), do: command(:local, id, "saved")
+
+  def saved(endpoint, _id) do
+    case command(endpoint, nil, "saved") do
+      {:error, "invalid_request"} -> Legacy.saved(endpoint)
+      result -> result
+    end
+  end
+
+  @doc "Attach to a live session, recover a saved session or continue a local history copy."
+  def resume(:local, id, target), do: command(:local, id, "resume", %{"target" => target})
+
+  def resume(endpoint, _id, target) when is_binary(target) do
+    case command(endpoint, nil, "resume", %{"target" => target}) do
+      {:error, "invalid_request"} -> Legacy.resume(endpoint, target)
+      result -> result
+    end
+  end
+
+  @doc "Read trusted configuration on the launching machine."
+  def defaults, do: Norn.Options.config(%{})
+
+  @doc "Create a fresh session from resolved options, in the same scope as the client."
+  def create(endpoint, flags, anchor \\ nil)
+
+  def create(:local, flags, anchor) do
+    store = if anchor, do: Norn.Directory.store(anchor), else: {:error, :ephemeral_history}
+
+    opts =
+      flags
+      |> Map.put_new("stream", true)
+      |> Map.put(:managed_environment, true)
+      |> Map.put(:reuse_workspace, true)
+
+    case store do
+      {:ok, path} -> Norn.Options.open(opts, path)
+      {:error, :ephemeral_history} -> Norn.Options.open(Map.put(opts, "ephemeral", true), nil)
+      error -> error
+    end
+  end
+
+  def create({:socket, _} = endpoint, flags, _anchor) do
+    case command(endpoint, nil, "new", %{"options" => flags}) do
+      {:error, "already_started"} when is_map_key(flags, "workspace") ->
+        Legacy.share(endpoint, flags)
+
+      result ->
+        result
+    end
+  end
 
   @doc "Run a command without reviving a closed service session."
   def live(endpoint, id, op, args \\ %{}),
@@ -57,6 +122,9 @@ defmodule Norn.Client do
       {:ok, data} when op == "info" and not is_map_key(data, "skill_index") ->
         {:error, :incompatible_service}
 
+      {:error, "invalid_request"} when op == "archive" ->
+        {:error, :incompatible_service}
+
       {:ok, true} ->
         :ok
 
@@ -74,6 +142,7 @@ defmodule Norn.Client do
   for submit, enqueue and steering while subscribed. With activity: true,
   :sessions_changed events indicate a change to the live directory.
   Use history: :recent for a bounded dialogue page or :none to skip history.
+  Use live_only: true to reject inactive IDs instead of recovering a session.
   """
   def subscribe(endpoint, id, opts \\ [])
 
@@ -99,6 +168,7 @@ defmodule Norn.Client do
           %{
             "id" => id,
             "op" => "subscribe",
+            "live_only" => opts[:live_only] == true,
             "activity" => opts[:activity] == true,
             "history" => opts[:history]
           },
@@ -410,7 +480,7 @@ defmodule Norn.Client do
         rows,
         &fields(
           &1,
-          ~w(id name title origin parent relation workspace backend provider model mode turns queued jobs status delegating merged updated_at)a
+          ~w(id name title source origin parent relation workspace root backend provider model mode auto memory turns queued jobs status delegating merged updated_at)a
         )
       )
 

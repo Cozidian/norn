@@ -4,7 +4,7 @@ defmodule Norn.TUI.Review do
   alias Norn.TUI.Menu
 
   def list(s) do
-    case Client.command(s.endpoint, s.id, "edits") do
+    case Client.live(s.endpoint, s.id, "edits") do
       {:ok, []} ->
         close(
           s,
@@ -28,7 +28,7 @@ defmodule Norn.TUI.Review do
   end
 
   def open(s, id) do
-    case Client.command(s.endpoint, s.id, "edit", %{"edit" => id}) do
+    case Client.live(s.endpoint, s.id, "edit", %{"edit" => id}) do
       {:ok, edit} ->
         menu = Menu.new({:edit, id}, "Review change", []) |> Map.put(:detail, edit)
         %{s | menu: menu, scroll: 0, notice: nil}
@@ -63,7 +63,7 @@ defmodule Norn.TUI.Review do
   def confirm(s, _, key) when key in [:up, :down], do: %{s | menu: Menu.move(s.menu, 1)}
 
   def confirm(%{menu: %{at: 1}} = s, id, :enter) do
-    case Client.command(s.endpoint, s.id, "undo", %{"edit" => id}) do
+    case Client.live(s.endpoint, s.id, "undo", %{"edit" => id}) do
       :ok -> close(s, "Change undone · /changes for earlier edits")
       {:error, reason} -> close(s, ProviderCLI.error(reason))
     end

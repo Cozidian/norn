@@ -28,10 +28,11 @@ defmodule Norn.TUI.Menu do
     {"steer", "Correct an active run   Tab"},
     {"cancel", "Stop the active run   Esc"},
     {"sessions", "Switch live conversations   Ctrl-S"},
-    {"tree", "Open Yggdrasil in a browser · read only by default"},
+    {"tree", "Open Yggdrasil in a browser"},
     {"history", "Find, revise or branch from a prompt   Ctrl-R"},
     {"earlier", "Load older messages in this conversation"},
     {"resume", "Open a saved conversation"},
+    {"archive", "Close an idle chat · keep its saved conversation"},
     {"rename", "Name this conversation"},
     {"new", "Fresh conversation · same workspace"},
     {"branch", "Copy conversation · share workspace"},
@@ -53,6 +54,15 @@ defmodule Norn.TUI.Menu do
   }
 
   def commands, do: new(:commands, "Commands", @commands)
+
+  def start_commands do
+    entries =
+      Enum.filter(@commands, fn {name, _} ->
+        name in ~w(provider sessions resume tree help quit)
+      end)
+
+    new(:commands, "Start a conversation", entries)
+  end
 
   def permissions(dir, container?, copying?, engine) do
     path = if File.dir?(dir), do: dir, else: "Create " <> dir
@@ -157,16 +167,29 @@ defmodule Norn.TUI.Menu do
   end
 
   def sessions(items, current) do
-    new(:sessions, "Live conversations", conversation_rows(items, current))
+    here = File.cwd!()
+
+    items =
+      Enum.sort_by(items, fn item ->
+        {item.id != current, item.status != "approval", item[:root] != here,
+         item.status not in ["running", "background"], -(item[:updated_at] || 0)}
+      end)
+
+    conversations(:sessions, "Live conversations · all workspaces", items, current)
   end
 
   def saved(items, local?) do
     title =
       if local?,
         do: "Saved conversations · continue in a new journal",
-        else: "Saved conversations"
+        else: "Saved conversations · live and earlier"
 
-    new(:saved, title, conversation_rows(items, nil))
+    conversations(:saved, title, items, nil)
+  end
+
+  defp conversations(kind, title, items, current) do
+    new(kind, title, conversation_rows(items, current))
+    |> Map.put(:roots, Map.new(items, &{&1.id, &1[:root]}))
   end
 
   defp conversation_rows(items, current) do
@@ -175,9 +198,11 @@ defmodule Norn.TUI.Menu do
       state = if current == item.id, do: "current · #{item.status}", else: item.status
       pending = if item.queued > 0, do: " · #{item.queued} queued", else: ""
       jobs = if (item[:jobs] || 0) > 0, do: " · #{item.jobs} jobs", else: ""
+      workspace = if item[:root], do: "   " <> item.root, else: ""
+      source = if item[:source] == "history", do: "   local copy", else: ""
 
       {item.id,
-       "#{state}   #{label}#{pending}#{jobs}   #{item.provider} / #{item.model} · #{item.turns} turns"}
+       "#{state}   #{label}#{pending}#{jobs}#{workspace}#{source}   #{item.provider} / #{item.model} · #{item.turns} turns"}
     end
   end
 

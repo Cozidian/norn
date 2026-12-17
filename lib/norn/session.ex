@@ -73,6 +73,17 @@ defmodule Norn.Session do
   @impl true
   def handle_call({:info, mode}, _, s), do: {:reply, snapshot(s, mode), s}
 
+  def handle_call(:archive, _, s) do
+    cond do
+      !s.config.store -> {:reply, {:error, :ephemeral_history}, s}
+      s.run -> {:reply, {:error, :busy}, s}
+      s.queue.items != [] -> {:reply, {:error, :queue_pending}, s}
+      JobSet.running?(s.jobs) -> {:reply, {:error, :jobs_running}, s}
+      Norn.children(s.id) != [] -> {:reply, {:error, :live_forks}, s}
+      true -> {:stop, :normal, :ok, s}
+    end
+  end
+
   def handle_call({:transcript, before, scope}, _, s),
     do: {:reply, Transcript.page(s.history, before, scope), s}
 
@@ -94,7 +105,9 @@ defmodule Norn.Session do
     case Norn.Access.memory(s.config, enabled) do
       {:ok, config} ->
         notify(s, :settings_changed)
-        {:reply, {:ok, s.id}, %{s | config: config, remembered: MapSet.new(), exports: %{}}}
+
+        {:reply, {:ok, s.id},
+         Directory.update(%{s | config: config, remembered: MapSet.new(), exports: %{}})}
 
       err ->
         {:reply, err, s}
@@ -233,7 +246,7 @@ defmodule Norn.Session do
     record(s, "approvals_changed", %{auto: auto})
     notify(s, :settings_changed)
     s = %{s | config: %{s.config | auto: auto}, remembered: MapSet.new(), exports: %{}}
-    {:reply, :ok, interrupt_review(s, :settings_changed)}
+    {:reply, :ok, Directory.update(interrupt_review(s, :settings_changed))}
   end
 
   def handle_call({:decision, key, :grant}, _, %{approval: %{id: key, grant: grant} = a} = s)

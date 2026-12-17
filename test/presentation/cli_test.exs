@@ -33,6 +33,34 @@ defmodule Norn.CLITest do
     assert Norn.ProviderCLI.error(:service_requires_journal) =~ "norn tui --ephemeral"
   end
 
+  test "configured paths follow the launching client across workspaces", %{root: root} do
+    previous = System.get_env("NORN_HOME")
+    System.put_env("NORN_HOME", root)
+
+    on_exit(fn ->
+      if previous, do: System.put_env("NORN_HOME", previous), else: System.delete_env("NORN_HOME")
+    end)
+
+    :ok = Journal.prepare(root)
+
+    defaults = %{
+      workspace: ".",
+      skill_dirs: ["./skills"],
+      skill: ["writer", "draft.md"],
+      mcp: "tools.json",
+      project_skills: true
+    }
+
+    File.write!(Path.join(root, "config.json"), JSON.encode!(%{defaults: defaults}))
+    assert {:ok, flags} = Norn.Options.config(%{"file" => ["docs/draft"]})
+    assert flags["workspace"] == File.cwd!()
+    assert flags["project_root"] == File.cwd!()
+    assert flags["skill_dirs"] == [Path.expand("skills")]
+    assert flags["skill"] == ["writer", Path.expand("draft.md")]
+    assert flags["mcp"] == Path.expand("tools.json")
+    assert flags["file"] == ["docs/draft"]
+  end
+
   test "isolation has a configurable preference and never changes local grants", %{root: root} do
     previous = System.get_env("NORN_HOME")
     System.put_env("NORN_HOME", root)
